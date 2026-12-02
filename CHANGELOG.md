@@ -2,6 +2,12 @@
 
 ## 2026-12-02
 
+- Corrected outdated follow-up sections in ADRs 0004, 0006, and 0007 to reflect the confirmed GitHub Actions CI, Flyway migration, and daily same-host backup decisions; left implementation and deployment details open where they remain undecided.
+- Verification: reviewed the wording against ADRs 0005, 0008, and 0019; `git diff --check` passed. No tests or service acceptance were run; documentation-only change.
+- Changes are not committed or deployed; no remote documents or issues were changed.
+
+## 2026-12-02
+
 - Migrated the confirmed API platform product scope, glossary, and three architecture decision records from the `developer-center` workspace into this independent repository.
 - Added a repository README linking the product documents and approved first-release specification.
 - Verification: compared migrated documents byte-for-byte with their source copies; `git diff --check` passed.
@@ -35,3 +41,135 @@
 - Synchronized confirmed decisions and remaining questions in GitHub specification issue #1; corrected the local scope document's specification status and left administrator API calling as undecided.
 - Verification: compared the published issue with the prepared text; only trailing blank lines differed. `git diff --check` passed. No tests or service acceptance were run.
 - GitHub issue is updated. Local documentation changes are not committed or deployed; no application deployment was performed.
+
+## 2026-12-02
+
+- Recorded the confirmed web architecture: React, TypeScript, Vite, and shadcn/ui for a separately built static frontend; Java HTTP API backend; no Next.js SSR in the first release.
+- Verification: documentation review only; no tests or service acceptance were run.
+- Documentation changes are not committed or deployed; no application deployment was performed.
+
+## 2026-12-02
+
+- Recorded that off-host backup is currently unavailable and is not a prerequisite for the first release, along with its recovery limitation and the remaining backup decisions.
+- Verification: documentation review only; no backup or restore test was performed.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded environment-variable configuration with external protected production files and GitHub Secrets for CI; secrets are excluded from repositories, images, frontend assets, logs and ordinary errors.
+- Verification: documentation review and `git diff --check` passed; no secret-management or deployment workflow was run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded GitHub Actions as the first-release CI mechanism for backend and frontend checks; production deployment remains manual and is not triggered by CI.
+- Verification: documentation review and `git diff --check` passed; no CI workflow or application build was run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded the testing stack: JUnit 5, Spring Boot Test and Testcontainers for the backend; Vitest and React Testing Library for the frontend; Playwright for selected browser flows; simulated upstreams for proxy behavior.
+- Verification: documentation review and `git diff --check` passed; no application, browser or container tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded structured Spring Boot application logs with request IDs, stable external error responses, and explicit exclusion of credentials and full request/response bodies; application logs remain separate from call records.
+- Verification: documentation review and `git diff --check` passed; no application or log pipeline tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded same-origin browser access for frontend and backend, with `/api` proxied to Spring Boot and Vite proxying the same path during local development.
+- Verification: documentation review and `git diff --check` passed; no frontend or backend server was run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded npm as the frontend dependency manager and `package-lock.json` as the reproducible dependency lockfile.
+- Verification: documentation review and `git diff --check` passed; no frontend install, build or tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded Docker Compose as the first-release single-host deployment approach; persistent PostgreSQL data uses a dedicated volume, while public Nginx/TLS integration remains for deployment design.
+- Verification: documentation review and `git diff --check` passed; no container image was built or deployed.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded a single Git repository for frontend, backend, platform documentation and deployment configuration, while keeping frontend and backend builds independent.
+- Verification: documentation review and `git diff --check` passed; no application build or tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded Spring Data JPA with Spring Boot-managed Hibernate for PostgreSQL access; Flyway remains the only schema migration mechanism and Hibernate schema auto-update is disabled.
+- Verification: documentation review and `git diff --check` passed; no application build or database tests were run.
+- Documentation changes are not committed or deployed; no database or server configuration was changed.
+
+## 2026-12-02
+
+- Recorded Argon2id password hashing with per-password salt and stored algorithm parameters; plaintext passwords are never persisted.
+- Verification: documentation review and `git diff --check` passed; no application or password-hashing tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded API Key generation with cryptographically secure randomness, one-time full-value display, prefix/identifier plus digest storage, and per-key revocation.
+- Verification: documentation review and `git diff --check` passed; no application or security tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded Spring Security server-side sessions in PostgreSQL for browser login, with a 12-hour expiry, immediate revocation on account disable/password reset, secure cookies and CSRF protection.
+- Verification: documentation review only; no application build, security tests or service acceptance were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded Flyway with versioned SQL scripts as the database schema migration approach across local, test and production environments.
+- Verification: documentation review and `git diff --check` passed; no application build or database migration was run.
+- Documentation changes are not committed or deployed; no database or server configuration was changed.
+
+## 2026-12-02
+
+- Recorded Maven as the Java build and dependency-management tool, with Maven Wrapper to align local and CI versions.
+- Verification: documentation review and `git diff --check` passed; no application build or tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Deferred the recovery-time target to deployment planning; it is not a prerequisite for current product and implementation work.
+- Verification: documentation review only; no backup or restore test was performed.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded PostgreSQL as the database product for local development, tests and production. This does not authorize sharing the existing production PostgreSQL instance; isolation and operational details remain undecided.
+- Verification: documentation review and `git diff --check` passed; no application tests, database backup or restore tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded the decision to use periodic same-host database backups and verify restoration for the first release; backup frequency, retention and verification arrangements remain undecided.
+- Verification: documentation review only; no backup or restore test was performed.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded the production isolation direction: a dedicated PostgreSQL container, data volume and account, with no database port exposed to the internet. The existing PostgreSQL instance remains separate.
+- Verification: documentation review only; no deployment, connectivity check, backup or restore test was performed.
+- Documentation changes are not committed or deployed; no server configuration was changed. Shared-host failures remain a limitation.
+
+## 2026-12-02
+
+- Recorded Spring Boot as the Java backend framework for the HTTP API, authentication, permissions and database access.
+- Verification: documentation review only; no application build or tests were run.
+- Documentation changes are not committed or deployed; no server configuration was changed.
+
+## 2026-12-02
+
+- Recorded the accepted maximum data-loss window of 24 hours and daily same-host backups as the corresponding first-release plan. Recovery time target remains undecided.
+- Verification: documentation review only; no backup or restore test was performed.
+- Documentation changes are not committed or deployed; no server configuration was changed.
