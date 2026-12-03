@@ -5,7 +5,7 @@
 - Added the Issue #2 implementation design with confirmed user-visible behavior, existing ADR references, technical decisions awaiting discussion, delivery stop points, and planned HTTP/browser/database verification.
 - Recorded the confirmed startup initialization, standard JPA pessimistic lock, automatic local startup migration, string-based user-role, and BIGINT/IDENTITY user identifier choices, including rollback and concurrent-start behavior.
 - Recorded the preference for portable persistence capabilities.
-- Recorded the confirmed username length and character rules and the pending login submission format proposal.
+- Recorded the confirmed username length and character rules and form-encoded login choice after GPT-6.2 design review, including raw username validation before framework trimming and planned session/CSRF verification. Framework behavior was reviewed against Spring Security 7.0.0 source; application verification remains pending.
 - Verification is limited to documentation review and `git diff --check`. Application implementation and service acceptance remain pending.
 - Published documentation is tracked on branch `issue-2-internal-login`; the original issue links to the design. Commit and publication are verifiable through the branch history. No application deployment was performed.
 

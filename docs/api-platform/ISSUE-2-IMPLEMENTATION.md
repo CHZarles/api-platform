@@ -59,7 +59,7 @@
 | T3.3 | 用户标识 | 已确认。用户表使用数据库生成的 BIGINT 主键，Java 使用 Long，JPA 使用 GenerationType.IDENTITY。标识独立于用户名，关联数据通过标识引用用户。 |
 | T3.4 | 用户名输入规则 | 已确认长度为 1～64 个 Unicode 码点，拒绝首尾空白和控制字符，保留中间空格。 |
 | T3.5 | 其余数据结构 | 待设计。包括用户名区分大小写的唯一约束、密码摘要、初始化记录和会话表。 |
-| T4.1 | 登录提交格式 | 待确认。建议 POST /api/auth/login 使用 application/x-www-form-urlencoded，由 Spring Security 标准表单认证过滤器处理，成功和失败处理器返回 JSON。 |
+| T4.1 | 登录提交格式 | 已确认 A。POST /api/auth/login 使用 application/x-www-form-urlencoded，由 Spring Security 标准表单认证过滤器处理，成功和失败处理器返回 JSON。默认用户名裁剪之前校验原始用户名。 |
 | T4.2 | 其余认证 HTTP 契约 | 待设计。包括当前用户、退出登录、成功响应、401/403、稳定错误和 request_id。 |
 | T5 | Spring Security 与 Spring Session 集成 | 待设计。确定认证入口、会话保存、标识更换、身份信息及序列化方式，核对所选版本行为。 |
 | T6 | 固定 12 小时期限 | 待设计。提案为登录成功时固定到期时间，每个受保护请求在业务执行前检查，到期使会话失效。确认与会话空闲超时、过期清理及测试时钟的配合。 |
@@ -113,11 +113,19 @@ IDENTITY 表示由数据库在 INSERT 时生成主键，Hibernate 获取生成�
 
 已确认用户名长度为 1～64 个 Unicode 码点，拒绝首尾空白和控制字符，保留中间空格。初始化与创建账号采用相同验证规则，前端给出输入提示，后端执行最终校验。登录保留用户名原样，不自动去除空白或修改大小写。具体 Unicode 空白判定在实施时使用明确的字符规则并验证前后端一致性。
 
-### T4.1 登录提交格式提案
+### T4.1 登录提交格式
 
-建议 POST /api/auth/login 使用 application/x-www-form-urlencoded，通过浏览器 URLSearchParams 编码 username 和 password，并携带 CSRF 令牌。正确编码可保留密码中的空格、加号及其他特殊字符。
+已确认 A。POST /api/auth/login 使用 application/x-www-form-urlencoded，通过浏览器 URLSearchParams 编码 username 和 password，并在请求头携带 CSRF 令牌。正确编码可保留密码中的空格、加号及其他特殊字符。凭证从表单正文接收，登录入口拒绝查询字符串中的凭证及重复凭证参数。
 
-Spring Security 标准表单认证过滤器接收凭证，认证成功与失败处理器返回 JSON，前端根据响应导航。替代方案为 application/json，需要实现 JSON 凭证解析并正确接入认证和会话生命周期。当前建议复用标准过滤器。此项待用户确认，具体响应契约后续单独确定。
+Spring Security 标准 formLogin 接收凭证，认证成功与失败处理器返回 JSON，前端根据响应导航。原始用户名校验位于 CSRF 检查之后、标准登录过滤器之前，按 T3.4 拒绝非法输入，使用统一 JSON 失败响应。密码保留原样。
+
+GPT-6.2 子代理核对 Spring Security 7.0.0 源码发现标准过滤器默认对用户名执行 trim。前置校验使通过校验的用户名经过该操作后仍保持原值。实施时复核最终依赖版本。保留标准 formLogin 装配的会话认证策略和 SecurityContextRepository，并验证认证成功后会话标识更换、CSRF 令牌刷新及下一请求的认证状态。
+
+JSON 提交也可以通过框架认证管理器和凭证转换器实现，需要额外装配对应的解析、会话持久化及 CSRF 更新。当前选择 A 以减少自行装配的范围。两种格式均无新增数据库专属依赖。具体响应契约后续单独确定。
+
+验收使用真实 HTTP 覆盖大小写、Unicode、中间空格、首尾空白及控制字符拒绝，密码首尾空格和字面加号保留，缺少 CSRF 令牌被拒绝，以及登录后的会话生命周期。当前仅完成源码评审，应用行为尚未运行验证。
+
+源码核对依据为 [UsernamePasswordAuthenticationFilter](https://github.com/spring-projects/spring-security/blob/7.0.0/web/src/main/java/org/springframework/security/web/authentication/UsernamePasswordAuthenticationFilter.java#L73-L87) 和 [表单认证配置](https://github.com/spring-projects/spring-security/blob/7.0.0/config/src/main/java/org/springframework/security/config/annotation/web/configurers/AbstractAuthenticationFilterConfigurer.java#L271-L303)。
 
 ## 验收计划
 
