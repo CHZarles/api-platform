@@ -8,7 +8,7 @@
 - Recorded the confirmed username length and character rules and form-encoded login choice after GPT-6.2 design review, including raw username validation before framework trimming and planned session/CSRF verification. Framework behavior was reviewed against Spring Security 7.0.0 source; application verification remains pending.
 - Recorded the confirmed shared 401 response for unknown usernames and incorrect passwords, persistent login cookies bounded by the fixed 12-hour deadline, and simultaneous independent sessions for the same account.
 - Recorded the confirmed 409 response for duplicate usernames, preserving the existing account credentials and role and using a unique constraint to handle concurrent creation.
-- Recorded the confirmed persistence of authentication and absolute expiry timestamps in each server-side session, and the pending idle-timeout proposal.
+- Recorded the confirmed persistence of authentication and absolute expiry timestamps in each server-side session, and the confirmed 12-hour idle timeout alongside the fixed deadline.
 - Verification is limited to documentation review and `git diff --check`. Application implementation and service acceptance remain pending.
 - Published documentation is tracked on branch `issue-2-internal-login`; the original issue links to the design. Commit and publication are verifiable through the branch history. No application deployment was performed.
 
