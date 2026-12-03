@@ -16,13 +16,13 @@
 ```mermaid
 classDiagram
     direction LR
-    class User[用户]
-    class Role[角色] {
+    class User["用户"]
+    class Role["角色"] {
         管理员
         普通用户
     }
-    class Credential[当前密码凭证]
-    class Session[已认证会话]
+    class Credential["当前密码凭证"]
+    class Session["已认证会话"]
     User "0..*" --> "1" Role : 具有
     User "1" *-- "1" Credential : 拥有
     User "1" --> "0..*" Session : 登录产生

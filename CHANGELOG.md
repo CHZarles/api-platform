@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+- Confirmed the user table field and constraint scope. Fixed the identity domain model's Mermaid class labels by quoting Chinese aliases; a subagent reproduced the original parse failure and verified the corrected diagram with Mermaid 11.17.2 and jsdom in a temporary directory. `git diff --check` passed; GitHub visual rendering and database behavior remain unverified.
 - Added the pending user table data dictionary, named constraints, indexes, concept-to-storage mapping, transaction behavior and verification plan in a dedicated identity database design document. The physical design remains under review and untested.
 - Documented the confirmed internal identity domain model in a dedicated Markdown document with a Mermaid conceptual diagram, lifecycle tables and invariants; linked it from the implementation design and added the user term to the glossary. Physical schema review and runtime verification remain pending.
 - Preserved the prior Issue #2 design as an immutable commit link and added a design progression baseline, retaining confirmed decisions while scheduling domain, schema/transaction and interface consistency review before implementation approval.

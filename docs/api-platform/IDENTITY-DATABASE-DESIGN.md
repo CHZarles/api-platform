@@ -1,6 +1,6 @@
 # 内部身份数据库设计
 
-状态为设计草案，用户表待审阅。依据为已确认的[领域模型](IDENTITY-DOMAIN-MODEL.md)及 [Issue #2 实施设计](ISSUE-2-IMPLEMENTATION.md)。本文逐表收敛物理数据字典、关系、约束、索引及事务，当前尚未创建数据库或执行迁移。
+状态为用户表字段及约束范围已由用户确认，初始化记录和会话表待设计。依据为已确认的[领域模型](IDENTITY-DOMAIN-MODEL.md)及 [Issue #2 实施设计](ISSUE-2-IMPLEMENTATION.md)。本文逐表收敛物理数据字典、关系、约束、索引及事务，当前尚未创建数据库或执行迁移。
 
 ## 用户表 platform_user
 
@@ -12,10 +12,10 @@
 | --- | --- | --- | --- | --- | --- |
 | id | BIGINT identity | Long | 否 | 数据库生成，JPA IDENTITY | 已确认的稳定用户标识，主键 |
 | username | VARCHAR(64) | String | 否 | 初始化配置或管理员输入 | 唯一登录名，1～64 Unicode 码点，区分大小写 |
-| password_hash | VARCHAR(512) | String | 否 | 密码编码器生成 | 保存 Argon2id 算法、参数、随机盐和摘要的完整编码，512 为待确认存储容量 |
-| role | VARCHAR(16) | Role 枚举 | 否 | 后端显式赋 ADMIN 或 USER | 每个账号恰好一个角色，JPA EnumType.STRING，16 为待确认列长度 |
+| password_hash | VARCHAR(512) | String | 否 | 密码编码器生成 | 保存 Argon2id 算法、参数、随机盐和摘要的完整编码，512 为已确认存储容量 |
+| role | VARCHAR(16) | Role 枚举 | 否 | 后端显式赋 ADMIN 或 USER | 每个账号恰好一个角色，JPA EnumType.STRING，16 为已确认列长度 |
 
-表名、约束名及尚未确认的列容量为本轮提案。密码摘要列长度应通过实际选定编码器的完整输出验证；用户密码的输入长度与摘要列容量分别校验。
+用户已采用此用户表及字段、约束范围。约束名称为实施命名，用户名具体比较配置在迁移设计中落实。密码摘要列长度应通过实际选定编码器的完整输出验证；用户密码的输入长度与摘要列容量分别校验。
 
 ### 键、约束及索引
 

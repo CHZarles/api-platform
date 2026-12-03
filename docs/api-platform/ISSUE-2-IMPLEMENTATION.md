@@ -71,7 +71,7 @@
 
 已确认的概念、关系和业务规则见 [内部身份领域模型](IDENTITY-DOMAIN-MODEL.md)。该文档使用概念关系图和生命周期表描述模型，本节继续维护待审阅的物理表映射。
 
-逐表审阅以[内部身份数据库设计](IDENTITY-DATABASE-DESIGN.md)为入口，当前用户表完整数据字典及约束为待确认提案。下表为早期映射摘要，详细说明以数据库设计为准。
+逐表审阅以[内部身份数据库设计](IDENTITY-DATABASE-DESIGN.md)为入口，用户表完整数据字典及约束范围已确认，初始化记录和会话表待审阅。下表为早期映射摘要，详细说明以数据库设计为准。
 
 本节为待审阅草案，汇总已有字段决定并提出尚未确认的映射。接下来先完成实体职责、字段与关系、约束及事务设计，再收敛 HTTP 契约。T9.2 创建用户接口仍待确认。
 
@@ -93,8 +93,8 @@
 | --- | --- | --- | --- |
 | platform_user | id | BIGINT identity，主键，非空 | 类型及生成方式已确认，稳定标识用户 |
 | platform_user | username | VARCHAR(64)，非空，唯一 | 长度和大小写规则已确认，具体比较语义及约束名待落实 |
-| platform_user | password_hash | VARCHAR(512)，非空 | 字段类型与容量为提案，保存包含算法、盐和参数的完整摘要编码 |
-| platform_user | role | VARCHAR(16)，非空，CHECK 限定 ADMIN、USER | 角色存储方式已确认，具体列长度为提案 |
+| platform_user | password_hash | VARCHAR(512)，非空 | 字段类型与容量已确认，保存包含算法、盐和参数的完整摘要编码 |
+| platform_user | role | VARCHAR(16)，非空，CHECK 限定 ADMIN、USER | 角色存储方式及列长度已确认 |
 | bootstrap_state | id | INTEGER，主键，CHECK 限定为 1 | 固定单行标识为提案，用于锁定已有记录 |
 | bootstrap_state | completed | BOOLEAN，非空，初始 false | 与管理员创建在同一事务更新为 true |
 
@@ -111,7 +111,7 @@
 | 摘要升级 | 按用户 ID 和旧摘要条件更新，保护并发修改，按已确认策略核对结果 |
 | 登录与会话保存 | 认证及摘要升级涉及用户数据，会话由 Spring Security 与 Spring Session 持久化；两者提交顺序和会话保存失败处理仍待明确 |
 
-下一轮先审阅三个对象的职责，再逐项审阅物理字段、约束及框架表映射。表名、未确认字段长度和额外关系均保持提案状态。账号禁用、密码重置及角色变更对应的额外字段在所属任务设计时补充。
+概念模型及用户表字段和约束范围已确认，接下来审阅初始化记录与框架会话表映射。未确认的字段和关系继续保持提案状态。账号禁用、密码重置及角色变更对应的额外字段在所属任务设计时补充。
 
 ## 技术决策跟踪
 
@@ -127,7 +127,7 @@
 | T3.2 | 用户角色存储 | 已确认。用户表使用非空字符串列保存 ADMIN 或 USER，Java 枚举通过 JPA EnumType.STRING 映射，迁移添加合法值 CHECK 约束。每个账号只有一个角色。 |
 | T3.3 | 用户标识 | 已确认。用户表使用数据库生成的 BIGINT 主键，Java 使用 Long，JPA 使用 GenerationType.IDENTITY。标识独立于用户名，关联数据通过标识引用用户。 |
 | T3.4 | 用户名输入规则 | 已确认长度为 1～64 个 Unicode 码点，拒绝首尾空白和控制字符，保留中间空格。 |
-| T3.5 | 其余数据结构 | 待设计。包括用户名区分大小写的唯一约束、密码摘要、初始化记录和会话表。 |
+| T3.5 | 用户表及其余数据结构 | 用户表字段及约束范围已确认，见数据库设计文档。用户名比较配置、初始化记录和会话表仍待落实或审阅。 |
 | T4.1 | 登录提交格式 | 已确认 A。POST /api/auth/login 使用 application/x-www-form-urlencoded，由 Spring Security 标准表单认证过滤器处理，成功和失败处理器返回 JSON。默认用户名裁剪之前校验原始用户名。 |
 | T4.2 | 登录凭证错误响应 | 已确认。账号不存在和密码错误均返回 401，错误类别 INVALID_CREDENTIALS，提示“用户名或密码错误”，附带 request_id。 |
 | T4.3 | 登录成功与当前用户接口 | 已确认。POST /api/auth/login 与 GET /api/auth/me 成功均返回 200 和相同用户及 expiresAt 结构。JSON 用户 ID 为字符串，时间为 UTC ISO 8601，Cache-Control 为 no-store，响应头传递请求编号。 |
