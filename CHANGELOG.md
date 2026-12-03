@@ -2,7 +2,7 @@
 
 ## 2026-12-03
 
-- Finalized the five [identity HTTP endpoints](docs/api-platform/IDENTITY-HTTP-API.md), including CSRF fields, request IDs, logout and stable error codes. HTTP acceptance is pending implementation.
+- Finalized the five [identity HTTP endpoints](docs/api-platform/IDENTITY-HTTP-API.md), including CSRF fields, request IDs, logout and stable error codes. Review clarified the `/api` cookie path, fixed cookie expiry, login state after a session write failure, and the page shown when a session disappears. HTTP and browser acceptance are pending implementation.
 
 - Added the [Issue #2 design](docs/api-platform/ISSUE-2-IMPLEMENTATION.md), covering startup initialization, authentication, password handling, session expiry, CSRF, HTTP responses and the two local acceptance steps. The overall design is approved. Implementation awaits the user’s start instruction. Step one ends with a local handoff for the user to verify administrator login before step two begins.
 - Confirmed the [identity domain model](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) and the [user table](docs/api-platform/IDENTITY-DATABASE-DESIGN.md). The bootstrap record and Spring Session JDBC table mapping are approved. The accepted [error contract](docs/api-platform/adr/0017-structured-logging-errors.md) covers field validation and request-level failures. Earlier discussions are preserved in the [design snapshot](https://github.com/CHZarles/api-platform/blob/d89ced281b92433c469f0ef0cab8bbbfa15a8595/docs/api-platform/ISSUE-2-IMPLEMENTATION.md) and [Issue #2](https://github.com/CHZarles/api-platform/issues/2).
