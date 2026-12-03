@@ -1,6 +1,6 @@
 # 内部身份领域模型
 
-状态为概念模型已由用户确认，用户表已审阅，初始化记录和会话表待审阅。本文覆盖 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 的内部账号与网页登录，依据为 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
+概念模型、用户表、初始化记录表及会话存储方案已确认。本文覆盖 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 的内部账号与网页登录，依据为 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
 
 ## 概念及职责
 
@@ -28,7 +28,7 @@ classDiagram
     User "1" --> "0..*" Session : 登录产生
 ```
 
-图中每个已认证会话关联一个用户，一个用户可以有零个或多个已认证会话。登录前的匿名会话用于承载 CSRF 等访问状态，认证成功后才关联用户。概念图中的对象在物理表设计阶段确定映射方式。
+图中每个已认证会话关联一个用户，一个用户可以有零个或多个已认证会话。登录前的匿名会话用于承载 CSRF 等访问状态，认证成功后才关联用户。概念到表的映射见[内部身份数据库设计](IDENTITY-DATABASE-DESIGN.md)。
 
 ## 生命周期
 
@@ -59,7 +59,7 @@ classDiagram
 
 初始化完成记录表示首个管理员是否已创建成功，是部署初始化使用的技术持久化状态。创建首个管理员和标记初始化完成必须在一个事务中提交。并发初始化通过已确认的 JPA 标准悲观锁协调。
 
-初始化状态独立于账号数量保存。具体表结构、字段约束和锁定步骤在数据设计中审阅。
+初始化状态独立于账号数量保存。表结构与字段约束见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，并发启动的锁定步骤见[实施设计 T2](ISSUE-2-IMPLEMENTATION.md)。
 
 ## 后续设计与追踪
 
@@ -67,6 +67,6 @@ classDiagram
 
 物理模型和逐表审阅记录见[内部身份数据库设计](IDENTITY-DATABASE-DESIGN.md)。
 
-禁用用户、重置密码及授予或撤销管理员角色的产品规则见 ADR-0001，相关功能按所属任务展开。当前确认覆盖 #2 的概念模型。完整实施批准和运行验收仍待完成。
+禁用用户、重置密码及授予或撤销管理员角色的产品规则见 ADR-0001，相关功能按所属任务展开。
 
-设计讨论与物理表草案见 [Issue #2 实施设计](ISSUE-2-IMPLEMENTATION.md)，术语定义见 [领域词汇表](GLOSSARY.md)。
+已确认的登录、开户流程及验收计划见 [Issue #2 实施设计](ISSUE-2-IMPLEMENTATION.md)，术语定义见 [领域词汇表](GLOSSARY.md)。

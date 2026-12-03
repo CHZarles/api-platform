@@ -1,6 +1,12 @@
 # API Platform
 
-面向内部用户的独立 API 平台。目前正在设计首个管理员登录与内部开户流程。首版规格和本次交付的验收项分别记录在 [Issue #1](https://github.com/CHZarles/api-platform/issues/1) 和 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
+面向内部用户的独立 API 平台。首个管理员登录与内部开户的整体设计已确认。第一步“首个管理员可以网页登录”等待用户通知开工。首版规格和本次交付的验收项分别记录在 [Issue #1](https://github.com/CHZarles/api-platform/issues/1) 和 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
+
+## 接手与回顾
+
+- **第一次参与项目**，从[产品范围](docs/api-platform/PRODUCT_SCOPE.md)了解平台为谁服务、首版交付什么。准备动手时读[开发约定](AGENTS.md)，再按下表查与任务有关的文档。
+- **接手具体任务**，打开原 Issue，查看验收项、工作分支和最近一次交接。沿 Issue 的设计链接找到待决定的问题，核对下一步及约定的停止点。例如接手 [#2](https://github.com/CHZarles/api-platform/issues/2) 时，先看哪一步尚待验收，再读[实施设计开头](docs/api-platform/ISSUE-2-IMPLEMENTATION.md)，即可知道哪些设计已经确认、接手后从哪里继续。
+- **隔一段时间回来**，从[开发日志](CHANGELOG.md)找到上次参与以来的变化。查当前进度看原 Issue 的验收记录，查当时为什么这样做看对应 ADR 或实施设计。需要还原当时的原文时，打开记录中的固定提交，或用 `git log -- 文档路径` 查找历史版本。
 
 ## 文档导航
 
@@ -20,4 +26,6 @@
 
 新文档沿用同类文件的命名，如 `主题-DOMAIN-MODEL.md` 和 `主题-DATABASE-DESIGN.md`，任务设计带 Issue 编号，ADR 沿用编号和简短英文主题。主题足以独立查阅时再拆页。调整已发布的路径时，同步检查仓库和原 Issue 的入口。
 
-设计变更用一句话交代已确认的范围和待定点，需要追溯时链接 Issue、ADR 或固定提交。实际验证结果记入原 Issue 和开发日志。
+提案写在对应的设计段落，标明待确认的具体问题。决定后就地更新结论和理由。旧决定被取代时，在旧记录指向新决定，保留当时的取舍。原 Issue 链接现行设计，需要还原某次评审时再附固定提交。
+
+实际验收后，在原 Issue 勾选对应项，写下复验方法和观察结果，开发日志概括本次改动并链接证据。中途交接时，在原 Issue 留下工作分支、已完成和待验证的内容，以及下一位接手者可以直接开始的一步。

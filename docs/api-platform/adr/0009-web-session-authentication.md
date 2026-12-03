@@ -17,6 +17,6 @@ Cookie 设置 `HttpOnly` 和 `Secure`，并启用 CSRF 防护。生产环境优�
 
 ## 后续决定
 
-具体 Spring Security 与 Spring Session 依赖版本、会话存储实现配置、生产 HTTPS/反向代理设置及 CSRF 令牌与前端的接口约定，在实现和部署设计时确定。
+前端获取和发送 CSRF 令牌的接口约定已在 [#2 实施设计 T7.2](../ISSUE-2-IMPLEMENTATION.md#t72-csrf-令牌接口) 中确认。具体 Spring Security 与 Spring Session 依赖版本、会话存储实现配置及生产 HTTPS/反向代理设置在实现和部署设计时确定。
 
 API Key 是程序调用凭证，与网页会话分开设计和管理。
