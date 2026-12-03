@@ -18,6 +18,7 @@
 | 一个用户、凭证和多个会话是什么关系？ | [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) |
 | 用户字段、索引和唯一约束如何定义？ | [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) |
 | 登录如何实现、哪些决定已确认、怎样验收？ | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) |
+| 网页怎样登录、读取当前身份和创建账号？ | [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) |
 | 如何协作、最近改了什么？ | [开发约定](AGENTS.md) · [开发日志](CHANGELOG.md) |
 
 ## 维护文档
