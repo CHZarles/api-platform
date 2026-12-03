@@ -10,6 +10,7 @@
 - Recorded the confirmed 409 response for duplicate usernames, preserving the existing account credentials and role and using a unique constraint to handle concurrent creation.
 - Recorded the confirmed persistence of authentication and absolute expiry timestamps in each server-side session, and the confirmed 12-hour idle timeout alongside the fixed deadline.
 - Recorded the confirmed dedicated CSRF token endpoint, in-memory frontend token handling, request-header submission, and token refresh after login and logout.
+- Recorded the confirmed CSRF failure recovery flow, preserving in-memory form input and requiring manual resubmission after token refresh, with expired sessions following the 401 login flow.
 - Verification is limited to documentation review and `git diff --check`. Application implementation and service acceptance remain pending.
 - Published documentation is tracked on branch `issue-2-internal-login`; the original issue links to the design. Commit and publication are verifiable through the branch history. No application deployment was performed.
 
