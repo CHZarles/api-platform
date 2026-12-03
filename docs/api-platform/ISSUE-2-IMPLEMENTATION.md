@@ -60,7 +60,8 @@
 | T3.4 | 用户名输入规则 | 已确认长度为 1～64 个 Unicode 码点，拒绝首尾空白和控制字符，保留中间空格。 |
 | T3.5 | 其余数据结构 | 待设计。包括用户名区分大小写的唯一约束、密码摘要、初始化记录和会话表。 |
 | T4.1 | 登录提交格式 | 已确认 A。POST /api/auth/login 使用 application/x-www-form-urlencoded，由 Spring Security 标准表单认证过滤器处理，成功和失败处理器返回 JSON。默认用户名裁剪之前校验原始用户名。 |
-| T4.2 | 其余认证 HTTP 契约 | 待设计。包括当前用户、退出登录、成功响应、401/403、稳定错误和 request_id。 |
+| T4.2 | 登录凭证错误响应 | 已确认。账号不存在和密码错误均返回 401，错误类别 INVALID_CREDENTIALS，提示“用户名或密码错误”，附带 request_id。 |
+| T4.3 | 其余认证 HTTP 契约 | 待设计。包括当前用户、退出登录、成功响应、其他 401/403 和稳定错误。 |
 | T5 | Spring Security 与 Spring Session 集成 | 待设计。确定认证入口、会话保存、标识更换、身份信息及序列化方式，核对所选版本行为。 |
 | T6 | 固定 12 小时期限 | 待设计。提案为登录成功时固定到期时间，每个受保护请求在业务执行前检查，到期使会话失效。确认与会话空闲超时、过期清理及测试时钟的配合。 |
 | T7 | Cookie 与 CSRF | 待设计。包括令牌获取与刷新、Cookie 属性、退出登录。本地 HTTP 关闭 Secure 是提案，生产沿用 Secure 与 HttpOnly。 |
@@ -126,6 +127,16 @@ JSON 提交也可以通过框架认证管理器和凭证转换器实现，需要
 验收使用真实 HTTP 覆盖大小写、Unicode、中间空格、首尾空白及控制字符拒绝，密码首尾空格和字面加号保留，缺少 CSRF 令牌被拒绝，以及登录后的会话生命周期。当前仅完成源码评审，应用行为尚未运行验证。
 
 源码核对依据为 [UsernamePasswordAuthenticationFilter](https://github.com/spring-projects/spring-security/blob/7.0.0/web/src/main/java/org/springframework/security/web/authentication/UsernamePasswordAuthenticationFilter.java#L73-L87) 和 [表单认证配置](https://github.com/spring-projects/spring-security/blob/7.0.0/config/src/main/java/org/springframework/security/config/annotation/web/configurers/AbstractAuthenticationFilterConfigurer.java#L271-L303)。
+
+### T4.2 登录凭证错误响应
+
+已确认账号不存在和密码错误统一返回 HTTP 401，错误类别为 INVALID_CREDENTIALS，可读消息为“用户名或密码错误”，附带 request_id。前端展示相同提示，响应不包含账号是否存在的信息。具体 JSON 字段命名随统一错误契约确定。该决定覆盖凭证认证失败，输入格式错误和 CSRF 拒绝在对应契约中定义。
+
+### T7.1 关闭浏览器后的登录状态提案
+
+待确认。建议登录 Cookie 使用持久 Cookie，到期时间与本次登录的固定 12 小时截止时间一致。关闭并重新打开浏览器后，若 Cookie 仍存在且会话未到期，用户继续登录。后端始终检查服务端截止时间，后续请求设置 Cookie 时不得把到期时间延长为从当前时刻起 12 小时。
+
+另一方案为浏览器会话 Cookie，关闭后的保留行为受浏览器会话恢复设置影响，无法保证关闭浏览器即退出。主动退出登录应立即使服务端会话失效并清除 Cookie。此项尚未确认。
 
 ## 验收计划
 
