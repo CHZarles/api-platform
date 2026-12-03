@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+- Documented the confirmed internal identity domain model in a dedicated Markdown document with a Mermaid conceptual diagram, lifecycle tables and invariants; linked it from the implementation design and added the user term to the glossary. Physical schema review and runtime verification remain pending.
 - Preserved the prior Issue #2 design as an immutable commit link and added a design progression baseline, retaining confirmed decisions while scheduling domain, schema/transaction and interface consistency review before implementation approval.
 - Added a pending Issue #2 entity and table design draft, covering user, bootstrap state and framework-managed sessions, proposed fields and relationships, and transaction boundaries. Model review now precedes remaining HTTP-contract decisions; application verification remains pending.
 - Added the Issue #2 implementation design with confirmed user-visible behavior, existing ADR references, technical decisions awaiting discussion, delivery stop points, and planned HTTP/browser/database verification.
