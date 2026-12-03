@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-03
+
+- Added the Issue #2 implementation design with confirmed user-visible behavior, existing ADR references, technical decisions awaiting discussion, delivery stop points, and planned HTTP/browser/database verification.
+- Verification is limited to documentation review and `git diff --check`. Application implementation and service acceptance remain pending.
+- Published documentation is tracked on branch `issue-2-internal-login`; the original issue links to the design. Commit and publication are verifiable through the branch history. No application deployment was performed.
+
 ## 2026-12-02
 
 - Corrected outdated follow-up sections in ADRs 0004, 0006, and 0007 to reflect the confirmed GitHub Actions CI, Flyway migration, and daily same-host backup decisions; left implementation and deployment details open where they remain undecided.
