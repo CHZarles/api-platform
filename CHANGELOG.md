@@ -2,6 +2,7 @@
 
 ## 2026-12-03
 
+- Preserved the prior Issue #2 design as an immutable commit link and added a design progression baseline, retaining confirmed decisions while scheduling domain, schema/transaction and interface consistency review before implementation approval.
 - Added a pending Issue #2 entity and table design draft, covering user, bootstrap state and framework-managed sessions, proposed fields and relationships, and transaction boundaries. Model review now precedes remaining HTTP-contract decisions; application verification remains pending.
 - Added the Issue #2 implementation design with confirmed user-visible behavior, existing ADR references, technical decisions awaiting discussion, delivery stop points, and planned HTTP/browser/database verification.
 - Recorded the confirmed startup initialization, standard JPA pessimistic lock, automatic local startup migration, string-based user-role, and BIGINT/IDENTITY user identifier choices, including rollback and concurrent-start behavior.
