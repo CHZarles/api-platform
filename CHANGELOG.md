@@ -16,6 +16,7 @@
 - Recorded the confirmed minimal session identity containing user ID, username and role, alongside the previously confirmed timestamps. Passwords, password hashes and full JPA entities are excluded from persisted authenticated session identity; implementation verification remains pending.
 - Recorded the confirmed default Java session serialization choice, with incompatible session data requiring login again and recovery behavior still to be implemented and verified.
 - Recorded the confirmed login/current-user success contract, string user IDs, UTC expiry timestamps, no-store responses, and frontend identity restoration flow.
+- Recorded the confirmed 401 categories for detectable expired sessions and unavailable authentication, with frontend messages based on recoverable session information.
 - Verification is limited to documentation review and `git diff --check`. Application implementation and service acceptance remain pending.
 - Published documentation is tracked on branch `issue-2-internal-login`; the original issue links to the design. Commit and publication are verifiable through the branch history. No application deployment was performed.
 
