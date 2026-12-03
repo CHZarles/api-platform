@@ -1,6 +1,6 @@
 # 内部身份领域模型
 
-状态为概念模型已由用户确认，物理数据设计待审阅。本文覆盖 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 的内部账号与网页登录，依据为 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
+状态为概念模型已由用户确认，用户表已审阅，初始化记录和会话表待审阅。本文覆盖 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 的内部账号与网页登录，依据为 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
 
 ## 概念及职责
 

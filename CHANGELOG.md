@@ -2,28 +2,10 @@
 
 ## 2026-12-03
 
-- Confirmed the user table field and constraint scope. Fixed the identity domain model's Mermaid class labels by quoting Chinese aliases; a subagent reproduced the original parse failure and verified the corrected diagram with Mermaid 11.17.2 and jsdom in a temporary directory. `git diff --check` passed; GitHub visual rendering and database behavior remain unverified.
-- Added the pending user table data dictionary, named constraints, indexes, concept-to-storage mapping, transaction behavior and verification plan in a dedicated identity database design document. The physical design remains under review and untested.
-- Documented the confirmed internal identity domain model in a dedicated Markdown document with a Mermaid conceptual diagram, lifecycle tables and invariants; linked it from the implementation design and added the user term to the glossary. Physical schema review and runtime verification remain pending.
-- Preserved the prior Issue #2 design as an immutable commit link and added a design progression baseline, retaining confirmed decisions while scheduling domain, schema/transaction and interface consistency review before implementation approval.
-- Added a pending Issue #2 entity and table design draft, covering user, bootstrap state and framework-managed sessions, proposed fields and relationships, and transaction boundaries. Model review now precedes remaining HTTP-contract decisions; application verification remains pending.
-- Added the Issue #2 implementation design with confirmed user-visible behavior, existing ADR references, technical decisions awaiting discussion, delivery stop points, and planned HTTP/browser/database verification.
-- Recorded the confirmed startup initialization, standard JPA pessimistic lock, automatic local startup migration, string-based user-role, and BIGINT/IDENTITY user identifier choices, including rollback and concurrent-start behavior.
-- Recorded the preference for portable persistence capabilities.
-- Recorded the confirmed username length and character rules and form-encoded login choice after GPT-6.2 design review, including raw username validation before framework trimming and planned session/CSRF verification. Framework behavior was reviewed against Spring Security 7.0.0 source; application verification remains pending.
-- Recorded the confirmed shared 401 response for unknown usernames and incorrect passwords, persistent login cookies bounded by the fixed 12-hour deadline, and simultaneous independent sessions for the same account.
-- Recorded the confirmed 409 response for duplicate usernames, preserving the existing account credentials and role and using a unique constraint to handle concurrent creation.
-- Recorded the confirmed persistence of authentication and absolute expiry timestamps in each server-side session, and the confirmed 12-hour idle timeout alongside the fixed deadline.
-- Recorded the confirmed dedicated CSRF token endpoint, in-memory frontend token handling, request-header submission, and token refresh after login and logout.
-- Recorded the confirmed CSRF failure recovery flow, preserving in-memory form input and requiring manual resubmission after token refresh, with expired sessions following the 401 login flow.
-- Recorded the confirmed initial Argon2id parameters of 19 MiB memory, two iterations, parallelism one, a 16-byte random salt, and a 32-byte hash, with local performance measurement still pending.
-- Recorded the confirmed on-success password hash upgrade policy, with conditional updates to preserve concurrent credential changes and regression verification pending.
-- Recorded the confirmed minimal session identity containing user ID, username and role, alongside the previously confirmed timestamps. Passwords, password hashes and full JPA entities are excluded from persisted authenticated session identity; implementation verification remains pending.
-- Recorded the confirmed default Java session serialization choice, with incompatible session data requiring login again and recovery behavior still to be implemented and verified.
-- Recorded the confirmed login/current-user success contract, string user IDs, UTC expiry timestamps, no-store responses, and frontend identity restoration flow.
-- Recorded the confirmed 401 categories for detectable expired sessions and unavailable authentication, with frontend messages based on recoverable session information.
-- Verification is limited to documentation review and `git diff --check`. Application implementation and service acceptance remain pending.
-- Published documentation is tracked on branch `issue-2-internal-login`; the original issue links to the design. Commit and publication are verifiable through the branch history. No application deployment was performed.
+- Added the [Issue #2 design](docs/api-platform/ISSUE-2-IMPLEMENTATION.md), covering startup initialization, authentication, password handling, session expiry, CSRF, HTTP responses and the two local acceptance steps. The proposed account creation contract is awaiting confirmation.
+- Confirmed the [identity domain model](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) and the [user table](docs/api-platform/IDENTITY-DATABASE-DESIGN.md). Bootstrap and session table mappings are under review. Earlier discussions are preserved in the [design snapshot](https://github.com/CHZarles/api-platform/blob/d89ced281b92433c469f0ef0cab8bbbfa15a8595/docs/api-platform/ISSUE-2-IMPLEMENTATION.md) and [Issue #2](https://github.com/CHZarles/api-platform/issues/2).
+- Verified the corrected class diagram with Mermaid 11.17.2 and jsdom after reproducing the Chinese label parse error. The login design review checked Spring Security 7.0.0 source. GitHub visual rendering, application tests, database verification and deployment are pending.
+- Added a [document map and maintenance conventions](README.md), consolidated duplicate schema descriptions and corrected stale review status. Checked repository-relative document links and whitespace. Documentation is tracked on `issue-2-internal-login`.
 
 ## 2026-12-02
 
