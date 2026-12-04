@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Specified session read and logout failures, CSRF recovery after successful login, and account creation with non-object JSON. Added corresponding acceptance cases. Runtime verification is pending.
+
 - Documented error messages, field corrections and CSRF recovery for the identity endpoints. Added acceptance cases for missing login passwords and combined input errors. The confirmed credential upgrade write failure returns `503 CREDENTIAL_UPDATE_FAILED` and leaves a fresh session unauthenticated. Runtime verification is pending.
 
 - Clarified [username validation](docs/api-platform/IDENTITY-HTTP-API.md#用户名校验) for login and account creation, including Unicode whitespace and the distinction between malformed names and invalid credentials. Added HTTP and browser acceptance cases. Runtime verification is pending.
