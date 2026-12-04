@@ -35,6 +35,19 @@
 | 账号创建服务 | 权限通过后以事务创建普通用户；唯一冲突和提交结果未知分别映射为稳定响应 | 角色、唯一约束和事务结果见[数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)。 |
 | React 页面 | 保存 CSRF 令牌和未提交表单，恢复当前身份，展示契约规定的登录、过期与重试状态 | 不持久化密码；失败后只由用户手动重试写操作。 |
 
+## 实现类型
+
+类型名均为建议名；持久化实体字段以[数据库设计](IDENTITY-DATABASE-DESIGN.md)为准，下面只列出实现层需要确认的类型形状。
+
+| 类型 | 字段与 Java 类型 | 说明 |
+| --- | --- | --- |
+| `PlatformUser`（JPA 实体） | 见[数据库设计](IDENTITY-DATABASE-DESIGN.md#数据字典) | 持久化用户实体，不进入认证会话。 |
+| `BootstrapState`（JPA 实体） | `Integer id`、`boolean completed` | 初始化完成记录，由 Flyway 预置一行。 |
+| `SessionPrincipal` | `Long userId`、`String username`、`Role role`、`long serialVersionUID` | 可序列化的精简认证身份；`Role` 为已确认枚举。 |
+| 会话时间属性 | `Instant authenticatedAt`、`Instant expiresAt` | 认证成功时写入当前会话，后续读取沿用原值。 |
+| `UserResponse` | `String id`、`String username`、`Role role` | JSON 中 `id` 用字符串，避免 JavaScript 数字精度损失。 |
+| `CurrentUserResponse` | `UserResponse user`、`Instant expiresAt` | 登录和 `/api/auth/me` 共用；时间序列化为 UTC ISO 8601。 |
+
 ## 登录流程
 
 下图只展示组件顺序和两个关键提交点。输入校验、CSRF、服务恢复和凭证错误分支由 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)定义，不在此重复。
