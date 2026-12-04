@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Clarified when implementation may start, when acceptance evidence needs updating, and when Spring REST Docs examples must be redacted.
+
 - Added the administrator login UML class diagram, showing credential, session and HTTP response fields and their ownership.
 
 - Specified how login handles a temporary account lookup failure and how protected requests handle a missing or invalid session deadline. Added HTTP acceptance cases for both. Runtime verification is pending.
