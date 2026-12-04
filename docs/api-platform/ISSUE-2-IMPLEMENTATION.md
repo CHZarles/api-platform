@@ -49,6 +49,66 @@
 | 受保护请求的会话期限检查 | 读取 `expiresAt` 并校验类型。属性缺失或类型错误时使会话失效，返回 `401 AUTHENTICATION_REQUIRED`。仅在取得有效截止时间后使用可替换的 `Clock` 比较当前时间。 | 在业务处理前使到期会话失效。后续访问沿用原截止时间。 |
 | `CurrentUserResponse`（响应 DTO） | 从会话身份和截止时间生成 `user` 和 `expiresAt`，用户 ID 输出为字符串。 | 登录及 `/api/auth/me` 共用该结构。 |
 
+### 管理员登录设计类图
+
+```mermaid
+classDiagram
+    direction TB
+    class PlatformUser {
+        -Long id
+        -String username
+        -String passwordHash
+        -Role role
+    }
+    class Role {
+        <<enumeration>>
+        ADMIN
+        USER
+    }
+    class BootstrapState {
+        -Integer id
+        -boolean completed
+    }
+    AdminBootstrapService ..> BootstrapState : 锁定并标记完成
+    AdminBootstrapService ..> PlatformUser : 创建管理员
+    PlatformUser --> Role
+    AuthenticationProvider ..> PlatformUser : 核对凭证
+    AuthenticationProvider ..> SessionPrincipal : 认证成功后构造
+    class SessionPrincipal {
+        -Long userId
+        -String username
+        -Role role
+        -long serialVersionUID$
+    }
+    class Serializable {
+        <<interface>>
+    }
+    Serializable <|.. SessionPrincipal
+    class AuthenticatedSession {
+        -Instant authenticatedAt
+        -Instant expiresAt
+    }
+    AuthenticatedSession --> "1" SessionPrincipal : 通过认证上下文持有
+    SessionExpiryCheck ..> AuthenticatedSession : 读取截止时间
+    SessionExpiryCheck ..> Clock : 获取当前时间
+    class CurrentUserResponse {
+        -UserResponse user
+        -Instant expiresAt
+    }
+    class UserResponse {
+        -String id
+        -String username
+        -Role role
+    }
+    CurrentUserResponse *-- "1" UserResponse
+```
+
+`AuthenticatedSession` 表示 Spring Session 管理的单个已认证会话。建议在 Java 中用 `Instant` 表示时间。登录时向该会话写入两个时间属性，`expiresAt = authenticatedAt + 12 小时`。同一账号在两个浏览器登录，各自拥有一组时间属性。期限检查组件只读取本次请求对应的截止时间。
+
+管理员和普通用户共用 `PlatformUser`，通过 `role` 区分。认证组件核对 `passwordHash` 后，只把用户 ID、用户名和角色复制到 `SessionPrincipal`。虚线空心三角表示它实现 Java 的 `Serializable` 接口。生成响应时把 ID 转为字符串，并把本次会话的截止时间输出为 UTC 时间。
+
+### 管理员登录时序图
+
 下面的 UML 时序图从已完成初始化且浏览器已取得 CSRF 令牌开始，展示有效凭证的登录及后续访问。凭证拒绝、摘要升级和会话读取失败的分支见 [HTTP 错误表](IDENTITY-HTTP-API.md#错误及处理顺序)。
 
 ```mermaid

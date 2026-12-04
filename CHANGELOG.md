@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Added the administrator login UML class diagram, showing credential, session and HTTP response fields and their ownership.
+
 - Specified how login handles a temporary account lookup failure and how protected requests handle a missing or invalid session deadline. Added HTTP acceptance cases for both. Runtime verification is pending.
 
 - Added a detailed design step to the delivery workflow and documented the administrator login responsibilities and UML sequence diagram. Application acceptance is pending.
