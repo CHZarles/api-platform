@@ -36,6 +36,54 @@
 
 浏览器持有会话标识。后端负责认证、到期与角色判断。PostgreSQL 保存账号、摘要和服务端会话。密码原文不持久化，应用不将密码写入浏览器持久存储。
 
+## 第一步详细设计
+
+以下是实现前的职责分配。类型名为建议名。持久化字段见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，浏览器可见字段及失败响应见 [HTTP 契约](IDENTITY-HTTP-API.md)。
+
+| 类型或组件 | 数据与职责 | 协作边界 |
+| --- | --- | --- |
+| `PlatformUser`、`BootstrapState`（JPA 实体） | 分别映射用户记录和初始化完成记录。密码摘要属于用户记录。 | 初始化服务通过 JPA 读写两者。认证组件按用户名读取用户。 |
+| `AdminBootstrapService`（应用服务） | 在一次事务内锁定初始化记录，读取完成标记。未完成时创建管理员并更新标记，任一写入失败则回滚。 | 应用就绪前执行。已完成时直接结束事务，保留原凭证。详见 T2。 |
+| Spring Security 认证组件 | 接收表单凭证，通过密码编码器校验摘要。按 T8.2 完成所需的摘要升级后构造会话身份。 | 原始密码仅用于本次认证。登录响应须等待 Spring Session JDBC 保存成功。 |
+| `SessionPrincipal`（可序列化的认证身份） | 保存用户 ID、用户名、角色。认证成功时另外写入会话属性 `authenticatedAt`、`expiresAt`。 | 服务端恢复身份时读取。会话序列化及兼容要求见 T5.2。 |
+| 受保护请求的会话期限检查 | 从会话读取固定截止时间，用可替换的 `Clock` 比较当前时间。 | 在业务处理前使到期会话失效。后续访问沿用原截止时间。 |
+| `CurrentUserResponse`（响应 DTO） | 从会话身份和截止时间生成 `user` 和 `expiresAt`，用户 ID 输出为字符串。 | 登录及 `/api/auth/me` 共用该结构。 |
+
+下面的 UML 时序图从已完成初始化且浏览器已取得 CSRF 令牌开始，展示有效凭证的登录及后续访问。凭证拒绝、摘要升级和会话读取失败的分支见 [HTTP 错误表](IDENTITY-HTTP-API.md#错误及处理顺序)。
+
+```mermaid
+sequenceDiagram
+    participant B as 浏览器
+    participant A as Spring Security 认证组件
+    participant S as Spring Session JDBC
+    participant D as PostgreSQL
+    participant G as 受保护请求的会话期限检查
+    B->>A: POST /api/auth/login（表单及 CSRF 令牌）
+    A->>D: 校验 CSRF 后通过 JPA 查询用户
+    D-->>A: 用户及密码摘要
+    Note over A: 校验密码，完成所需摘要升级，更换会话标识
+    A->>S: 保存认证身份、登录时间和固定截止时间
+    S->>D: 写入认证会话
+    alt 写入失败
+        A-->>B: 503 SESSION_SAVE_FAILED
+    else 保存成功
+        A-->>B: 200 用户信息、截止时间及会话 Cookie
+        B->>G: GET /api/auth/me（携带 Cookie）
+        G->>S: 取得当前会话
+        S->>D: 读取会话及属性
+        D-->>S: 会话记录
+        S-->>G: 认证身份及固定截止时间
+        alt 当前时间已达截止时间
+            G->>S: 使会话失效
+            G-->>B: 401 SESSION_EXPIRED
+        else 当前时间早于截止时间
+            G-->>B: 放行，由当前用户接口返回 200
+        end
+    end
+```
+
+走读时对照[验收计划](#验收计划)的“重复初始化”“登录时会话写入失败”和“固定期限”三项，分别核对事务边界、登录成功的返回时机，以及携原 Cookie 在截止时的响应。
+
 ## 数据模型与事务
 
 用户、角色、密码凭证和会话的关系见[领域模型](IDENTITY-DOMAIN-MODEL.md)。用户表字段、命名约束和写入行为以[数据库设计](IDENTITY-DATABASE-DESIGN.md)为准。首次初始化的事务见 T2。需要升级摘要时，先完成摘要升级或并发凭证核对（见 T8.2），再保存认证会话。

@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Added a detailed design step to the delivery workflow and documented the administrator login responsibilities and UML sequence diagram. Application acceptance is pending.
+
 - Defined separate [account creation errors](docs/api-platform/IDENTITY-HTTP-API.md#错误及处理顺序) for a confirmed rollback and an unknown commit outcome. Added HTTP, browser and database acceptance cases for both. Runtime verification is pending.
 
 - Clarified account creation after a lost response and session-read failures before protected writes. Added acceptance cases for explicit retries and database state. Runtime verification is pending.
