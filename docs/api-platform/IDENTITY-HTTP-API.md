@@ -25,7 +25,7 @@
 
 `id` 为字符串，`role` 取 `ADMIN` 或 `USER`。`expiresAt` 是登录时间加 12 小时的 UTC 时间。匿名和已认证会话 Cookie 均使用 `Path=/api` 和 `HttpOnly`，生产 HTTPS 环境同时设置 `Secure`。浏览器向 `/api/auth` 和 `/api/admin` 下的请求自动携带适用的 Cookie。
 
-登录成功后签发持久 Cookie，其到期时刻与响应的 `expiresAt` 一致。在截止前关闭并重新打开同一浏览器，只要 Cookie 仍在，`GET /api/auth/me` 仍返回 `200`。后续请求即使重新下发 Cookie，也沿用原截止时刻。服务端在每个受保护请求前独立检查截止时间，达到 `expiresAt` 即返回 `401`。
+匿名 Cookie 不设置 `Max-Age` 或 `Expires`。登录成功后签发持久 Cookie，按响应的 `expiresAt` 计算剩余整秒作为 `Max-Age`。重新签发时沿用原截止时间。在截止前关闭并重新打开同一浏览器，只要 Cookie 和服务端会话仍有效，`GET /api/auth/me` 就返回 `200`。服务端按 `expiresAt` 的原精度判断会话是否到期，达到截止时间即返回 `401`。
 
 登录通过 CSRF 检查后，先按[用户名校验](#用户名校验)检查原值，再验证凭证。提交 `" alice"` 返回 `400 VALIDATION_FAILED`，`errors` 中该项的 `field` 为 `username`、`code` 为 `INVALID_FORMAT`。登录表单缺少 `password` 或提交空字符串 `password=` 时返回 `400 VALIDATION_FAILED`，字段错误为 `password/REQUIRED`。非空密码按原值验证，包含空格的密码也保留原值。用户名格式合法且密码非空时，未知账号和密码错误均返回 `401 INVALID_CREDENTIALS`，省略 `errors`。
 

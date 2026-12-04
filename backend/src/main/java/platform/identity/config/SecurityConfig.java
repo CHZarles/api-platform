@@ -1,6 +1,9 @@
 package platform.identity.config;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -41,8 +44,7 @@ public class SecurityConfig {
                                                    ApiAuthenticationEntryPoint entryPoint,
                                                    ApiAccessDeniedHandler accessDeniedHandler,
                                                    AuthenticationManager authenticationManager,
-                                                   SessionService sessionService, Clock clock,
-                                                   ObjectMapper objectMapper) throws Exception {
+                                                   Clock clock, ObjectMapper objectMapper) throws Exception {
         LoginAuthenticationFilter loginFilter = new LoginAuthenticationFilter(authenticationManager);
         loginFilter.setAuthenticationSuccessHandler(successHandler);
         loginFilter.setAuthenticationFailureHandler(failureHandler);
@@ -50,7 +52,7 @@ public class SecurityConfig {
                 PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/api/auth/me"),
                 PathPatternRequestMatcher.pathPattern(HttpMethod.HEAD, "/api/auth/me"),
                 PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/auth/logout")),
-                sessionService, clock, objectMapper);
+                clock, objectMapper);
 
         http
                 // 启用 CSRF 防护，令牌保存在会话里（默认方式）。
@@ -67,12 +69,28 @@ public class SecurityConfig {
         return http.build();
     }
 
-    // 会话 Cookie 的设置：路径为 /api，并带 HttpOnly。
+    // 配置会话 Cookie 的作用范围、HTTPS 标记和认证后的有效期。
     @Bean
-    public CookieSerializer cookieSerializer() {
-        DefaultCookieSerializer serializer = new DefaultCookieSerializer();
+    public CookieSerializer cookieSerializer(Clock clock, @Value("${identity.session.secure-cookie}") boolean forceSecure) {
+        DefaultCookieSerializer serializer = new DefaultCookieSerializer() {
+            // 匿名会话和退出沿用框架默认行为，认证会话按原截止时间签发。
+            @Override
+            public void writeCookieValue(CookieValue cookieValue) {
+                if (cookieValue.getCookieMaxAge() != 0) {
+                    Instant expiresAt = SessionService.currentExpiresAt(cookieValue.getRequest());
+                    if (expiresAt != null) {
+                        long remainingSeconds = Duration.between(clock.instant(), expiresAt).toSeconds();
+                        cookieValue.setCookieMaxAge((int) Math.clamp(remainingSeconds, 0, Integer.MAX_VALUE));
+                    }
+                }
+                super.writeCookieValue(cookieValue);
+            }
+        };
         serializer.setCookiePath("/api");
         serializer.setUseHttpOnlyCookie(true);
+        if (forceSecure) {
+            serializer.setUseSecureCookie(true);
+        }
         return serializer;
     }
 }

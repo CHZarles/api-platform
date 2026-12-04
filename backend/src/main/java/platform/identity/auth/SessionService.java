@@ -56,7 +56,7 @@ public class SessionService {
     }
 
     // 读取当前会话的固定截止时间；缺失或类型不对时返回 null。
-    public Instant currentExpiresAt(HttpServletRequest request) {
+    public static Instant currentExpiresAt(HttpServletRequest request) {
         HttpSession httpSession = request.getSession(false);
         if (httpSession == null) {
             return null;

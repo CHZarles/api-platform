@@ -23,15 +23,19 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
+import org.springframework.session.web.http.CookieSerializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import platform.identity.config.SecurityConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -59,7 +63,7 @@ class AuthApiTests {
 
     // 可拨动时间的时钟：测试里改 instant，应用读到的“当前时间”就变。
     static final class MutableClock extends Clock {
-        private Instant instant;
+        private volatile Instant instant;
 
         MutableClock(Instant instant) {
             this.instant = instant;
@@ -114,6 +118,9 @@ class AuthApiTests {
 
     @Autowired
     MutableClock clock;
+
+    @Autowired
+    CookieSerializer cookieSerializer;
 
     // HttpClient 带 Cookie 罐，模拟一个浏览器。
     HttpClient client;
@@ -210,7 +217,8 @@ class AuthApiTests {
 
         // 响应必须下发一个会话 Cookie，路径为 /api。
         List<String> setCookies = response.headers().allValues("set-cookie");
-        assertThat(setCookies).anyMatch(value -> value.contains("Path=/api"));
+        assertThat(setCookies).anySatisfy(value -> assertThat(value)
+                .contains("Path=/api", "HttpOnly").doesNotContain("Max-Age=", "Expires=", "; Secure"));
     }
 
     // C 步：登录成功返回身份、到期时间，并轮换会话 ID。
@@ -231,6 +239,40 @@ class AuthApiTests {
         String authenticatedSession = sessionCookieValue(response);
         assertThat(authenticatedSession).isNotNull();
         assertThat(authenticatedSession).isNotEqualTo(anonymousSession);
+        assertThat(response.headers().allValues("set-cookie")).anySatisfy(value -> assertThat(value)
+                .startsWith("SESSION=").contains("Max-Age=43200;", "Expires=", "Path=/api", "HttpOnly")
+                .doesNotContain("; Secure"));
+    }
+
+    // HTTPS 下重新签发时，Cookie 只保留原截止时间前的剩余整秒。
+    @Test
+    void reissuedSecureCookieUsesRemainingSessionLifetime() {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setSecure(true);
+        request.getSession().setAttribute("expiresAt", TEST_NOW.plus(Duration.ofHours(12)));
+        clock.setInstant(TEST_NOW.plus(Duration.ofHours(6)).plusMillis(250));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        cookieSerializer.writeCookieValue(new CookieSerializer.CookieValue(request, response, "session-id"));
+
+        assertThat(response.getHeader("Set-Cookie")).startsWith("SESSION=")
+                .contains("Max-Age=21599;", "Expires=", "Path=/api", "HttpOnly", "; Secure");
+    }
+
+    // TLS 由代理终止时，强制 Secure 也适用于后端收到的 HTTP 请求和退出清除。
+    @Test
+    void configuredSecureCookieAlsoAppliesBehindTlsProxy() {
+        CookieSerializer secureSerializer = new SecurityConfig().cookieSerializer(clock, true);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.getSession().setAttribute("expiresAt", TEST_NOW.plus(Duration.ofHours(12)));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        secureSerializer.writeCookieValue(new CookieSerializer.CookieValue(request, response, "session-id"));
+        secureSerializer.writeCookieValue(new CookieSerializer.CookieValue(request, response, ""));
+
+        assertThat(response.getHeaders("Set-Cookie")).satisfiesExactly(
+                value -> assertThat(value).contains("Max-Age=43200;", "Path=/api", "; Secure"),
+                value -> assertThat(value).startsWith("SESSION=;").contains("Max-Age=0;", "Path=/api", "; Secure"));
     }
 
     // 模拟会话存储失败，验证原 Cookie 在存储恢复后仍无法读取认证身份。
@@ -293,7 +335,8 @@ class AuthApiTests {
 
         assertThat(logoutResponse.statusCode()).isEqualTo(204);
         List<String> setCookies = logoutResponse.headers().allValues("set-cookie");
-        assertThat(setCookies).anyMatch(value -> value.contains("SESSION=") && value.contains("Max-Age=0"));
+        assertThat(setCookies).anySatisfy(value -> assertThat(value)
+                .startsWith("SESSION=;").contains("Max-Age=0;", "Path=/api", "HttpOnly"));
 
         HttpResponse<String> meResponse = get("/api/auth/me");
         assertThat(meResponse.statusCode()).isEqualTo(401);

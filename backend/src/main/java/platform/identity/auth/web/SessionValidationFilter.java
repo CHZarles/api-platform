@@ -19,15 +19,12 @@ import tools.jackson.databind.ObjectMapper;
 public final class SessionValidationFilter extends OncePerRequestFilter {
 
     private final RequestMatcher protectedRequests;
-    private final SessionService sessionService;
     private final Clock clock;
     private final ObjectMapper objectMapper;
 
-    // 接收受保护路径、会话服务、时钟和错误响应所需的 JSON 工具。
-    public SessionValidationFilter(RequestMatcher protectedRequests, SessionService sessionService,
-                                   Clock clock, ObjectMapper objectMapper) {
+    // 接收受保护路径、时钟和错误响应所需的 JSON 工具。
+    public SessionValidationFilter(RequestMatcher protectedRequests, Clock clock, ObjectMapper objectMapper) {
         this.protectedRequests = protectedRequests;
-        this.sessionService = sessionService;
         this.clock = clock;
         this.objectMapper = objectMapper;
     }
@@ -45,7 +42,7 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         Instant expiresAt = authentication != null && authentication.isAuthenticated()
                 && authentication.getPrincipal() instanceof SessionPrincipal
-                ? sessionService.currentExpiresAt(request) : null;
+                ? SessionService.currentExpiresAt(request) : null;
         if (expiresAt == null) {
             HttpSession session = authentication == null ? null : request.getSession(false);
             if (session != null) {
