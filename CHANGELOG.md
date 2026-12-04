@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Strengthened acceptance cases for administrator credentials across redeployments and per-session logout. Specified rejection of duplicate account creation fields before binding. Runtime verification is pending.
+
 - Clarified when implementation may start, when acceptance evidence needs updating, and when Spring REST Docs examples must be redacted.
 
 - Added the administrator login UML class diagram, showing credential, session and HTTP response fields and their ownership.

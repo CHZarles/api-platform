@@ -33,7 +33,7 @@ Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试�
 
 ## 第二步：创建同事账号
 
-`POST /api/admin/users` 使用 `application/json`，携带管理员会话 Cookie 和 CSRF 头。只接受 `username` 和 `password` 两个必填字符串。用户名按[用户名校验](#用户名校验)检查。密码至少 12 个 Unicode 码点，保留空格，允许单一字符类型。
+`POST /api/admin/users` 使用 `application/json`，携带管理员会话 Cookie 和 CSRF 头。只接受 `username` 和 `password` 两个必填字符串，各出现一次。解析顶层对象时，遇到重复的 `username` 或 `password` 即按请求格式错误处理，即使两次的值相同。此检查在字段绑定和账号写入前完成。用户名按[用户名校验](#用户名校验)检查。密码至少 12 个 Unicode 码点，保留空格，允许单一字符类型。
 
 事务提交后返回 `201 Created`，响应只有 `id`、`username` 和 `role`，例如 `{"id":"43","username":"bob","role":"USER"}`。同事使用独立浏览器会话调用登录接口。
 
@@ -49,7 +49,7 @@ Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试�
 
 | 接口及触发条件 | HTTP / `code` | 响应 `message` | 页面或调用方动作 |
 | --- | --- | --- | --- |
-| 登录参数重复或来自查询串，开户 JSON 无法解析 | 400 `INVALID_REQUEST` | 请求格式有误，请检查提交内容。 | 调用方修正请求结构。 |
+| 登录参数重复或来自查询串，开户 JSON 无法解析或含重复的 `username` 或 `password` | 400 `INVALID_REQUEST` | 请求格式有误，请检查提交内容。 | 调用方修正请求结构。 |
 | 开户 JSON 顶层为数组、`null` 或其他非对象值 | 400 `INVALID_REQUEST` | 请求正文应为 JSON 对象。 | 改为对象再提交。响应省略 `errors`。空对象 `{}` 进入字段校验，一次返回 `username/REQUIRED` 和 `password/REQUIRED`。 |
 | 登录或开户字段校验失败 | 400 `VALIDATION_FAILED` | 请检查账号信息。 | 按 `errors[].field` 显示各项修正提示。 |
 | 登录时账号未知或密码错误 | 401 `INVALID_CREDENTIALS` | `用户名或密码错误` | 留在登录页，省略字段错误。 |
