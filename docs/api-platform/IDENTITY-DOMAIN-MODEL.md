@@ -1,6 +1,6 @@
 # 内部身份领域模型
 
-概念模型、用户表、初始化记录表及会话存储方案已确认。本文覆盖 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 的内部账号与网页登录，依据为 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
+概念模型、初始化规则和会话业务语义已确认。本文负责 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 的身份概念、关系和业务不变量，依据为 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。表结构见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，传输行为见 [HTTP 契约](IDENTITY-HTTP-API.md)，框架接线见[实施设计](ISSUE-2-IMPLEMENTATION.md)。
 
 ## 概念及职责
 
@@ -54,19 +54,21 @@ classDiagram
 6. 一个用户可以同时拥有多个独立会话。每个会话从各自登录成功起满 12 小时失效，持续操作不延长截止时间。
 7. 当前会话退出或到期，不影响用户账号、密码凭证和其他独立会话。
 8. 重复部署初始化保留原管理员账号及原凭证，初始化成功状态与当前用户数量分别管理。
+9. 已认证会话只保存执行权限和身份展示所需的身份快照，不保存密码原文或密码摘要。
+10. 同一浏览器会话的截止时间在认证成功时确定；缺失或无效的截止时间不能产生有效访问资格。
 
 ## 初始化完成状态
 
-初始化完成记录表示首个管理员是否已创建成功，是部署初始化使用的技术持久化状态。创建首个管理员和标记初始化完成必须在一个事务中提交。并发初始化通过已确认的 JPA 标准悲观锁协调。
+初始化完成记录表示首个管理员是否已创建成功。创建首个管理员和标记初始化完成必须作为同一业务结果提交。重复部署不能再创建初始化管理员；并发部署最终也只能产生一个初始化管理员。
 
-初始化状态独立于账号数量保存。表结构与字段约束见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，并发启动的锁定步骤见[实施设计 T2](ISSUE-2-IMPLEMENTATION.md)。
+初始化状态独立于账号数量保存。表结构、锁定、回滚和并发事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md#初始化事务)。
 
 ## 后续设计与追踪
 
-物理数据设计应逐项说明概念对应的字段、键、关系、索引和约束，并覆盖初始化、创建账号、登录及会话失效的事务和失败处理。Spring Session 的会话表及属性表按最终依赖版本核对。
+物理数据设计逐项说明概念对应的字段、键、关系、索引和约束，并覆盖初始化、创建账号、登录及会话失效的事务和失败处理。Spring Session 的会话表及属性表按最终依赖版本核对。
 
 物理模型和逐表审阅记录见[内部身份数据库设计](IDENTITY-DATABASE-DESIGN.md)。
 
 禁用用户、重置密码及授予或撤销管理员角色的产品规则见 ADR-0001，相关功能按所属任务展开。
 
-已确认的登录、开户流程及验收计划见 [Issue #2 实施设计](ISSUE-2-IMPLEMENTATION.md)，术语定义见 [领域词汇表](GLOSSARY.md)。
+登录和开户的组件顺序见 [Issue #2 实施设计](ISSUE-2-IMPLEMENTATION.md)，术语定义见[领域词汇表](GLOSSARY.md)，验收状态见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。

@@ -1,6 +1,6 @@
 # 内部账号 HTTP 接口
 
-Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。事务和会话存储见[实施设计](ISSUE-2-IMPLEMENTATION.md)。
+Issue #2 接口契约已核定，运行验收待执行。本文只负责对外路径、输入输出、状态码、错误恢复和浏览器可观察行为；业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，事务与持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，组件接线见[实施设计](ISSUE-2-IMPLEMENTATION.md)。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。
 
 ## 公共响应
 

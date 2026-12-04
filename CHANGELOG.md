@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Reorganized the identity documentation around single-owner boundaries. Added explicit document ownership and maintenance rules to the README, reduced the Issue #2 implementation design from 404 to 111 lines, removed the duplicate implementation class diagram and repeated decision prose, moved initialization transactions to the database design, and corrected authoritative links across the identity model, HTTP contract and ADRs. Verification: 83 relative links across 30 Markdown files passed the file/anchor check; both Mermaid diagrams parsed with Mermaid 11.17.2; `git diff --check` passed. No application tests, service acceptance or deployment were run. Local documentation commit on `issue-2-internal-login`; not pushed or deployed.
+
 - Added the initial Spring Boot backend build configuration for Issue #2, including the Java 21 runtime, Spring Security, JPA and JDBC sessions, Flyway/PostgreSQL, Argon2 support, Testcontainers and Spring REST Docs dependencies. Maven Wrapper and application source remain pending. Verification: `xmllint --noout backend/pom.xml` and `mvn -q -f backend/pom.xml validate` passed; no application build, tests, service acceptance or database verification was run. Local commit only; not deployed.
 
 - Specified shared HTTP response assertions, coverage checks for rendered API examples, and session recovery across an application restart with the original expiry. Runtime and documentation build verification are pending.
