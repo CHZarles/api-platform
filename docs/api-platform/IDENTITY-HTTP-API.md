@@ -6,6 +6,10 @@ Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试�
 
 五个接口的成功和失败响应均带 `Cache-Control: no-store` 和 `X-Request-ID`。有响应正文时使用 `application/json`。错误正文的 `request_id` 与本次响应头的值相同。客户端按稳定的 `code` 判断如何处理，向用户展示 `message`。字段错误通过 `errors` 定位，见 [ADR-0017](adr/0017-structured-logging-errors.md)。
 
+## 用户名校验
+
+登录和创建账号均按解码后的原值校验 `username`。长度为 1～64 个 Unicode 码点，区分大小写。首个或末个码点具有 Unicode 二元属性 `White_Space` 时拒绝输入；任意位置出现 Unicode 通用类别 `Cc` 的控制字符也拒绝输入。网页与后端使用同一判定规则，保留合法的中间普通空格（`U+0020`）。例如，`alice bob` 是合法用户名，首尾含不换行空格（`U+00A0`）的用户名返回字段错误 `username/INVALID_FORMAT`。
+
 ## 第一步：登录、读取身份、退出
 
 | 方法和路径 | 请求 | 成功响应 |
@@ -23,11 +27,13 @@ Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试�
 
 登录成功后签发持久 Cookie，其到期时刻与响应的 `expiresAt` 一致。在截止前关闭并重新打开同一浏览器，只要 Cookie 仍在，`GET /api/auth/me` 仍返回 `200`。后续请求即使重新下发 Cookie，也沿用原截止时刻。服务端在每个受保护请求前独立检查截止时间，达到 `expiresAt` 即返回 `401`。
 
+登录通过 CSRF 检查后，先按[用户名校验](#用户名校验)检查原值，再验证凭证。提交 `" alice"` 返回 `400 VALIDATION_FAILED`，`errors` 中该项的 `field` 为 `username`、`code` 为 `INVALID_FORMAT`。用户名格式合法时，未知账号和密码错误均返回 `401 INVALID_CREDENTIALS`，省略 `errors`。
+
 登录表单按原值编码用户名和密码，字面加号编码为 `%2B`。查询串中的凭证和重复凭证参数返回 `400 INVALID_REQUEST`。三个 POST 接口使用令牌响应的 `headerName` 作为请求头名，头值使用 `token`。登录使用匿名会话取得的令牌。退出后返回登录页时重新获取匿名令牌。已退出后再次调用退出接口按无有效会话处理。
 
 ## 第二步：创建同事账号
 
-`POST /api/admin/users` 使用 `application/json`，携带管理员会话 Cookie 和 CSRF 头。只接受 `username` 和 `password` 两个必填字符串。用户名长度为 1～64 个 Unicode 码点，区分大小写，拒绝首尾空白和控制字符。密码至少 12 个 Unicode 码点，保留空格，允许单一字符类型。
+`POST /api/admin/users` 使用 `application/json`，携带管理员会话 Cookie 和 CSRF 头。只接受 `username` 和 `password` 两个必填字符串。用户名按[用户名校验](#用户名校验)检查。密码至少 12 个 Unicode 码点，保留空格，允许单一字符类型。
 
 事务提交后返回 `201 Created`，响应只有 `id`、`username` 和 `role`，例如 `{"id":"43","username":"bob","role":"USER"}`。同事使用独立浏览器会话调用登录接口。
 

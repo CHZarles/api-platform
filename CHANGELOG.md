@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-04
+
+- Clarified [username validation](docs/api-platform/IDENTITY-HTTP-API.md#用户名校验) for login and account creation, including Unicode whitespace and the distinction between malformed names and invalid credentials. Added HTTP and browser acceptance cases. Runtime verification is pending.
+
 ## 2026-12-03
 
 - Finalized the five [identity HTTP endpoints](docs/api-platform/IDENTITY-HTTP-API.md), including CSRF fields, request IDs, logout and stable error codes. Review clarified the `/api` cookie path, fixed cookie expiry, login state after a session write failure, and the page shown when a session disappears. HTTP and browser acceptance are pending implementation.
