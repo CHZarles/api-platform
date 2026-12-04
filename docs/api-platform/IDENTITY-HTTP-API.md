@@ -27,7 +27,7 @@ Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试�
 
 登录成功后签发持久 Cookie，其到期时刻与响应的 `expiresAt` 一致。在截止前关闭并重新打开同一浏览器，只要 Cookie 仍在，`GET /api/auth/me` 仍返回 `200`。后续请求即使重新下发 Cookie，也沿用原截止时刻。服务端在每个受保护请求前独立检查截止时间，达到 `expiresAt` 即返回 `401`。
 
-登录通过 CSRF 检查后，先按[用户名校验](#用户名校验)检查原值，再验证凭证。提交 `" alice"` 返回 `400 VALIDATION_FAILED`，`errors` 中该项的 `field` 为 `username`、`code` 为 `INVALID_FORMAT`。用户名格式合法时，未知账号和密码错误均返回 `401 INVALID_CREDENTIALS`，省略 `errors`。
+登录通过 CSRF 检查后，先按[用户名校验](#用户名校验)检查原值，再验证凭证。提交 `" alice"` 返回 `400 VALIDATION_FAILED`，`errors` 中该项的 `field` 为 `username`、`code` 为 `INVALID_FORMAT`。登录表单缺少 `password` 或提交空字符串 `password=` 时返回 `400 VALIDATION_FAILED`，字段错误为 `password/REQUIRED`。非空密码按原值验证，包含空格的密码也保留原值。用户名格式合法且密码非空时，未知账号和密码错误均返回 `401 INVALID_CREDENTIALS`，省略 `errors`。
 
 登录表单按原值编码用户名和密码，字面加号编码为 `%2B`。查询串中的凭证和重复凭证参数返回 `400 INVALID_REQUEST`。三个 POST 接口使用令牌响应的 `headerName` 作为请求头名，头值使用 `token`。登录使用匿名会话取得的令牌。退出后返回登录页时重新获取匿名令牌。已退出后再次调用退出接口按无有效会话处理。
 
@@ -41,21 +41,51 @@ Issue #2 接口契约已核定，运行验收待执行。网页和 HTTP 测试�
 
 受保护接口先检查认证会话。写请求随后检查 CSRF，创建账号接口再检查管理员权限，最后校验输入。匿名登录入口先检查 CSRF，再处理凭证。因此普通用户携有效令牌提交过短密码仍收到权限错误，已到期会话携旧令牌访问受保护资源仍返回 `401`。
 
-| HTTP | `code` | 触发条件及客户端行为 |
-| --- | --- | --- |
-| 400 | `INVALID_REQUEST` | 请求无法解析为所需结构，如损坏的 JSON、查询串携带登录凭证或表单凭证重复。 |
-| 400 | `VALIDATION_FAILED` | 能定位到字段的输入错误。一次列出可独立判断的问题。 |
-| 401 | `INVALID_CREDENTIALS` | 用户名不存在或密码错误，统一提示“用户名或密码错误”。 |
-| 401 | `SESSION_EXPIRED` | 后端读取到已达固定截止时间的会话。提示重新登录。 |
-| 401 | `AUTHENTICATION_REQUIRED` | 受保护接口收到匿名请求、已退出会话或已清理的会话。首次加载无法恢复身份时直接显示登录页。此前已登录的页面收到此错误时，返回登录页并提示“登录已失效，请重新登录”。 |
-| 403 | `CSRF_TOKEN_INVALID` | CSRF 令牌缺失、错误或已失效。重新获取令牌，提示用户手动提交。 |
-| 403 | `ADMIN_REQUIRED` | 普通用户请求创建账号。提示“只有管理员可以创建账号，请联系管理员。”省略 `errors`。 |
-| 409 | `USERNAME_ALREADY_EXISTS` | 创建账号遇到用户名唯一冲突。提示“用户名已存在”，以 `errors` 标记 `username`，字段码为 `ALREADY_EXISTS`。 |
-| 415 | `UNSUPPORTED_MEDIA_TYPE` | 登录或创建账号的请求体媒体类型与接口约定不符。 |
-| 503 | `SESSION_SAVE_FAILED` | 凭证正确但认证会话暂时无法保存。停留在登录页，提示“暂时无法完成登录，请稍后重试。”此次请求未建立可用的认证会话。从全新会话发起登录时，恢复写入后同一浏览器直接访问 `/api/auth/me` 应返回 `401 AUTHENTICATION_REQUIRED`，重新成功登录后才返回 `200`。 |
+服务端错误正文使用 `code`、`message` 和 `request_id`。字段问题另带 `errors`，每项包含 `field`、`code` 和 `message`。客户端按错误码分支。表中标有“约定”的文案可逐字验收，其余为可调整的修正提示示例。
 
-字段错误码为 `REQUIRED`（缺失）、`INVALID_TYPE`（类型错误）、`UNEXPECTED_FIELD`（多余字段）、`TOO_SHORT`、`TOO_LONG`（长度越界）、`INVALID_FORMAT`（用户名首尾空白或包含控制字符）和 `ALREADY_EXISTS`（用户名重名）。每项只返回字段名、错误码及修正提示，省略提交的值。下面是 11 个字符的开户密码对应的响应正文示例。
+| 接口及触发条件 | HTTP / `code` | 响应 `message` | 页面或调用方动作 |
+| --- | --- | --- | --- |
+| 登录参数重复或来自查询串，开户 JSON 无法解析 | 400 `INVALID_REQUEST` | 请求格式有误，请检查提交内容。 | 调用方修正请求结构。 |
+| 登录或开户字段校验失败 | 400 `VALIDATION_FAILED` | 请检查账号信息。 | 按 `errors[].field` 显示各项修正提示。 |
+| 登录时账号未知或密码错误 | 401 `INVALID_CREDENTIALS` | 用户名或密码错误（约定） | 留在登录页，省略字段错误。 |
+| 当前身份、退出或开户时读到已过期会话 | 401 `SESSION_EXPIRED` | 登录已过期，请重新登录。 | 返回登录页，提示“登录已过期，请重新登录”。 |
+| 当前身份、退出或开户时无可用认证会话 | 401 `AUTHENTICATION_REQUIRED` | 请先登录。 | 首次加载直接显示登录页。此前已登录的页面提示“登录已失效，请重新登录”。 |
+| 三个 POST 的 CSRF 令牌缺失或失效 | 403 `CSRF_TOKEN_INVALID` | 页面验证信息已失效。 | 按下文的令牌恢复流程处理。 |
+| 普通用户请求开户 | 403 `ADMIN_REQUIRED` | 只有管理员可以创建账号，请联系管理员。（约定） | 显示权限提示，省略 `errors`。 |
+| 开户时用户名唯一冲突 | 409 `USERNAME_ALREADY_EXISTS` | 用户名已存在（约定） | 按 `username/ALREADY_EXISTS` 提示更换用户名。 |
+| 登录或开户的请求体媒体类型错误 | 415 `UNSUPPORTED_MEDIA_TYPE` | 请求内容类型有误，请检查 Content-Type。 | 登录使用表单编码，开户使用 JSON。 |
+| 获取令牌时服务暂时无法生成或保存令牌 | 503 `CSRF_TOKEN_UNAVAILABLE` | 暂时无法获取页面验证信息，请重试。 | 保留表单，允许重新获取令牌。 |
+| 登录凭证正确但认证会话写入失败 | 503 `SESSION_SAVE_FAILED` | 暂时无法完成登录，请稍后重试。（约定） | 停留在登录页。从全新会话登录时，恢复写入后直接请求 `/api/auth/me` 仍返回 `401 AUTHENTICATION_REQUIRED`，再次成功登录才返回 `200`。 |
+
+**令牌恢复。** 页面收到 `CSRF_TOKEN_INVALID` 后保留当前输入，并调用 `GET /api/auth/csrf`。成功取得新令牌后，提示“页面验证信息已更新，请重新提交”，等待用户手动提交。获取失败时显示本次获取请求的错误消息。如网络中断、没有收到 HTTP 响应，页面提示“未能获取页面验证信息，请检查连接后重试”。用户可重试获取令牌，原写请求始终由用户手动重发。
+
+**待确认的登录分支。** 密码正确但旧摘要升级写入失败时，候选响应为 `503 CREDENTIAL_UPDATE_FAILED`。用户可见影响及复验条件见[实施设计 T8.2](ISSUE-2-IMPLEMENTATION.md#t82-成功登录后按需升级摘要)。
+
+### 字段修正提示
+
+| 字段与场景 | 字段 `code` | 字段 `message` 示例 |
+| --- | --- | --- |
+| 缺少用户名 | `REQUIRED` | 请输入用户名。 |
+| 缺少密码，或登录时提供空密码 | `REQUIRED` | 请输入密码。 |
+| 开户字段类型错误 | `INVALID_TYPE` | 用户名必须是字符串。 / 密码必须是字符串。 |
+| 开户含多余字段，如 `role` | `UNEXPECTED_FIELD` | 请移除此字段。 |
+| 用户名为空字符串 | `TOO_SHORT` | 用户名至少需要 1 个字符。 |
+| 用户名超过 64 个码点 | `TOO_LONG` | 用户名最多允许 64 个字符。 |
+| 用户名首尾有空白或包含控制字符 | `INVALID_FORMAT` | 请移除用户名首尾的空白和其中的控制字符。 |
+| 开户密码少于 12 个码点 | `TOO_SHORT` | 密码至少需要 12 个字符。 |
+| 开户用户名重名 | `ALREADY_EXISTS` | 请使用其他用户名。 |
+
+例如管理员提交 `{"password":"x","role":"ADMIN"}` 时，响应为 `400`。客户端按字段定位，一次展示可独立判断的三项错误。响应只包含修正信息，省略提交的值。
 
 ```json
-{"code":"VALIDATION_FAILED","message":"请检查账号信息。","request_id":"req-7c31","errors":[{"field":"password","code":"TOO_SHORT","message":"密码至少需要 12 个字符。"}]}
+{
+  "code": "VALIDATION_FAILED",
+  "message": "请检查账号信息。",
+  "request_id": "req-7c31",
+  "errors": [
+    {"field": "username", "code": "REQUIRED", "message": "请输入用户名。"},
+    {"field": "password", "code": "TOO_SHORT", "message": "密码至少需要 12 个字符。"},
+    {"field": "role", "code": "UNEXPECTED_FIELD", "message": "请移除此字段。"}
+  ]
+}
 ```

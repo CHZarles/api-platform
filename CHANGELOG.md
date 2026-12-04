@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Documented error messages, field corrections and CSRF recovery for the identity endpoints. Added acceptance cases for missing login passwords and combined input errors. The proposed behavior on a credential upgrade write failure awaits confirmation.
+
 - Clarified [username validation](docs/api-platform/IDENTITY-HTTP-API.md#用户名校验) for login and account creation, including Unicode whitespace and the distinction between malformed names and invalid credentials. Added HTTP and browser acceptance cases. Runtime verification is pending.
 
 ## 2026-12-03
