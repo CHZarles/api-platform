@@ -1,15 +1,11 @@
 # Issue #2 实施设计
 
-状态：后端已完成部署初始化（切片 1）和登录/身份/退出接口 + 固定 12 小时会话（切片 2）；前端页面、真实服务验收和用户复验未完成。
-
-本页负责把已确认行为映射到组件、调用顺序和实现边界。产品范围见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，表结构与事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，对外行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。本页不重复这些定义，也不记录验收结果。
+本页说明组件接线、调用顺序和待实现的技术事项。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，表结构与事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，对外行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。交付范围、工作分支和验收证据见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
 
 ## 交付与停止点
 
 1. **首个管理员网页登录**：完成部署初始化、网页登录、重复初始化和固定 12 小时会话。交付启动命令、预期结果、关键代码位置和实际验证记录后停止，等待用户亲自复验并通知继续。
 2. **管理员创建普通用户**：完成网页开户、普通用户独立登录、密码边界和角色隔离。该步依赖用户对第一步的继续指令。
-
-实际验收状态只在 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 更新。测试代码出现后，具体断言和运行结果以测试及 Issue 证据为准。
 
 ## 沿用的决策
 
@@ -27,30 +23,25 @@
 
 | 组件 | 数据与职责 | 协作边界 |
 | --- | --- | --- |
-| 启动器与管理员初始化服务 | 完成迁移和 JPA 校验后执行；调用数据库设计中的初始化事务，所有实例都跳过时才允许应用就绪 | 初始化记录、并发和回滚由[数据库设计](IDENTITY-DATABASE-DESIGN.md#初始化事务)定义。 |
-| Spring Security 过滤器链 | 接收同源网页请求，执行认证、CSRF 和角色检查；连接登录、当前身份、退出和开户入口 | 请求顺序、状态码和错误正文由 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)定义。 |
-| 用户认证组件 | 按原值查询账号，使用已保存参数校验密码；需要时条件升级摘要，再构造精简认证身份 | 密码原文只用于本次请求；不得把 JPA 实体、密码摘要或凭证复制进会话。 |
-| 会话生命周期组件 | 登录成功后更换会话标识，在保存会话成功后才返回登录成功；恢复身份时校验固定截止时间 | 会话属性、失效规则和序列化约束见[数据库设计](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)，传输行为见 HTTP 契约。 |
-| HTTP 接口层 | 负责公共响应头、JSON 形态、表单与 JSON 解析、稳定错误映射和页面恢复动作 | 本层不重新定义业务规则；接口、字段、状态码和文案以 HTTP 契约为准。 |
+| 管理员初始化 | `BootstrapRunner` 在应用启动时调用 `BootstrapService`，依照[初始化事务](IDENTITY-DATABASE-DESIGN.md#初始化事务)处理创建或跳过。 | 创建和跳过均可使应用就绪，初始化失败阻止就绪。 |
+| Spring Security 过滤器链 | `SecurityConfig` 注册登录过滤器和失败处理器，配置匿名入口、CSRF 和受保护路径。 | 请求顺序与错误映射见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
+| `platform.identity.auth` | `PlatformUserDetailsService` 加载账号供 Spring Security 校验密码，`SessionService` 轮换会话 ID 并保存认证状态。 | 会话持久化见[会话表与属性表](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)。 |
+| `platform.identity.auth.web` | `LoginAuthenticationFilter` 校验原始表单。`AuthSuccessHandler` 写入精简身份并等待保存结果。`AuthController` 处理令牌、当前身份与退出。 | `WebConfig` 添加公共响应头，认证与授权处理器负责错误响应。 |
 | 账号创建服务 | 权限通过后以事务创建普通用户；唯一冲突和提交结果未知分别映射为稳定响应 | 角色、唯一约束和事务结果见[数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)。 |
 | React 页面 | 保存 CSRF 令牌和未提交表单，恢复当前身份，展示契约规定的登录、过期与重试状态 | 不持久化密码；失败后只由用户手动重试写操作。 |
 
 ## 实现类型
 
-类型名均为建议名；持久化实体字段以[数据库设计](IDENTITY-DATABASE-DESIGN.md)为准，下面只列出实现层需要确认的类型形状。
+持久化实体和会话属性见[数据库设计](IDENTITY-DATABASE-DESIGN.md)。以下类型连接 Spring Security 和 HTTP 层，字段的对外格式见 [HTTP 契约](IDENTITY-HTTP-API.md#第一步登录读取身份退出)。
 
 | 类型 | 字段与 Java 类型 | 说明 |
 | --- | --- | --- |
-| `PlatformUser`（JPA 实体） | 见[数据库设计](IDENTITY-DATABASE-DESIGN.md#数据字典) | 持久化用户实体，不进入认证会话。 |
-| `BootstrapState`（JPA 实体） | `Integer id`、`boolean completed` | 初始化完成记录，由 Flyway 预置一行。 |
-| `SessionPrincipal` | `Long userId`、`String username`、`Role role`、`long serialVersionUID` | 可序列化的精简认证身份；`Role` 为已确认枚举。 |
-| 会话时间属性 | `Instant authenticatedAt`、`Instant expiresAt` | 认证成功时写入当前会话，后续读取沿用原值。 |
-| `UserResponse` | `String id`、`String username`、`Role role` | JSON 中 `id` 用字符串，避免 JavaScript 数字精度损失。 |
-| `CurrentUserResponse` | `UserResponse user`、`Instant expiresAt` | 登录和 `/api/auth/me` 共用；时间序列化为 UTC ISO 8601。 |
+| `UserResponse` | `String id`、`String username`、`String role` | 把内部角色枚举转换为响应字段。 |
+| `CurrentUserResponse` | `UserResponse user`、`Instant expiresAt` | 登录和当前身份共用。 |
 
 ## 登录流程
 
-下图只展示组件顺序和两个关键提交点。输入校验、CSRF、服务恢复和凭证错误分支由 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)定义，不在此重复。
+下图展示已确认的目标流程。密码摘要按需升级的接线见[待落实](#待落实)，HTTP 分支见[错误及处理顺序](IDENTITY-HTTP-API.md#错误及处理顺序)。
 
 ```mermaid
 sequenceDiagram
@@ -78,31 +69,23 @@ sequenceDiagram
     S-->>B: 200 当前身份与 expiresAt
 ```
 
-登录响应必须等待会话保存成功。受保护请求先完成会话与固定期限检查，再执行业务和角色判断。期限异常、读取失败和会话保存失败均按 HTTP 契约失败关闭，不生成可用认证状态。
+`SessionService` 通过反射取得当前 Spring Session 对象，以便在发送登录响应前保存。保存失败时丢弃当前请求的会话，避免 Spring Session 在写响应时重试。升级 Spring Session 后须复验登录成功及会话保存失败两条路径。
 
 ## 已确认的实现选择
 
 | 主题 | 实现决定 |
 | --- | --- |
-| 启动顺序 | 依次执行 Flyway 迁移、JPA 结构校验、管理员初始化，全部成功后才就绪。迁移或初始化失败时应用启动失败。 |
-| 管理员初始化 | 应用启动时自动执行；完成记录存在时跳过并保留原凭证。首次缺少初始化凭证时启动失败；成功后可以移除该凭证。 |
-| 登录入口 | 使用 Spring Security 标准表单过滤链和 `application/x-www-form-urlencoded`；在标准过滤器裁剪用户名之前完成原始值校验。实现时复核所选版本过滤器行为。 |
-| 会话身份 | `SessionPrincipal` 只含用户 ID、用户名和角色；`authenticatedAt`、`expiresAt` 作为独立会话属性保存。 |
-| 会话期限 | `expiresAt = authenticatedAt + 12 小时`。Spring Session 的最大空闲时间也设为 12 小时，绝对期限与空闲期限都不延长。 |
-| 会话序列化 | 使用 Spring Session JDBC 默认 Java 序列化；精简身份类声明固定 `serialVersionUID`。不兼容会话必须失效并要求重新登录。 |
-| 密码参数 | Argon2id 基线为内存 19 MiB、迭代 2 次、并行度 1、随机盐 16 字节、摘要 32 字节。实施时核对库的参数单位并测量本地验证耗时。 |
-| 摘要升级 | 正确密码验证成功后，如参数需升级，则以当前策略和新随机盐生成摘要，并按用户 ID 与旧摘要条件更新，避免覆盖并发变更。 |
+| 登录入口 | 原值检查先于 Spring Security 标准过滤器的用户名裁剪。 |
+| 会话期限 | `AuthController` 用可替换时钟检查 `/api/auth/me` 的固定截止时间。Spring Session 另外按最后访问时间计算 12 小时空闲期限。 |
+| 密码参数 | `PasswordConfig` 为 Argon2id 配置内存 19 MiB、迭代 2 次、并行度 1、随机盐 16 字节和摘要 32 字节。 |
 | 持久化偏好 | 业务数据优先使用 JPA 标准能力、关系约束和事务；数据库方言差异集中在迁移脚本和 Spring Session JDBC 适配。 |
-| 时间测试 | 期限判断通过可替换时钟测试；生产请求使用后端时钟。 |
-| 依赖版本 | Spring Boot 4.0.10、Spring Security 7.0.9、Spring Session JDBC 4.0.6、Flyway 11.14.1、Bouncy Castle bcprov-jdk18on 1.87、PostgreSQL 42.7.14、Testcontainers 2.0.5、Spring REST Docs 4.0.3；Java 21，Maven Wrapper 3.9.16。REST Docs 使用 MockMvc 集成，Testcontainers 使用 2.x 模块。 |
+| 依赖版本 | 以 [Maven 配置](../../backend/pom.xml)及其 Spring Boot 依赖管理为准。Maven 发行版见 [Wrapper 配置](../../backend/.mvn/wrapper/maven-wrapper.properties)。 |
 
 ## 待落实
 
-- 已实现：Spring Security 与 Spring Session 接线、认证/授权失败处理器、会话标识轮换；待补：旧会话反序列化失败处理。
-- 确定 Argon2 参数单位、密码码点边界及本机验证耗时。
-- 已实现：按 Spring Session JDBC 4.0.6 随附脚本创建两张会话表（`V2__create_spring_session_tables.sql`）。
-- 确定本地与生产 Cookie 的 Secure 配置、TLS 和反向代理边界。
-- 实测应用启动、HTTP、浏览器、数据库和文档构建命令，并记录真实结果。
+- 会话：在受保护写请求前检查固定截止时间，处理反序列化、存储读取和撤销失败。按 [HTTP 契约](IDENTITY-HTTP-API.md)接入持久 Cookie 和生产 `Secure` 配置，生产 TLS 与反向代理在部署设计中落实。
+- 凭证：接入[按需升级摘要的条件更新](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)，测量本地 Argon2id 验证耗时。
+- 页面与文档：实现登录页和受保护页，按 [ADR-0021](adr/0021-test-generated-api-docs.md)接入示例生成和 HTML 构建。
 
 ## 验证索引
 
@@ -118,7 +101,4 @@ sequenceDiagram
 
 ## 当前交接
 
-- 工作分支：`issue-2-internal-login`。
-- 已完成：整体设计确认；后端 Maven 构建骨架、依赖版本矩阵和 Maven Wrapper；切片 1 的部署初始化；切片 2 的四个认证接口、固定 12 小时会话和稳定错误响应。
-- 未完成：前端登录页和受保护页（切片 3）、REST Docs 生成、摘要按需升级、持久会话 Cookie 与生产 `Secure` 配置、受保护写请求的截止时间检查、会话读取和撤销失败处理、保留数据库重启验证和用户复验。
-- 下一步：实现切片 3 前端页面，然后做第一步本地整体验收（空库初始化 → 网页登录 → 重复部署 → 12 小时会话），再交给用户复验。
+当前进度、复验命令和交付停止点见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。历次改动与交付记录见[开发日志](../../CHANGELOG.md)。

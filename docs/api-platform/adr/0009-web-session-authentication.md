@@ -17,6 +17,6 @@ Cookie 设置 `HttpOnly` 和 `Secure`，并启用 CSRF 防护。生产环境优�
 
 ## 后续决定
 
-前端获取和发送 CSRF 令牌、Cookie 和会话失效行为见[内部账号 HTTP 接口](../IDENTITY-HTTP-API.md)。具体 Spring Security 与 Spring Session 依赖版本和接线见 [#2 实施设计](../ISSUE-2-IMPLEMENTATION.md#待落实)，生产 HTTPS 与反向代理设置在部署设计时确定。
+前端获取和发送 CSRF 令牌、Cookie 和会话失效行为见[内部账号 HTTP 接口](../IDENTITY-HTTP-API.md)。Spring Security 与 Spring Session 的接线和依赖来源见 [#2 实施设计](../ISSUE-2-IMPLEMENTATION.md#已确认的实现选择)。生产 HTTPS 与反向代理设置在部署设计中确定。
 
 API Key 是程序调用凭证，与网页会话分开设计和管理。

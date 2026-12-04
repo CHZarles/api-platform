@@ -1,10 +1,10 @@
 # 内部身份数据库设计
 
-用户表字段与约束、初始化记录表及会话存储方案已确认。本文负责物理数据字典、关系、约束、索引、事务和持久化映射；业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，组件接线见[实施设计](ISSUE-2-IMPLEMENTATION.md)。当前尚未创建数据库或执行迁移。
+本文定义数据表、约束、事务和持久化映射。已实现的表结构见 [V1 初始化迁移](../../backend/src/main/resources/db/migration/V1__create_platform_user_and_bootstrap_state.sql)和 [V2 会话迁移](../../backend/src/main/resources/db/migration/V2__create_spring_session_tables.sql)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
 
 ## 用户表 platform_user
 
-每行表示一个内部用户账号，JPA 实体建议命名 PlatformUser。管理员和普通用户共用此表。密码凭证以完整编码摘要保存在该用户行中，角色以已确认的字符串枚举表示。
+每行表示一个内部用户账号，对应 JPA 实体 `PlatformUser`。管理员和普通用户共用此表。
 
 ### 数据字典
 
@@ -15,7 +15,7 @@
 | password_hash | VARCHAR(512) | String | 否 | 密码编码器生成 | 保存 Argon2id 算法、参数、随机盐和摘要的完整编码，512 为已确认存储容量 |
 | role | VARCHAR(16) | Role 枚举 | 否 | 后端显式赋 ADMIN 或 USER | 每个账号恰好一个角色，JPA EnumType.STRING，16 为已确认列长度 |
 
-用户已采用此用户表及字段、约束范围。约束名称为实施命名，用户名具体比较配置在迁移设计中落实。密码摘要列长度应通过实际选定编码器的完整输出验证；用户密码的输入长度与摘要列容量分别校验。
+密码输入长度与摘要列容量分别校验。编码器参数变更时，应检查完整编码仍能保存到摘要列。
 
 主键采用数据库生成的 `BIGINT`，当前单数据库部署不需要跨节点分配标识。应用生成 UUID 可减少对数据库序列的依赖，但会增加键和索引空间，本任务没有该需求。当前角色固定为两种，使用字符串列和检查约束即可；引入可扩展角色模型时再评估独立角色表。
 
@@ -23,14 +23,14 @@
 
 | 名称 | 定义 | 保障 |
 | --- | --- | --- |
-| pk_platform_user | PRIMARY KEY (id) | 稳定且唯一的记录标识 |
+| platform_user_pkey（PostgreSQL 自动命名） | PRIMARY KEY (id) | 稳定且唯一的记录标识 |
 | uk_platform_user_username | UNIQUE (username) | 完全相同的用户名最多一行，包含并发写入 |
 | ck_platform_user_username_length | CHECK (CHAR_LENGTH(username) BETWEEN 1 AND 64) | 拒绝空用户名，保护存储长度边界 |
 | ck_platform_user_role | CHECK (role IN ('ADMIN', 'USER')) | 仅保存已确认的角色值 |
 
 各列声明 NOT NULL。数据库通过主键和唯一约束建立相应索引，当前账号查询按 ID 或用户名进行。角色由应用显式赋值，数据库不设置角色默认值。
 
-用户名查询和唯一约束必须使用同一套大小写敏感、精确字符串比较语义。迁移审阅时明确 PostgreSQL 的编码与列比较配置，并使用 Alice/alice、精确重复、Unicode 字符等数据验证。业务侧通过 JPA 查询，所需方言设置集中于数据库迁移。具体排序规则在实施迁移时选定并实测。
+用户名查询和唯一约束必须使用同一套大小写敏感、精确字符串比较语义。V1 迁移继承数据库默认排序规则。部署时应核对数据库编码和排序规则，并用 `Alice`、`alice`、精确重复和 Unicode 用户名验证比较行为。
 
 用户名首尾空白及控制字符规则由应用执行，前后端使用同一明确的 Unicode 规则。数据库长度约束提供附加保护。密码摘要由编码器生成，登录时按该列保存的参数验证。
 
@@ -57,7 +57,7 @@
 - 生成的完整 Argon2id 编码可保存并验证，空角色及非法角色值受数据库约束保护。
 - 条件摘要更新不会覆盖并发写入的新摘要。
 
-以上均待实施验证。
+这些场景用于检查持久化行为。已执行的验收见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
 
 ## 初始化记录表 bootstrap_state
 
@@ -81,4 +81,4 @@
 
 `SessionPrincipal` 使用 Spring Session 默认 Java 序列化，并声明固定 `serialVersionUID`。`expiresAt` 为 `authenticatedAt` 加 12 小时，后续请求沿用登录时写入的值。无法反序列化或属性无效的会话不得产生认证身份，按接口契约失败关闭。
 
-已认证身份通过用户 ID 关联账号。选定依赖版本后，按该版本随附的 PostgreSQL 建表脚本核对字段、二进制类型、外键、索引和清理策略，再由 Flyway 创建两张表。
+已认证身份通过用户 ID 关联账号。V2 迁移采用 Spring Session JDBC 4.0.6 的 PostgreSQL 表结构。属性值保存为 `BYTEA`，删除会话时由外键级联删除属性。

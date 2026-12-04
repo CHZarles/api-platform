@@ -2,6 +2,8 @@
 
 ## 2026-12-05
 
+- Aligned the Issue #2 identity documents with slice 2. Linked the database design to the Flyway migrations, documented the authentication package layout and save behavior, and consolidated pending implementation work under the implementation design. Issue #2 remains the source of acceptance status. Checked 98 repository-relative links and anchors, parsed two JSON example blocks, and rendered both Mermaid diagrams in headless Chrome. Documentation changes are local. No application tests or deployment were run for this update.
+
 - Finalized Issue #2 slice 2 for local commit. Split authentication and session code from HTTP handlers in `auth.web` and documented the methods in Chinese. Fixed username validation for non-breaking spaces, preserved the full 12-hour session deadline, and discarded the request's session after a failed login save so response processing cannot retry the write and authenticate the browser.
 - Verification: `cd backend && ./mvnw -q clean test` passed 22 tests. The HTTP integration tests used a real application port and Testcontainers PostgreSQL 16. A controlled clock verified `/api/auth/me` one millisecond before expiry and at expiry. A simulated session write failure verified `503 SESSION_SAVE_FAILED` and unauthenticated requests after storage recovered. `git diff --check` passed.
 - Status: local slice 2 commit on `issue-2-internal-login`, pending push. Remaining work includes browser acceptance, restart verification, applying the fixed deadline before protected writes, the persistent cookie and production `Secure` configuration, conditional hash upgrade, session recovery errors, and REST Docs. No deployment or user acceptance was performed.
