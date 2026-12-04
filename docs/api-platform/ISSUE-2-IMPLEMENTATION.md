@@ -76,14 +76,14 @@ sequenceDiagram
 | 主题 | 实现决定 |
 | --- | --- |
 | 登录入口 | 原值检查先于 Spring Security 标准过滤器的用户名裁剪。 |
-| 会话期限 | `AuthController` 用可替换时钟检查 `/api/auth/me` 的固定截止时间。Spring Session 另外按最后访问时间计算 12 小时空闲期限。 |
+| 会话期限 | `SessionValidationFilter` 在 CSRF 过滤器之前检查当前身份和退出请求的会话，使用可替换时钟比对固定截止时间。Spring Session 另外按最后访问时间计算 12 小时空闲期限。 |
 | 密码参数 | `PasswordConfig` 为 Argon2id 配置内存 19 MiB、迭代 2 次、并行度 1、随机盐 16 字节和摘要 32 字节。 |
 | 持久化偏好 | 业务数据优先使用 JPA 标准能力、关系约束和事务；数据库方言差异集中在迁移脚本和 Spring Session JDBC 适配。 |
 | 依赖版本 | 以 [Maven 配置](../../backend/pom.xml)及其 Spring Boot 依赖管理为准。Maven 发行版见 [Wrapper 配置](../../backend/.mvn/wrapper/maven-wrapper.properties)。 |
 
 ## 待落实
 
-- 会话：在受保护写请求前检查固定截止时间，处理反序列化、存储读取和撤销失败。按 [HTTP 契约](IDENTITY-HTTP-API.md)接入持久 Cookie 和生产 `Secure` 配置，生产 TLS 与反向代理在部署设计中落实。
+- 会话：新增开户入口时纳入同一会话检查。处理反序列化、存储读取和撤销失败。按 [HTTP 契约](IDENTITY-HTTP-API.md)接入持久 Cookie 和生产 `Secure` 配置，生产 TLS 与反向代理在部署设计中落实。
 - 凭证：接入[按需升级摘要的条件更新](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)，测量本地 Argon2id 验证耗时。
 - 页面与文档：实现登录页和受保护页，按 [ADR-0021](adr/0021-test-generated-api-docs.md)接入示例生成和 HTML 构建。
 

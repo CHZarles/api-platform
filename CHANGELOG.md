@@ -2,6 +2,8 @@
 
 ## 2026-12-05
 
+- Check the authenticated session and its fixed deadline before CSRF validation on identity and logout requests. Anonymous logout returns `401 AUTHENTICATION_REQUIRED`. At the deadline, logout returns `401 SESSION_EXPIRED` with or without a CSRF token. An active session still needs a valid token to log out. Verified with `cd backend && ./mvnw -q clean test` (24 passed), a real HTTP port, Testcontainers PostgreSQL 16, and a controlled clock. Committed locally, with no push or deployment. Persistent cookies, session storage failure handling, restart recovery, and browser acceptance remain pending at this point.
+
 - Aligned the Issue #2 identity documents with slice 2. Linked the database design to the Flyway migrations, documented the authentication package layout and save behavior, and consolidated pending implementation work under the implementation design. Issue #2 remains the source of acceptance status. Checked 98 repository-relative links and anchors, parsed two JSON example blocks, and rendered both Mermaid diagrams in headless Chrome. Documentation changes are local. No application tests or deployment were run for this update.
 
 - Finalized Issue #2 slice 2 for local commit. Split authentication and session code from HTTP handlers in `auth.web` and documented the methods in Chinese. Fixed username validation for non-breaking spaces, preserved the full 12-hour session deadline, and discarded the request's session after a failed login save so response processing cannot retry the write and authenticate the browser.

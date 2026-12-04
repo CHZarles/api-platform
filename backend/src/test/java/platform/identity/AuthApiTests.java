@@ -171,12 +171,11 @@ class AuthApiTests {
     }
 
     private HttpResponse<String> post(String path, String csrfToken) throws Exception {
-        return client.send(
-                HttpRequest.newBuilder(uri(path))
-                        .header("X-CSRF-TOKEN", csrfToken)
-                        .POST(HttpRequest.BodyPublishers.noBody())
-                        .build(),
-                HttpResponse.BodyHandlers.ofString());
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri(path)).POST(HttpRequest.BodyPublishers.noBody());
+        if (csrfToken != null) {
+            request.header("X-CSRF-TOKEN", csrfToken);
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpClient freshClient() {
@@ -299,6 +298,36 @@ class AuthApiTests {
         HttpResponse<String> meResponse = get("/api/auth/me");
         assertThat(meResponse.statusCode()).isEqualTo(401);
         assertThat(objectMapper.readTree(meResponse.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+    }
+
+    // 匿名退出先返回未登录，即使没有 CSRF 令牌。
+    @Test
+    void logoutRequiresAuthenticationBeforeCsrf() throws Exception {
+        HttpResponse<String> response = post("/api/auth/logout", null);
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+    }
+
+    // 同一个会话到期前缺少令牌返回 403，到期后无论是否携带令牌都返回 401。
+    @Test
+    void logoutChecksAbsoluteDeadlineBeforeCsrf() throws Exception {
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+        String authenticatedCsrf = csrfToken(getCsrf());
+        Instant deadline = TEST_NOW.plus(Duration.ofHours(12));
+
+        clock.setInstant(deadline.minusMillis(1));
+        HttpResponse<String> missingCsrf = post("/api/auth/logout", null);
+        assertThat(missingCsrf.statusCode()).isEqualTo(403);
+        assertThat(objectMapper.readTree(missingCsrf.body()).get("code").asText()).isEqualTo("CSRF_TOKEN_INVALID");
+
+        clock.setInstant(deadline);
+        HttpResponse<String> expiredWithoutCsrf = post("/api/auth/logout", null);
+        assertThat(expiredWithoutCsrf.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(expiredWithoutCsrf.body()).get("code").asText()).isEqualTo("SESSION_EXPIRED");
+        HttpResponse<String> expiredWithCsrf = post("/api/auth/logout", authenticatedCsrf);
+        assertThat(expiredWithCsrf.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(expiredWithCsrf.body()).get("code").asText()).isEqualTo("SESSION_EXPIRED");
     }
 
     // D 步：达到固定 12 小时期限后返回 SESSION_EXPIRED，期间操作不延长截止时间。

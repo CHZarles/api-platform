@@ -4,7 +4,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
-import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -12,10 +11,10 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RestController;
 import platform.identity.auth.CurrentUserResponse;
 import platform.identity.auth.SessionPrincipal;
-import platform.identity.auth.SessionService;
 import platform.identity.auth.UserResponse;
 import tools.jackson.databind.ObjectMapper;
 
@@ -23,15 +22,11 @@ import tools.jackson.databind.ObjectMapper;
 @RestController
 public class AuthController {
 
-    private final SessionService sessionService;
     private final ObjectMapper objectMapper;
-    private final Clock clock;
 
-    // 接收会话服务、JSON 工具和时钟，分别处理会话、响应序列化和时间判断。
-    public AuthController(SessionService sessionService, ObjectMapper objectMapper, Clock clock) {
-        this.sessionService = sessionService;
+    // 接收 JSON 工具，用于序列化接口响应。
+    public AuthController(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
-        this.clock = clock;
     }
 
     // GET /api/auth/csrf：返回本次会话的 CSRF 令牌和它要放进的请求头名。
@@ -65,30 +60,10 @@ public class AuthController {
 
     // GET /api/auth/me：返回当前登录身份和固定截止时间。
     @GetMapping("/api/auth/me")
-    public void me(Authentication authentication, HttpServletRequest request, HttpServletResponse response)
+    public void me(Authentication authentication, @RequestAttribute("expiresAt") Instant expiresAt,
+                   HttpServletResponse response)
             throws IOException {
-        // 主体不是会话身份，说明登录状态异常，清会话并返回 401。
-        Object principal = authentication.getPrincipal();
-        if (!(principal instanceof SessionPrincipal sessionPrincipal)) {
-            invalidate(request);
-            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
-                    "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
-            return;
-        }
-        // 读不到固定截止时间，说明会话不完整，清会话并返回 401。
-        Instant expiresAt = sessionService.currentExpiresAt(request);
-        if (expiresAt == null) {
-            invalidate(request);
-            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
-                    "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
-            return;
-        }
-        // 已到或超过截止时间，返回 401 SESSION_EXPIRED。
-        if (!clock.instant().isBefore(expiresAt)) {
-            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
-                    "SESSION_EXPIRED", "登录已过期，请重新登录。", ErrorResponses.requestId(request));
-            return;
-        }
+        SessionPrincipal sessionPrincipal = (SessionPrincipal) authentication.getPrincipal();
         // 组装当前用户信息，连同到期时间一起返回。
         UserResponse user = new UserResponse(
                 String.valueOf(sessionPrincipal.getUserId()), sessionPrincipal.getUsername(), sessionPrincipal.getRole().name());
