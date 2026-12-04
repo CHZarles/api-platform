@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Specified how login handles a temporary account lookup failure and how protected requests handle a missing or invalid session deadline. Added HTTP acceptance cases for both. Runtime verification is pending.
+
 - Added a detailed design step to the delivery workflow and documented the administrator login responsibilities and UML sequence diagram. Application acceptance is pending.
 
 - Defined separate [account creation errors](docs/api-platform/IDENTITY-HTTP-API.md#错误及处理顺序) for a confirmed rollback and an unknown commit outcome. Added HTTP, browser and database acceptance cases for both. Runtime verification is pending.
