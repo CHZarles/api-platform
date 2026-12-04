@@ -14,22 +14,31 @@ public final class IdentityValidation {
     //   - 开头和结尾不能是空白字符，
     //   - 任何位置都不能有控制字符。
     public static boolean isValidUsername(String username) {
-        if (username == null || username.isEmpty()) {
-            return false;
+        return usernameError(username) == null;
+    }
+
+    // 返回用户名的具体错误码；合法时返回 null。
+    public static String usernameError(String username) {
+        if (username == null) {
+            return "REQUIRED";
         }
         int[] codePoints = username.codePoints().toArray();
-        if (codePoints.length > 64) {
-            return false;
+        if (codePoints.length == 0) {
+            return "TOO_SHORT";
         }
-        if (Character.isWhitespace(codePoints[0]) || Character.isWhitespace(codePoints[codePoints.length - 1])) {
-            return false;
+        if (codePoints.length > 64) {
+            return "TOO_LONG";
+        }
+        // isSpaceChar 包含不换行空格，属于控制字符的空白由下方循环检查。
+        if (Character.isSpaceChar(codePoints[0]) || Character.isSpaceChar(codePoints[codePoints.length - 1])) {
+            return "INVALID_FORMAT";
         }
         for (int codePoint : codePoints) {
             if (Character.getType(codePoint) == Character.CONTROL) {
-                return false;
+                return "INVALID_FORMAT";
             }
         }
-        return true;
+        return null;
     }
 
     // 密码合法需要至少 12 个字符。
@@ -39,5 +48,13 @@ public final class IdentityValidation {
             return false;
         }
         return password.codePointCount(0, password.length()) >= 12;
+    }
+
+    // 登录时密码不能为空；缺少或空字符串都返回 REQUIRED。
+    public static String loginPasswordError(String password) {
+        if (password == null || password.isEmpty()) {
+            return "REQUIRED";
+        }
+        return null;
     }
 }

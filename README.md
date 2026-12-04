@@ -1,6 +1,6 @@
 # API Platform
 
-面向内部用户的独立 API 平台。首个管理员登录与内部开户的整体设计已确认。第一步“首个管理员可以网页登录”仍在实现前交接阶段。首版规格和本次交付的验收项分别记录在 [Issue #1](https://github.com/CHZarles/api-platform/issues/1) 和 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
+面向内部用户的独立 API 平台。首版规格和验收进度分别记录在 [Issue #1](https://github.com/CHZarles/api-platform/issues/1) 和 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
 
 ## 接手与回顾
 

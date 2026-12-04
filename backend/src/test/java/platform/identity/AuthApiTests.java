@@ -1,0 +1,430 @@
+package platform.identity;
+
+import java.net.CookieManager;
+import java.net.CookiePolicy;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.session.Session;
+import org.springframework.session.SessionRepository;
+import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+
+// 登录/身份/退出接口的契约测试。每步先写红测试，再实现。
+@Testcontainers
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class AuthApiTests {
+
+    // 测试用的固定时间起点：2026-12-04 00:00:00 UTC。
+    static final Instant TEST_NOW = Instant.parse("2026-12-04T00:00:00Z");
+
+    // 让测试可以拨动时钟，验证固定 12 小时期限。
+    @TestConfiguration
+    static class TestClockConfig {
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return new MutableClock(TEST_NOW);
+        }
+    }
+
+    // 可拨动时间的时钟：测试里改 instant，应用读到的“当前时间”就变。
+    static final class MutableClock extends Clock {
+        private Instant instant;
+
+        MutableClock(Instant instant) {
+            this.instant = instant;
+        }
+
+        void setInstant(Instant instant) {
+            this.instant = instant;
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
+
+        @Override
+        public Instant instant() {
+            return instant;
+        }
+    }
+
+    // 测试专用的 PostgreSQL 容器（Docker）。
+    @Container
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
+
+    // 在应用启动前，把数据源和首个管理员配置指向测试环境。
+    @DynamicPropertySource
+    static void databaseProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", postgres::getJdbcUrl);
+        registry.add("spring.datasource.username", postgres::getUsername);
+        registry.add("spring.datasource.password", postgres::getPassword);
+        registry.add("bootstrap.admin.username", () -> "admin");
+        registry.add("bootstrap.admin.password", () -> "correct-horse-battery-staple");
+    }
+
+    // 测试时应用跑在随机端口上，这里读取那个端口号。
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    SessionRepository sessionRepository;
+
+    @MockitoSpyBean
+    JdbcIndexedSessionRepository jdbcSessionRepository;
+
+    @Autowired
+    ObjectMapper objectMapper;
+
+    @Autowired
+    MutableClock clock;
+
+    // HttpClient 带 Cookie 罐，模拟一个浏览器。
+    HttpClient client;
+
+    @BeforeEach
+    void setUp() {
+        clock.setInstant(TEST_NOW);
+        CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
+        client = HttpClient.newBuilder().cookieHandler(cookies).build();
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://localhost:" + port + path);
+    }
+
+    private HttpResponse<String> get(String path) throws Exception {
+        return client.send(
+                HttpRequest.newBuilder(uri(path)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> getCsrf() throws Exception {
+        return get("/api/auth/csrf");
+    }
+
+    private String csrfToken(HttpResponse<String> csrfResponse) throws Exception {
+        return objectMapper.readTree(csrfResponse.body()).get("token").asText();
+    }
+
+    private String sessionCookieValue(HttpResponse<String> response) {
+        for (String value : response.headers().allValues("set-cookie")) {
+            if (value.startsWith("SESSION=")) {
+                return value.substring("SESSION=".length(), value.indexOf(';'));
+            }
+        }
+        return null;
+    }
+
+    private HttpResponse<String> login(String username, String password, String csrfToken) throws Exception {
+        String form = "username=" + URLEncoder.encode(username, StandardCharsets.UTF_8)
+                + "&password=" + URLEncoder.encode(password, StandardCharsets.UTF_8);
+        return postLogin(form, "application/x-www-form-urlencoded", csrfToken);
+    }
+
+    private HttpResponse<String> postLogin(String body, String contentType, String csrfToken) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri("/api/auth/login"))
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        if (contentType != null) {
+            builder.header("Content-Type", contentType);
+        }
+        if (csrfToken != null) {
+            builder.header("X-CSRF-TOKEN", csrfToken);
+        }
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> post(String path, String csrfToken) throws Exception {
+        return client.send(
+                HttpRequest.newBuilder(uri(path))
+                        .header("X-CSRF-TOKEN", csrfToken)
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpClient freshClient() {
+        CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
+        return HttpClient.newBuilder().cookieHandler(cookies).build();
+    }
+
+    // A 步：会话表已建好，一次匿名会话能写入并读回。
+    @Test
+    void anonymousSessionRoundTripsThroughJdbcRepository() {
+        Session session = sessionRepository.createSession();
+        session.setAttribute("probe", "ok");
+        sessionRepository.save(session);
+
+        Session loaded = sessionRepository.findById(session.getId());
+        assertThat(loaded).isNotNull();
+        assertThat(loaded.<String>getAttribute("probe")).isEqualTo("ok");
+    }
+
+    // B 步：GET /api/auth/csrf 返回令牌、头名和公共响应头。
+    @Test
+    void csrfEndpointReturnsTokenHeaderNameAndCommonHeaders() throws Exception {
+        HttpResponse<String> response = get("/api/auth/csrf");
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(response.headers().firstValue("X-Request-ID")).isPresent();
+
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("headerName").asText()).isEqualTo("X-CSRF-TOKEN");
+        assertThat(body.get("token").asText()).isNotBlank();
+
+        // 响应必须下发一个会话 Cookie，路径为 /api。
+        List<String> setCookies = response.headers().allValues("set-cookie");
+        assertThat(setCookies).anyMatch(value -> value.contains("Path=/api"));
+    }
+
+    // C 步：登录成功返回身份、到期时间，并轮换会话 ID。
+    @Test
+    void loginReturnsIdentityExpiryAndRotatesSession() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        String anonymousSession = sessionCookieValue(csrfResponse);
+
+        HttpResponse<String> response = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("user").get("id").asText()).isNotBlank();
+        assertThat(body.get("user").get("username").asText()).isEqualTo("admin");
+        assertThat(body.get("user").get("role").asText()).isEqualTo("ADMIN");
+        assertThat(body.get("expiresAt").asText()).isEqualTo("2026-12-04T12:00:00Z");
+
+        String authenticatedSession = sessionCookieValue(response);
+        assertThat(authenticatedSession).isNotNull();
+        assertThat(authenticatedSession).isNotEqualTo(anonymousSession);
+    }
+
+    // 模拟会话存储失败，验证原 Cookie 在存储恢复后仍无法读取认证身份。
+    @Test
+    void loginReturnsServiceUnavailableWhenSessionCannotBeSaved() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        doThrow(new DataAccessResourceFailureException("测试会话保存失败")).doCallRealMethod()
+                .when((SessionRepository) jdbcSessionRepository).save(any(Session.class));
+
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+
+        assertThat(loginResponse.statusCode()).isEqualTo(503);
+        assertThat(objectMapper.readTree(loginResponse.body()).get("code").asText()).isEqualTo("SESSION_SAVE_FAILED");
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(401);
+        HttpResponse<String> originalSession = freshClient().send(
+                HttpRequest.newBuilder(uri("/api/auth/me"))
+                        .header("Cookie", "SESSION=" + sessionCookieValue(csrfResponse)).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(originalSession.statusCode()).isEqualTo(401);
+    }
+
+    // D 步：已登录时 GET /api/auth/me 返回同一身份结构和到期时间。
+    @Test
+    void meReturnsIdentityForAuthenticatedSession() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+
+        HttpResponse<String> meResponse = get("/api/auth/me");
+        assertThat(meResponse.statusCode()).isEqualTo(200);
+        JsonNode body = objectMapper.readTree(meResponse.body());
+        assertThat(body.get("user").get("username").asText()).isEqualTo("admin");
+        assertThat(body.get("user").get("role").asText()).isEqualTo("ADMIN");
+        assertThat(body.get("expiresAt").asText()).isEqualTo("2026-12-04T12:00:00Z");
+    }
+
+    // D 步：匿名访问 /api/auth/me 返回 401 AUTHENTICATION_REQUIRED。
+    @Test
+    void meReturnsAuthenticationRequiredWhenAnonymous() throws Exception {
+        HttpResponse<String> response = freshClient().send(
+                HttpRequest.newBuilder(uri("/api/auth/me")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        assertThat(body.get("message").asText()).isEqualTo("请先登录。");
+    }
+
+    // D 步：退出返回 204、清除会话 Cookie，之后 /api/auth/me 变为匿名。
+    @Test
+    void logoutRevokesSessionAndClearsCookie() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+
+        // 登录后会话已轮换，需要重新取一个属于当前会话的 CSRF 令牌。
+        String authenticatedCsrf = csrfToken(getCsrf());
+        HttpResponse<String> logoutResponse = post("/api/auth/logout", authenticatedCsrf);
+
+        assertThat(logoutResponse.statusCode()).isEqualTo(204);
+        List<String> setCookies = logoutResponse.headers().allValues("set-cookie");
+        assertThat(setCookies).anyMatch(value -> value.contains("SESSION=") && value.contains("Max-Age=0"));
+
+        HttpResponse<String> meResponse = get("/api/auth/me");
+        assertThat(meResponse.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(meResponse.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+    }
+
+    // D 步：达到固定 12 小时期限后返回 SESSION_EXPIRED，期间操作不延长截止时间。
+    @Test
+    void meReturnsSessionExpiredAtAbsoluteDeadline() throws Exception {
+        Instant authenticatedAt = TEST_NOW.plusMillis(250);
+        clock.setInstant(authenticatedAt);
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+
+        // 6 小时后仍然有效（这也会让空闲计时重置）。
+        clock.setInstant(TEST_NOW.plus(Duration.ofHours(6)));
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+
+        // 到期前一毫秒仍有效，满 12 小时时用原会话访问必须重新登录。
+        Instant expiresAt = authenticatedAt.plus(Duration.ofHours(12));
+        clock.setInstant(expiresAt.minusMillis(1));
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+        clock.setInstant(expiresAt);
+        HttpResponse<String> expired = get("/api/auth/me");
+        assertThat(expired.statusCode()).isEqualTo(401);
+        JsonNode body = objectMapper.readTree(expired.body());
+        assertThat(body.get("code").asText()).isEqualTo("SESSION_EXPIRED");
+        assertThat(body.get("message").asText()).isEqualTo("登录已过期，请重新登录。");
+    }
+
+    // E 步：未知账号和错误密码都返回 401 INVALID_CREDENTIALS。
+    @Test
+    void loginRejectsUnknownAccountWithInvalidCredentials() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> response = login("nosuchuser", "whatever-password", csrfToken(csrfResponse));
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
+        assertThat(body.get("message").asText()).isEqualTo("用户名或密码错误");
+        assertThat(body.has("errors")).isFalse();
+    }
+
+    @Test
+    void loginRejectsWrongPasswordWithInvalidCredentials() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> response = login("admin", "wrong-password", csrfToken(csrfResponse));
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
+    }
+
+    // E 步：用户名首尾空白返回字段错误 username/INVALID_FORMAT。
+    @Test
+    void loginRejectsLeadingSpaceUsernameAsValidationFailed() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> response = login(" admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("code").asText()).isEqualTo("VALIDATION_FAILED");
+        assertThat(body.get("errors").get(0).get("field").asText()).isEqualTo("username");
+        assertThat(body.get("errors").get(0).get("code").asText()).isEqualTo("INVALID_FORMAT");
+    }
+
+    // Unicode 不换行空格在用户名首尾也属于格式错误。
+    @Test
+    void loginRejectsTrailingNonBreakingSpace() throws Exception {
+        HttpResponse<String> response = login("admin\u00a0", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(response.statusCode()).isEqualTo(400);
+        JsonNode error = objectMapper.readTree(response.body()).get("errors").get(0);
+        assertThat(error.get("field").asText()).isEqualTo("username");
+        assertThat(error.get("code").asText()).isEqualTo("INVALID_FORMAT");
+    }
+
+    // E 步：登录时空密码返回字段错误 password/REQUIRED。
+    @Test
+    void loginRejectsEmptyPasswordAsValidationFailed() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> response = login("admin", "", csrfToken(csrfResponse));
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("code").asText()).isEqualTo("VALIDATION_FAILED");
+        assertThat(body.get("errors").get(0).get("field").asText()).isEqualTo("password");
+        assertThat(body.get("errors").get(0).get("code").asText()).isEqualTo("REQUIRED");
+    }
+
+    // E 步：登录缺少 CSRF 头返回 403 CSRF_TOKEN_INVALID。
+    @Test
+    void loginRejectsMissingCsrfToken() throws Exception {
+        getCsrf();
+        HttpResponse<String> response = postLogin(
+                "username=admin&password=correct-horse-battery-staple",
+                "application/x-www-form-urlencoded", null);
+
+        assertThat(response.statusCode()).isEqualTo(403);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("code").asText()).isEqualTo("CSRF_TOKEN_INVALID");
+    }
+
+    // E 步：登录媒体类型错误返回 415 UNSUPPORTED_MEDIA_TYPE。
+    @Test
+    void loginRejectsUnsupportedMediaType() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpResponse<String> response = postLogin(
+                "username=admin&password=correct-horse-battery-staple",
+                "application/json", csrfToken(csrfResponse));
+
+        assertThat(response.statusCode()).isEqualTo(415);
+        JsonNode body = objectMapper.readTree(response.body());
+        assertThat(body.get("code").asText()).isEqualTo("UNSUPPORTED_MEDIA_TYPE");
+    }
+
+    // E 步：凭证出现在查询串里返回 400 INVALID_REQUEST。
+    @Test
+    void loginRejectsCredentialsInQueryStringAsInvalidRequest() throws Exception {
+        HttpResponse<String> csrfResponse = getCsrf();
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/auth/login?username=x"))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("X-CSRF-TOKEN", csrfToken(csrfResponse))
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        "username=admin&password=correct-horse-battery-staple"))
+                .build();
+
+        HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("INVALID_REQUEST");
+    }
+}
