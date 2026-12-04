@@ -2,6 +2,8 @@
 
 ## 2026-12-04
 
+- Specified shared HTTP response assertions, coverage checks for rendered API examples, and session recovery across an application restart with the original expiry. Runtime and documentation build verification are pending.
+
 - Strengthened acceptance cases for administrator credentials across redeployments and per-session logout. Specified rejection of duplicate account creation fields before binding. Runtime verification is pending.
 
 - Clarified when implementation may start, when acceptance evidence needs updating, and when Spring REST Docs examples must be redacted.
