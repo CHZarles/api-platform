@@ -81,13 +81,13 @@ sequenceDiagram
 | 摘要升级 | 正确密码验证成功后，如参数需升级，则以当前策略和新随机盐生成摘要，并按用户 ID 与旧摘要条件更新，避免覆盖并发变更。 |
 | 持久化偏好 | 业务数据优先使用 JPA 标准能力、关系约束和事务；数据库方言差异集中在迁移脚本和 Spring Session JDBC 适配。 |
 | 时间测试 | 期限判断通过可替换时钟测试；生产请求使用后端时钟。 |
+| 依赖版本 | Spring Boot 4.0.10、Spring Security 7.0.9、Spring Session JDBC 4.0.6、Flyway 11.14.1、Bouncy Castle bcprov-jdk18on 1.87、PostgreSQL 42.7.14、Testcontainers 2.0.5、Spring REST Docs 4.0.3；Java 21，Maven Wrapper 3.9.16。REST Docs 使用 MockMvc 集成，Testcontainers 使用 2.x 模块。 |
 
 ## 待落实
 
-- 确定 Spring Security、Spring Session、Flyway、Bouncy Castle 和测试依赖的最终兼容版本，并加入 Maven Wrapper。
 - 确定 Spring Security 与 Spring Session 的完整接线、失败处理器、会话标识轮换和旧会话反序列化失败处理。
-- 确定受维护的 Argon2 库、参数单位、密码码点边界及本机性能结果。
-- 按所选 Spring Session 版本核对 PostgreSQL 建表脚本、列类型和清理策略。
+- 确定 Argon2 参数单位、密码码点边界及本机验证耗时。
+- 按 Spring Session JDBC 4.0.6 随附脚本核对 PostgreSQL 建表脚本、列类型和清理策略。
 - 确定本地与生产 Cookie 的 Secure 配置、TLS 和反向代理边界。
 - 实测应用启动、HTTP、浏览器、数据库和文档构建命令，并记录真实结果。
 
@@ -106,6 +106,6 @@ sequenceDiagram
 ## 当前交接
 
 - 工作分支：`issue-2-internal-login`。
-- 已完成：整体设计确认；后端 Maven 构建骨架和开发日志已提交；`xmllint`、`mvn validate` 通过。
+- 已完成：整体设计确认；后端 Maven 构建骨架、依赖版本矩阵和 Maven Wrapper 已落地；`xmllint`、`./mvnw validate`、`./mvnw dependency:resolve` 通过。
 - 未完成：迁移、应用服务、HTTP 接口、前端页面、自动化测试、真实服务验收和用户复验。
 - 下一步：用户通知开工后，从第一步“首个管理员网页登录”开始；交付第一步后再次停止等待用户复验。
