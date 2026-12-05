@@ -48,3 +48,46 @@ include::{snippets}/me-expired/http-response.adoc[]
 
 include::{snippets}/logout/http-request.adoc[]
 include::{snippets}/logout/http-response.adoc[]
+
+== 创建普通用户
+
+使用管理员会话和该会话的 CSRF 令牌，按 JSON 提交用户名和密码。
+开户成功后，新用户可在独立会话中登录。
+
+include::{snippets}/create-user/http-request.adoc[]
+include::{snippets}/create-user/http-response.adoc[]
+
+=== 输入错误
+
+按 `errors` 中的字段提示修改后提交。
+
+include::{snippets}/create-user-invalid/http-request.adoc[]
+include::{snippets}/create-user-invalid/http-response.adoc[]
+
+=== 权限不足
+
+开户需要管理员身份。
+
+include::{snippets}/create-user-forbidden/http-request.adoc[]
+include::{snippets}/create-user-forbidden/http-response.adoc[]
+
+=== 用户名已存在
+
+若上次提交的结果未知，先核对已有账号。首次提交重名时可更换用户名。
+
+include::{snippets}/create-user-conflict/http-request.adoc[]
+include::{snippets}/create-user-conflict/http-response.adoc[]
+
+=== 确认未开户
+
+保留原用户名，稍后手动重试。
+
+include::{snippets}/create-user-failed/http-request.adoc[]
+include::{snippets}/create-user-failed/http-response.adoc[]
+
+=== 提交结果未知
+
+保留原用户名，先请同事在独立会话中尝试登录，核对后再决定是否重试。
+
+include::{snippets}/create-user-outcome-unknown/http-request.adoc[]
+include::{snippets}/create-user-outcome-unknown/http-response.adoc[]

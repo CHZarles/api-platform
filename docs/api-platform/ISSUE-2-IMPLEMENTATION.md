@@ -27,7 +27,7 @@
 | Spring Security 过滤器链 | `SecurityConfig` 注册登录过滤器和失败处理器，配置匿名入口、CSRF 和受保护路径。 | 请求顺序与错误映射见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 | `platform.identity.auth` | `PlatformUserDetailsService` 加载账号供 Spring Security 校验密码，`SessionService` 轮换会话 ID 并保存认证状态。 | 会话持久化见[会话表与属性表](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)。 |
 | `platform.identity.auth.web` | `LoginAuthenticationFilter` 校验原始表单。`AuthSuccessHandler` 写入精简身份并等待保存结果。`AuthController` 处理令牌、当前身份与退出。 | `WebConfig` 添加公共响应头，认证与授权处理器负责错误响应。 |
-| 账号创建服务 | 权限通过后以事务创建普通用户；唯一冲突和提交结果未知分别映射为稳定响应 | 角色、唯一约束和事务结果见[数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)。 |
+| 账号创建 | `AccountCreationController` 在安全过滤器完成会话、CSRF 与角色检查后校验 JSON。`AccountCreationService` 通过 JPA 写入并在事务提交前检查用户名唯一约束，提交得到确认后才返回成功。 | 角色、唯一约束和事务结果见[数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)。 |
 | [React 页面](../../frontend/src/App.tsx) | 保存内存中的 CSRF 令牌和未提交表单，恢复当前身份，展示登录、过期与重试状态 | [认证客户端](../../frontend/src/auth.ts)通过同源 `/api` 调用接口。页面恢复规则见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 
 ## 实现类型
@@ -109,7 +109,7 @@ sequenceDiagram
 
 ## 待落实
 
-- 会话：新增开户入口时纳入同一会话检查。生产 TLS 与反向代理在部署设计中落实。
+- 会话：生产 TLS 与反向代理在部署设计中落实。
 - 部署：按 [ADR-0021](adr/0021-test-generated-api-docs.md)在生产入口验证 `/docs/` 路由和应用版本。
 
 ## 验证索引

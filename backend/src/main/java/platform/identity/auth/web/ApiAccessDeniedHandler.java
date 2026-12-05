@@ -3,16 +3,21 @@ package platform.identity.auth.web;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.csrf.InvalidCsrfTokenException;
 import org.springframework.security.web.csrf.MissingCsrfTokenException;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 // 已登录但权限不足、或 CSRF 令牌缺失/失效时返回 403。
 @Component
 public class ApiAccessDeniedHandler implements AccessDeniedHandler {
+
+    private static final PathPatternRequestMatcher ACCOUNT_CREATION =
+            PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/admin/users");
 
     private final ObjectMapper objectMapper;
 
@@ -31,7 +36,11 @@ public class ApiAccessDeniedHandler implements AccessDeniedHandler {
                     "CSRF_TOKEN_INVALID", "页面验证信息已失效。", ErrorResponses.requestId(request));
             return;
         }
-        // 其它权限不足：返回 FORBIDDEN。
+        if (ACCOUNT_CREATION.matches(request)) {
+            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_FORBIDDEN,
+                    "ADMIN_REQUIRED", "只有管理员可以创建账号，请联系管理员。", ErrorResponses.requestId(request));
+            return;
+        }
         ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_FORBIDDEN,
                 "FORBIDDEN", "没有权限执行此操作。", ErrorResponses.requestId(request));
     }

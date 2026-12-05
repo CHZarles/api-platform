@@ -37,6 +37,28 @@ final class AuthDocumentation {
 
     static void document(String name, HttpResponse<String> exchange, String session, String form,
                          ObjectMapper mapper) throws Exception {
+        String requestBody = form.replaceFirst("(&password=)[^&]*$", "$1REDACTED_PASSWORD");
+        String password = null;
+        if (!form.isEmpty()) {
+            assertThat(requestBody.endsWith("&password=REDACTED_PASSWORD") && !requestBody.equals(form))
+                    .as("password field was redacted").isTrue();
+            password = form.substring(form.indexOf("&password=") + "&password=".length());
+        }
+        write(name, exchange, session, requestBody, password, mapper);
+    }
+
+    static void documentJson(String name, HttpResponse<String> exchange, String session, String json,
+                             ObjectMapper mapper) throws Exception {
+        ObjectNode body = (ObjectNode) mapper.readTree(json);
+        String password = body.path("password").asText();
+        assertThat(password).as("original JSON password").isNotEmpty();
+        body.put("password", "REDACTED_PASSWORD");
+        String requestBody = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(body);
+        write(name, exchange, session, requestBody, password, mapper);
+    }
+
+    private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
+                              String password, ObjectMapper mapper) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();
         HttpHeaders responseHeaders = new HttpHeaders();
         exchange.request().headers().firstValue("Content-Type").ifPresent(value -> requestHeaders.set("Content-Type", value));
@@ -49,7 +71,6 @@ final class AuthDocumentation {
             requestHeaders.set(HttpHeaders.COOKIE, "SESSION=REDACTED_SESSION_ID");
         }
 
-        String requestBody = form.replaceFirst("(&password=)[^&]*$", "$1REDACTED_PASSWORD");
         exchange.headers().firstValue("Content-Type").ifPresent(value -> responseHeaders.set("Content-Type", value));
         exchange.headers().firstValue("Cache-Control").ifPresent(value -> responseHeaders.set("Cache-Control", value));
         exchange.headers().firstValue("X-Request-ID").ifPresent(value -> responseHeaders.set("X-Request-ID", value));
@@ -67,11 +88,8 @@ final class AuthDocumentation {
         }
 
         String sanitized = requestHeaders.toString() + requestBody + responseHeaders + responseBody;
-        if (!form.isEmpty()) {
-            assertThat(requestBody.endsWith("&password=REDACTED_PASSWORD") && !requestBody.equals(form))
-                    .as("password field was redacted").isTrue();
-            assertThat(sanitized.contains(form.substring(form.indexOf("&password=") + "&password=".length())))
-                    .as("example contains the original password").isFalse();
+        if (password != null) {
+            assertThat(sanitized.contains(password)).as("example contains the original password").isFalse();
         }
         if (!token.isEmpty()) {
             assertThat(sanitized.contains(token)).as("example contains the original CSRF token").isFalse();

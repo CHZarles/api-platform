@@ -104,7 +104,7 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 cd backend && ./mvnw clean verify
 ```
 
-HTTP 契约测试为获取 CSRF 令牌、登录、读取身份和退出生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出和开户生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。

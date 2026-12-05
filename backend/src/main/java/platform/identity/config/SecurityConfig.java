@@ -61,7 +61,8 @@ public class SecurityConfig {
         SessionValidationFilter sessionValidation = new SessionValidationFilter(new OrRequestMatcher(
                 PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/api/auth/me"),
                 PathPatternRequestMatcher.pathPattern(HttpMethod.HEAD, "/api/auth/me"),
-                PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/auth/logout")),
+                PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/auth/logout"),
+                PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/admin/users")),
                 clock, objectMapper);
 
         http
@@ -72,6 +73,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/csrf", "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/docs/", "/docs/index.html").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/docs/", "/docs/index.html").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/admin/users").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .addFilterBefore(sessionValidation, CsrfFilter.class)
                 .addFilterAt(loginFilter, UsernamePasswordAuthenticationFilter.class)

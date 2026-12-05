@@ -15,6 +15,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,6 +24,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -44,6 +46,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.ConfigurableTransactionManager;
+import org.springframework.transaction.TransactionExecution;
+import org.springframework.transaction.TransactionExecutionListener;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -65,6 +73,7 @@ class AuthApiTests {
 
     private static final String UPGRADE_USER = "upgrade-user";
     private static final String UPGRADE_PASSWORD = "test-password-for-upgrade";
+    private static final String ACCOUNT_FAULT_HEADER = "X-Test-Account-Fault";
 
     // 测试用的固定时间起点：2026-12-04 00:00:00 UTC。
     static final Instant TEST_NOW = Instant.parse("2026-12-04T00:00:00Z");
@@ -76,6 +85,39 @@ class AuthApiTests {
         @Primary
         MutableClock fixedClock() {
             return new MutableClock(TEST_NOW);
+        }
+
+        @Bean
+        static BeanPostProcessor accountCreationFaults() {
+            return new BeanPostProcessor() {
+                @Override
+                public Object postProcessAfterInitialization(Object bean, String beanName) {
+                    if (bean instanceof ConfigurableTransactionManager manager) {
+                        manager.addListener(new TransactionExecutionListener() {
+                            @Override
+                            public void beforeBegin(TransactionExecution transaction) {
+                                if (hasAccountFault(transaction, "begin")) {
+                                    throw new CannotCreateTransactionException("测试开户无法开启事务");
+                                }
+                            }
+
+                            @Override
+                            public void afterCommit(TransactionExecution transaction, Throwable failure) {
+                                if (failure == null && hasAccountFault(transaction, "confirmation")) {
+                                    throw new TransactionSystemException("测试开户提交结果未知");
+                                }
+                            }
+                        });
+                    }
+                    return bean;
+                }
+            };
+        }
+
+        private static boolean hasAccountFault(TransactionExecution transaction, String fault) {
+            return "account-creation".equals(transaction.getTransactionName())
+                    && RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
+                    && fault.equals(attributes.getRequest().getHeader(ACCOUNT_FAULT_HEADER));
         }
     }
 
@@ -158,6 +200,272 @@ class AuthApiTests {
 
     private URI uri(String path) {
         return URI.create("http://localhost:" + port + path);
+    }
+
+    @Test
+    void administratorCreatesUserWhoCanSignInIndependently() throws Exception {
+        HttpResponse<String> adminLogin = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(adminLogin.statusCode()).isEqualTo(200);
+        HttpClient administrator = client;
+        String body = "{\"username\":\"new-colleague\",\"password\":\"abcdefghijkl\"}";
+        HttpResponse<String> created = createUser(body, csrfToken(getCsrf()));
+
+        assertThat(created.statusCode()).isEqualTo(201);
+        JsonNode account = objectMapper.readTree(created.body());
+        assertThat(account.size()).isEqualTo(3);
+        assertThat(account.get("id").asText()).isNotBlank();
+        assertThat(account.get("id").isString()).isTrue();
+        assertThat(account.get("username").asText()).isEqualTo("new-colleague");
+        assertThat(account.get("role").asText()).isEqualTo("USER");
+        AuthDocumentation.documentJson("create-user", created, sessionCookieValue(adminLogin), body, objectMapper);
+
+        client = freshClient();
+        HttpResponse<String> colleagueLogin = login("new-colleague", "abcdefghijkl", csrfToken(getCsrf()));
+        assertThat(colleagueLogin.statusCode()).isEqualTo(200);
+        HttpResponse<String> identity = get("/api/auth/me");
+        assertThat(identity.statusCode()).isEqualTo(200);
+        assertThat(objectMapper.readTree(identity.body()).get("user")).isEqualTo(account);
+
+        String unauthorizedBody = """
+                {"username":"should-not-exist","password":"short"}
+                """;
+        HttpResponse<String> missingCsrf = createUser(unauthorizedBody, null);
+        assertThat(missingCsrf.statusCode()).isEqualTo(403);
+        assertThat(objectMapper.readTree(missingCsrf.body()).path("code").asText()).isEqualTo("CSRF_TOKEN_INVALID");
+        HttpResponse<String> forbidden = createUser(unauthorizedBody, csrfToken(getCsrf()));
+        assertThat(forbidden.statusCode()).isEqualTo(403);
+        JsonNode denied = objectMapper.readTree(forbidden.body());
+        assertThat(denied.path("code").asText()).isEqualTo("ADMIN_REQUIRED");
+        assertThat(denied.path("message").asText()).isEqualTo("只有管理员可以创建账号，请联系管理员。");
+        assertThat(denied.has("errors")).isFalse();
+        AuthDocumentation.documentJson("create-user-forbidden", forbidden, sessionCookieValue(colleagueLogin),
+                unauthorizedBody, objectMapper);
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM platform_user WHERE username = ?",
+                Long.class, "should-not-exist")).isZero();
+
+        client = administrator;
+        assertThat(objectMapper.readTree(get("/api/auth/me").body()).path("user").path("role").asText())
+                .isEqualTo("ADMIN");
+    }
+
+    @Test
+    void accountCreationRequiresAnAuthenticatedNonExpiredSession() throws Exception {
+        HttpClient administrator = client;
+        client = freshClient();
+        HttpResponse<String> anonymous = createUser(
+                "{\"username\":\"anonymous-attempt\",\"password\":\"abcdefghijkl\"}", null);
+        assertThat(anonymous.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(anonymous.body()).path("code").asText())
+                .isEqualTo("AUTHENTICATION_REQUIRED");
+        assertThat(userCount("anonymous-attempt")).isZero();
+
+        client = administrator;
+        HttpResponse<String> login = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(login.statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+        clock.setInstant(TEST_NOW.plus(Duration.ofHours(12)));
+        HttpResponse<String> expired = createUser(
+                "{\"username\":\"expired-attempt\",\"password\":\"abcdefghijkl\"}", csrf);
+        assertThat(expired.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(expired.body()).path("code").asText()).isEqualTo("SESSION_EXPIRED");
+        assertThat(userCount("expired-attempt")).isZero();
+    }
+
+    @Test
+    void accountCreationRejectsDuplicateUsername() throws Exception {
+        HttpResponse<String> login = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(login.statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+        String body = "{\"username\":\"duplicate-colleague\",\"password\":\"zyxwvutsrqpo\"}";
+        HttpRequest request = createUserRequest(body, csrf, "application/json");
+        var first = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        var second = client.sendAsync(request, HttpResponse.BodyHandlers.ofString());
+        HttpResponse<String> firstResponse = first.get(10, TimeUnit.SECONDS);
+        HttpResponse<String> secondResponse = second.get(10, TimeUnit.SECONDS);
+        assertThat(List.of(firstResponse.statusCode(), secondResponse.statusCode())).containsExactlyInAnyOrder(201, 409);
+        HttpResponse<String> duplicate = firstResponse.statusCode() == 409 ? firstResponse : secondResponse;
+        assertThat(duplicate.statusCode()).isEqualTo(409);
+        JsonNode error = objectMapper.readTree(duplicate.body());
+        assertThat(error.path("code").asText()).isEqualTo("USERNAME_ALREADY_EXISTS");
+        assertThat(error.path("message").asText()).isEqualTo("用户名已存在");
+        assertThat(error.path("errors").path(0).path("field").asText()).isEqualTo("username");
+        assertThat(error.path("errors").path(0).path("code").asText()).isEqualTo("ALREADY_EXISTS");
+        assertThat(userCount("duplicate-colleague")).isEqualTo(1);
+        AuthDocumentation.documentJson("create-user-conflict", duplicate, sessionCookieValue(login), body, objectMapper);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void accountCreationTreatsTransactionStartFailureAsConfirmedRollback(CapturedOutput output) throws Exception {
+        HttpResponse<String> login = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(login.statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+        String body = "{\"username\":\"transaction-start-failure\",\"password\":\"abcdefghijkl\"}";
+        HttpResponse<String> response = createUserWithFault(body, csrf, "begin");
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(objectMapper.readTree(response.body()).path("code").asText()).isEqualTo("ACCOUNT_CREATE_FAILED");
+        assertThat(objectMapper.readTree(response.body()).path("message").asText())
+                .isEqualTo("本次开户未完成，请稍后重试。");
+        assertAccountFailureLog(output, response, "ACCOUNT_CREATE_FAILED", "CannotCreateTransactionException");
+        assertThat(userCount("transaction-start-failure")).isZero();
+        AuthDocumentation.documentJson("create-user-failed", response, sessionCookieValue(login), body, objectMapper);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void accountCreationReportsUnknownOutcomeWhenCommitConfirmationIsLost(CapturedOutput output) throws Exception {
+        HttpResponse<String> login = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(login.statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+        String body = "{\"username\":\"outcome-unknown\",\"password\":\"abcdefghijkl\"}";
+        HttpResponse<String> response = createUserWithFault(body, csrf, "confirmation");
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(objectMapper.readTree(response.body()).path("code").asText())
+                .isEqualTo("ACCOUNT_CREATE_OUTCOME_UNKNOWN");
+        assertThat(objectMapper.readTree(response.body()).path("message").asText())
+                .isEqualTo("暂时无法确认开户结果，请先核对原账号。");
+        assertAccountFailureLog(output, response, "ACCOUNT_CREATE_OUTCOME_UNKNOWN", "TransactionSystemException");
+        assertThat(userCount("outcome-unknown")).isEqualTo(1);
+        AuthDocumentation.documentJson("create-user-outcome-unknown", response, sessionCookieValue(login), body,
+                objectMapper);
+    }
+
+    @Test
+    void accountCreationValidatesRequestShapeAndFields() throws Exception {
+        assertThat(login("admin", "correct-horse-battery-staple", csrfToken(getCsrf())).statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+
+        HttpResponse<String> unsupported = createUser("{}", csrf, "text/plain");
+        assertThat(unsupported.statusCode()).isEqualTo(415);
+        assertThat(objectMapper.readTree(unsupported.body()).path("code").asText()).isEqualTo("UNSUPPORTED_MEDIA_TYPE");
+
+        HttpResponse<String> array = createUser("[]", csrf);
+        assertThat(array.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(array.body()).path("code").asText()).isEqualTo("INVALID_REQUEST");
+
+        HttpResponse<String> malformed = createUser("{", csrf);
+        assertThat(malformed.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(malformed.body()).path("code").asText()).isEqualTo("INVALID_REQUEST");
+        HttpResponse<String> empty = createUser("", csrf);
+        assertThat(empty.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(empty.body()).path("message").asText()).isEqualTo("请求格式有误，请检查提交内容。");
+        HttpResponse<String> jsonNull = createUser("null", csrf);
+        assertThat(jsonNull.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(jsonNull.body()).path("message").asText()).isEqualTo("请求正文应为 JSON 对象。");
+
+        HttpResponse<String> duplicate = createUser(
+                "{\"username\":\"first\",\"password\":\"abcdefghijkl\",\"username\":\"second\"}", csrf);
+        assertThat(duplicate.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(duplicate.body()).path("code").asText()).isEqualTo("INVALID_REQUEST");
+
+        HttpResponse<String> unexpected = createUser(
+                "{\"username\":\"role-user\",\"password\":\"abcdefghijkl\",\"role\":\"USER\",\"role\":\"ADMIN\"}", csrf);
+        assertThat(unexpected.statusCode()).isEqualTo(400);
+        JsonNode unexpectedError = objectMapper.readTree(unexpected.body());
+        assertThat(unexpectedError.path("code").asText()).isEqualTo("VALIDATION_FAILED");
+        assertThat(unexpectedError.path("errors").path(0).path("field").asText()).isEqualTo("role");
+        assertThat(unexpectedError.path("errors").path(0).path("code").asText()).isEqualTo("UNEXPECTED_FIELD");
+
+        HttpResponse<String> missing = createUser("{}", csrf);
+        assertThat(missing.statusCode()).isEqualTo(400);
+        JsonNode missingFields = objectMapper.readTree(missing.body()).path("errors");
+        assertThat(missingFields.size()).isEqualTo(2);
+        assertThat(missingFields.path(0).path("field").asText()).isEqualTo("username");
+        assertThat(missingFields.path(1).path("field").asText()).isEqualTo("password");
+
+        HttpResponse<String> tooLong = createUser(
+                "{\"username\":\"%s\",\"password\":\"abcdefghijkl\"}".formatted("a".repeat(65)), csrf);
+        assertThat(tooLong.statusCode()).isEqualTo(400);
+        JsonNode tooLongError = objectMapper.readTree(tooLong.body());
+        assertThat(tooLongError.path("errors").path(0).path("field").asText()).isEqualTo("username");
+        assertThat(tooLongError.path("errors").path(0).path("code").asText()).isEqualTo("TOO_LONG");
+        assertThat(userCount("role-user")).isZero();
+        assertThat(userCount("a".repeat(65))).isZero();
+    }
+
+    @Test
+    void accountCreationRejectsShortPasswordsAndDuplicateFields() throws Exception {
+        HttpResponse<String> login = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(login.statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+        String elevenCodePoints = "😀".repeat(11);
+        String body = """
+                {"username":"invalid-colleague","password":"%s"}
+                """.formatted(elevenCodePoints);
+        HttpResponse<String> shortPassword = createUser(body, csrf);
+        assertThat(shortPassword.statusCode()).isEqualTo(400);
+        JsonNode error = objectMapper.readTree(shortPassword.body());
+        assertThat(error.path("code").asText()).isEqualTo("VALIDATION_FAILED");
+        assertThat(error.path("errors").path(0).path("field").asText()).isEqualTo("password");
+        assertThat(error.path("errors").path(0).path("code").asText()).isEqualTo("TOO_SHORT");
+        AuthDocumentation.documentJson("create-user-invalid", shortPassword, sessionCookieValue(login), body, objectMapper);
+        HttpResponse<String> duplicate = createUser("""
+                {"username":"invalid-colleague","password":"abcdefghijkl","password":"abcdefghijkl"}
+                """, csrf);
+        assertThat(duplicate.statusCode()).isEqualTo(400);
+        assertThat(objectMapper.readTree(duplicate.body()).path("code").asText()).isEqualTo("INVALID_REQUEST");
+        assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM platform_user WHERE username = ?",
+                Long.class, "invalid-colleague")).isZero();
+    }
+
+    @Test
+    void accountCreationPreservesValidUsernamesAndRejectsInvalidOnes() throws Exception {
+        assertThat(login("admin", "correct-horse-battery-staple", csrfToken(getCsrf())).statusCode()).isEqualTo(200);
+        String csrf = csrfToken(getCsrf());
+        for (String username : List.of("A", "a", "alice bob", "😀".repeat(64))) {
+            String body = objectMapper.createObjectNode().put("username", username)
+                    .put("password", "abcdefghijkl").toString();
+            HttpResponse<String> response = createUser(body, csrf);
+            assertThat(response.statusCode()).isEqualTo(201);
+            assertThat(objectMapper.readTree(response.body()).path("username").asText()).isEqualTo(username);
+        }
+        for (String username : List.of("", "\u00a0alice", "alice\u00a0", "alice\tbob")) {
+            String body = objectMapper.createObjectNode().put("username", username)
+                    .put("password", "abcdefghijkl").toString();
+            HttpResponse<String> response = createUser(body, csrf);
+            assertThat(response.statusCode()).isEqualTo(400);
+            JsonNode error = objectMapper.readTree(response.body()).path("errors").path(0);
+            assertThat(error.path("field").asText()).isEqualTo("username");
+            assertThat(error.path("code").asText()).isEqualTo(username.isEmpty() ? "TOO_SHORT" : "INVALID_FORMAT");
+        }
+    }
+
+    private HttpResponse<String> createUser(String body, String csrf) throws Exception {
+        return createUser(body, csrf, "application/json");
+    }
+
+    private HttpResponse<String> createUser(String body, String csrf, String contentType) throws Exception {
+        return client.send(createUserRequest(body, csrf, contentType), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest createUserRequest(String body, String csrf, String contentType) {
+        HttpRequest.Builder request = HttpRequest.newBuilder(uri("/api/admin/users"))
+                .header("Content-Type", contentType).POST(HttpRequest.BodyPublishers.ofString(body));
+        if (csrf != null) {
+            request.header("X-CSRF-TOKEN", csrf);
+        }
+        return request.build();
+    }
+
+    private long userCount(String username) {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM platform_user WHERE username = ?",
+                Long.class, username);
+    }
+
+    private HttpResponse<String> createUserWithFault(String body, String csrf, String fault) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(createUserRequest(body, csrf, "application/json"),
+                (name, value) -> true).header(ACCOUNT_FAULT_HEADER, fault).build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private void assertAccountFailureLog(CapturedOutput output, HttpResponse<String> response,
+                                         String event, String exceptionType) throws Exception {
+        String requestId = objectMapper.readTree(response.body()).path("request_id").asText();
+        assertThat(output.getAll().lines().filter(line -> line.contains(event)).toList())
+                .singleElement().satisfies(line -> assertThat(line)
+                        .contains("request_id=" + requestId, "route=/api/admin/users", "status=503", "duration_ms=",
+                                "exception_type=" + exceptionType)
+                        .doesNotContain("abcdefghijkl"));
     }
 
     private HttpResponse<String> get(String path) throws Exception {
