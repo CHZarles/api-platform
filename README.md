@@ -53,6 +53,21 @@ npx playwright install chromium --only-shell
 npm run test:e2e
 ```
 
+### 浏览器重开与重复部署
+
+使用上面的独立空测试库和前端启动方式。在后端终端导出数据库与初始化环境变量，从仓库根目录构建并运行 JAR。
+
+```sh
+cd backend
+./mvnw -q -DskipTests package
+SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
+```
+
+1. 使用初始化凭证网页登录。确认显示控制台，并在浏览器开发者工具的网络面板记录 `/api/auth/login` 响应中的 `user` 和 `expiresAt`。
+2. 在原会话到期前完全退出浏览器，用同一份浏览器配置重新打开原地址。确认无需再次登录，`GET /api/auth/me` 返回 `200`，且 `user` 和 `expiresAt` 与登录时一致。
+3. 停止后端进程，保留数据库和前端。在后端终端把 `BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD` 改为另一组有效的本地测试值，再次用同一条 `java -jar` 命令启动。刷新原浏览器页面，确认 `/api/auth/me` 返回 `200`，身份和截止时间保持一致。
+4. 在测试库运行 `SELECT id, username, role FROM platform_user ORDER BY id;`，确认只有原管理员一行。在新的浏览器配置中，用原用户名和密码登录，确认进入控制台。
+
 ## 文档导航
 
 每个事实只在一个页面定义。其他页面通过链接引用，不在新位置重新解释。
