@@ -29,8 +29,8 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
-import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -39,7 +39,6 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
-import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
 import org.springframework.session.web.http.CookieSerializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -54,13 +53,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
-import static org.mockito.Mockito.doThrow;
 
 // 登录/身份/退出接口的契约测试。每步先写红测试，再实现。
 @Testcontainers
+@Import(SessionFault.Configuration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "identity.session.secure-cookie=false")
 class AuthApiTests {
@@ -134,9 +132,6 @@ class AuthApiTests {
     JdbcTemplate jdbcTemplate;
 
     @MockitoSpyBean
-    JdbcIndexedSessionRepository jdbcSessionRepository;
-
-    @MockitoSpyBean
     PasswordEncoder passwordEncoder;
 
     @MockitoSpyBean
@@ -198,6 +193,10 @@ class AuthApiTests {
     }
 
     private HttpResponse<String> postLogin(String body, String contentType, String csrfToken) throws Exception {
+        return client.send(loginRequest(body, contentType, csrfToken).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest.Builder loginRequest(String body, String contentType, String csrfToken) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(uri("/api/auth/login"))
                 .POST(HttpRequest.BodyPublishers.ofString(body));
         if (contentType != null) {
@@ -206,15 +205,19 @@ class AuthApiTests {
         if (csrfToken != null) {
             builder.header("X-CSRF-TOKEN", csrfToken);
         }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        return builder;
     }
 
     private HttpResponse<String> post(String path, String csrfToken) throws Exception {
+        return client.send(postRequest(path, csrfToken).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest.Builder postRequest(String path, String csrfToken) {
         HttpRequest.Builder request = HttpRequest.newBuilder(uri(path)).POST(HttpRequest.BodyPublishers.noBody());
         if (csrfToken != null) {
             request.header("X-CSRF-TOKEN", csrfToken);
         }
-        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        return request;
     }
 
     private HttpClient freshClient() {
@@ -438,10 +441,10 @@ class AuthApiTests {
     @Test
     void loginReturnsServiceUnavailableWhenSessionCannotBeSaved() throws Exception {
         HttpResponse<String> csrfResponse = getCsrf();
-        doThrow(new DataAccessResourceFailureException("测试会话保存失败")).doCallRealMethod()
-                .when((SessionRepository) jdbcSessionRepository).save(any(Session.class));
+        HttpRequest request = SessionFault.SAVE.mark(loginRequest(loginForm("admin", "correct-horse-battery-staple"),
+                "application/x-www-form-urlencoded", csrfToken(csrfResponse)));
 
-        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+        HttpResponse<String> loginResponse = client.send(request, HttpResponse.BodyHandlers.ofString());
 
         assertThat(loginResponse.statusCode()).isEqualTo(503);
         assertThat(objectMapper.readTree(loginResponse.body()).get("code").asText()).isEqualTo("SESSION_SAVE_FAILED");
@@ -550,18 +553,15 @@ class AuthApiTests {
     @CsvSource({"false, false", "true, false", "false, true", "true, true"})
     void sessionReadFailurePreservesSession(boolean logout, boolean transactionFailure, CapturedOutput output)
             throws Exception {
+        SessionFault fault = transactionFailure ? SessionFault.READ_TRANSACTION : SessionFault.READ;
+        RuntimeException failure = fault.exception();
         HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
         assertThat(loginResponse.statusCode()).isEqualTo(200);
         String cookie = sessionCookieValue(loginResponse);
-        String sessionId = new String(Base64.getDecoder().decode(cookie), StandardCharsets.UTF_8);
-        String csrf = csrfToken(getCsrf());
-        RuntimeException failure = transactionFailure
-                ? new CannotCreateTransactionException("测试无法开启读取事务")
-                : new DataAccessResourceFailureException("测试会话读取失败");
-        doThrow(failure).doCallRealMethod()
-                .when(jdbcSessionRepository).findById(sessionId);
+        HttpRequest.Builder request = logout ? postRequest("/api/auth/logout", csrfToken(getCsrf()))
+                : HttpRequest.newBuilder(uri("/api/auth/me")).GET();
 
-        HttpResponse<String> response = logout ? post("/api/auth/logout", csrf) : get("/api/auth/me");
+        HttpResponse<String> response = client.send(fault.mark(request), HttpResponse.BodyHandlers.ofString());
 
         assertThat(response.statusCode()).isEqualTo(503);
         JsonNode error = objectMapper.readTree(response.body());
@@ -619,16 +619,11 @@ class AuthApiTests {
         HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
         assertThat(loginResponse.statusCode()).isEqualTo(200);
         String cookie = sessionCookieValue(loginResponse);
-        String sessionId = new String(Base64.getDecoder().decode(cookie), StandardCharsets.UTF_8);
         String csrf = csrfToken(getCsrf());
-        doAnswer(invocation -> {
-            if (deleted) {
-                invocation.callRealMethod();
-            }
-            throw new DataAccessResourceFailureException("测试会话删除结果未确认");
-        }).doCallRealMethod().when(jdbcSessionRepository).deleteById(sessionId);
 
-        HttpResponse<String> failed = post("/api/auth/logout", csrf);
+        SessionFault fault = deleted ? SessionFault.DELETE_CONFIRMATION : SessionFault.DELETE;
+        HttpResponse<String> failed = client.send(fault.mark(postRequest("/api/auth/logout", csrf)),
+                HttpResponse.BodyHandlers.ofString());
         assertThat(failed.statusCode()).isEqualTo(503);
         assertThat(objectMapper.readTree(failed.body()).get("code").asText()).isEqualTo("SESSION_REVOCATION_FAILED");
         assertThat(failed.headers().allValues("Set-Cookie")).isEmpty();
