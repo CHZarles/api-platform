@@ -24,11 +24,34 @@
 | --- | --- | --- |
 | 确定范围 | 写明操作、可观察结果、前置依赖和停止点。改变用户可见行为的未决问题先交给用户确认。 | Issue 中的验收项和待决问题。 |
 | 详细设计 | 按上表更新本步触达的领域模型、数据库设计、HTTP 契约或 ADR；实施设计只补组件职责、事务边界和关键调用顺序。 | 每个触达层的权威文档、组件职责、关键顺序和未决接线。 |
-| 实现与测试 | 每次交付一个可运行行为。先写能失败的断言，再实现，并用同一断言验证。 | 测试名称或位置、实现提交和契约链接。 |
+| 实现与测试 | 先按契约写可执行断言，再用现有实现运行。若断言失败，补齐行为并用同一测试复验。若现有实现已通过，保留新增的回归测试并记录验证范围。 | 测试位置、对应提交和契约链接。 |
 | 评审与验证 | 对照验收项、ADR、调用方和失败路径检查改动；从文档约定入口复验。 | 命令或操作、环境、结果、模拟时间、未验证项。 |
 | 交付与回顾 | 按约定停止点交接。只有发布时再记录版本、部署和恢复方式。 | 已验收项、提交、遗留问题和下一可执行步骤。 |
 
 例如核对 #2 的固定期限时，使用原 Cookie 在截止时刻请求 `/api/auth/me`，并断言 `401 SESSION_EXPIRED`。验收记录必须说明数据库类型、是否使用模拟时间、对应提交和用户复验状态。
+
+## 本地登录验证
+
+准备 Java 21、[前端配置指定的 Node.js](frontend/.nvmrc)、npm 10 和一个独立的 PostgreSQL 16 测试库。首次启动使用空库，并为 `DATABASE_URL`、`DATABASE_USERNAME`、`DATABASE_PASSWORD`、`BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD` 设置本地测试值。后端在启动时创建首个管理员。
+
+在两个终端分别从仓库根目录启动后端和前端。
+
+```sh
+cd backend && SESSION_COOKIE_SECURE=false ./mvnw spring-boot:run
+```
+
+```sh
+cd frontend && npm ci && npm run dev
+```
+
+打开 Vite 输出的地址，用初始化的管理员凭证登录。应显示用户名和管理员角色。刷新仍显示同一身份，退出后刷新应显示登录表单。本地 `/api` 默认代理到 `http://127.0.0.1:8080`，可在启动 Vite 前设置 `API_PROXY_TARGET`。
+
+在 `frontend` 运行 `npm test` 验证页面恢复行为，运行 `npm run build` 检查类型和构建。运行端到端测试前，保持后端运行，并在执行测试的终端设置 `E2E_ADMIN_USERNAME` 和 `E2E_ADMIN_PASSWORD`。如果后端使用其他端口，也在该终端设置 `API_PROXY_TARGET`。Playwright 会自行启动前端测试服务器。
+
+```sh
+npx playwright install chromium --only-shell
+npm run test:e2e
+```
 
 ## 文档导航
 
@@ -62,7 +85,7 @@
 
 ## 文档构建
 
-线上接口文档采用 Spring REST Docs 和 Asciidoctor，构建和发布规则见 [ADR-0021](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+当前可通过 Maven Wrapper 运行后端测试，并在仓库中阅读 [HTTP 契约](docs/api-platform/IDENTITY-HTTP-API.md)。线上接口文档计划使用 Spring REST Docs 和 Asciidoctor。请求和响应片段生成、HTML 构建及发布门禁仍待接入。构建和发布设计见 [ADR-0021](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。

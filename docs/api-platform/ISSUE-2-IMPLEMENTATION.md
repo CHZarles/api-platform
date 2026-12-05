@@ -28,7 +28,7 @@
 | `platform.identity.auth` | `PlatformUserDetailsService` 加载账号供 Spring Security 校验密码，`SessionService` 轮换会话 ID 并保存认证状态。 | 会话持久化见[会话表与属性表](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)。 |
 | `platform.identity.auth.web` | `LoginAuthenticationFilter` 校验原始表单。`AuthSuccessHandler` 写入精简身份并等待保存结果。`AuthController` 处理令牌、当前身份与退出。 | `WebConfig` 添加公共响应头，认证与授权处理器负责错误响应。 |
 | 账号创建服务 | 权限通过后以事务创建普通用户；唯一冲突和提交结果未知分别映射为稳定响应 | 角色、唯一约束和事务结果见[数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)。 |
-| React 页面 | 保存 CSRF 令牌和未提交表单，恢复当前身份，展示契约规定的登录、过期与重试状态 | 不持久化密码；失败后只由用户手动重试写操作。 |
+| [React 页面](../../frontend/src/App.tsx) | 保存内存中的 CSRF 令牌和未提交表单，恢复当前身份，展示登录、过期与重试状态 | [认证客户端](../../frontend/src/auth.ts)通过同源 `/api` 调用接口。页面恢复规则见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 
 ## 实现类型
 
@@ -89,7 +89,7 @@ sequenceDiagram
 
 - 会话：新增开户入口时纳入同一会话检查。生产 TLS 与反向代理在部署设计中落实。
 - 凭证：接入[按需升级摘要的条件更新](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)，测量本地 Argon2id 验证耗时。
-- 页面与文档：实现登录页和受保护页，按 [ADR-0021](adr/0021-test-generated-api-docs.md)接入示例生成和 HTML 构建。
+- 文档：按 [ADR-0021](adr/0021-test-generated-api-docs.md)接入示例生成和 HTML 构建。
 
 ## 验证索引
 
@@ -98,7 +98,7 @@ sequenceDiagram
 | 风险 | 权威规则 | 验证层级 |
 | --- | --- | --- |
 | 空库初始化、重复初始化和并发启动 | [领域模型](IDENTITY-DOMAIN-MODEL.md#初始化完成状态) · [数据库设计](IDENTITY-DATABASE-DESIGN.md#初始化事务) | Testcontainers PostgreSQL、进程重启、单次浏览器登录 |
-| 登录输入、CSRF、凭证错误和恢复动作 | [HTTP 契约](IDENTITY-HTTP-API.md) | 真实端口 HTTP 测试、Vitest/RTL、Playwright |
+| 登录输入、CSRF、凭证错误和恢复动作 | [HTTP 契约](IDENTITY-HTTP-API.md) | 真实端口 HTTP 测试、[Vitest/RTL](../../frontend/src/App.test.tsx)、[Playwright](../../frontend/e2e/auth.spec.ts) |
 | 固定期限、应用重启后的会话恢复和无效会话属性 | [领域模型](IDENTITY-DOMAIN-MODEL.md#不变量与业务规则) · [数据库设计](IDENTITY-DATABASE-DESIGN.md#会话表与属性表) · [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序) | [认证 HTTP 测试](../../backend/src/test/java/platform/identity/AuthApiTests.java) · [同一 JVM 内重启回归](../../backend/src/test/java/platform/identity/SessionRestartTests.java) · 独立进程重部署和浏览器恢复 |
 | 开户、并发重名、事务结果未知和角色隔离 | [数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为) · [HTTP 契约](IDENTITY-HTTP-API.md#第二步创建同事账号) | HTTP 测试、数据库查询、独立 Cookie 容器 |
 | 接口示例、脱敏和发布门禁 | [ADR-0021](adr/0021-test-generated-api-docs.md) | 从同一测试生成 REST Docs、检查最终 HTML |
