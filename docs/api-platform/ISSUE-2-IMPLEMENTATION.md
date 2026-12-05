@@ -99,7 +99,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 空库初始化、重复初始化和并发启动 | [领域模型](IDENTITY-DOMAIN-MODEL.md#初始化完成状态) · [数据库设计](IDENTITY-DATABASE-DESIGN.md#初始化事务) | Testcontainers PostgreSQL、进程重启、单次浏览器登录 |
 | 登录输入、CSRF、凭证错误和恢复动作 | [HTTP 契约](IDENTITY-HTTP-API.md) | 真实端口 HTTP 测试、Vitest/RTL、Playwright |
-| 固定期限、应用重启后的会话恢复和无效会话属性 | [领域模型](IDENTITY-DOMAIN-MODEL.md#不变量与业务规则) · [数据库设计](IDENTITY-DATABASE-DESIGN.md#会话表与属性表) · [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序) | 可替换时钟的 HTTP 测试、保留数据库重启、浏览器恢复 |
+| 固定期限、应用重启后的会话恢复和无效会话属性 | [领域模型](IDENTITY-DOMAIN-MODEL.md#不变量与业务规则) · [数据库设计](IDENTITY-DATABASE-DESIGN.md#会话表与属性表) · [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序) | [认证 HTTP 测试](../../backend/src/test/java/platform/identity/AuthApiTests.java) · [同一 JVM 内重启回归](../../backend/src/test/java/platform/identity/SessionRestartTests.java) · 独立进程重部署和浏览器恢复 |
 | 开户、并发重名、事务结果未知和角色隔离 | [数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为) · [HTTP 契约](IDENTITY-HTTP-API.md#第二步创建同事账号) | HTTP 测试、数据库查询、独立 Cookie 容器 |
 | 接口示例、脱敏和发布门禁 | [ADR-0021](adr/0021-test-generated-api-docs.md) | 从同一测试生成 REST Docs、检查最终 HTML |
 

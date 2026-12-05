@@ -69,7 +69,7 @@ class AuthApiTests {
     static class TestClockConfig {
         @Bean
         @Primary
-        Clock fixedClock() {
+        MutableClock fixedClock() {
             return new MutableClock(TEST_NOW);
         }
     }
