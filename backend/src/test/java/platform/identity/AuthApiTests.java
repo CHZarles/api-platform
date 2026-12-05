@@ -34,6 +34,8 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
@@ -46,6 +48,7 @@ import org.springframework.transaction.CannotCreateTransactionException;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import platform.identity.auth.PlatformUserDetailsService;
 import platform.identity.config.SecurityConfig;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -53,6 +56,7 @@ import tools.jackson.databind.ObjectMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doThrow;
 
 // 登录/身份/退出接口的契约测试。每步先写红测试，再实现。
@@ -60,6 +64,9 @@ import static org.mockito.Mockito.doThrow;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "identity.session.secure-cookie=false")
 class AuthApiTests {
+
+    private static final String UPGRADE_USER = "upgrade-user";
+    private static final String UPGRADE_PASSWORD = "test-password-for-upgrade";
 
     // 测试用的固定时间起点：2026-12-04 00:00:00 UTC。
     static final Instant TEST_NOW = Instant.parse("2026-12-04T00:00:00Z");
@@ -129,6 +136,12 @@ class AuthApiTests {
     @MockitoSpyBean
     JdbcIndexedSessionRepository jdbcSessionRepository;
 
+    @MockitoSpyBean
+    PasswordEncoder passwordEncoder;
+
+    @MockitoSpyBean
+    PlatformUserDetailsService users;
+
     @Autowired
     ObjectMapper objectMapper;
 
@@ -176,9 +189,12 @@ class AuthApiTests {
     }
 
     private HttpResponse<String> login(String username, String password, String csrfToken) throws Exception {
-        String form = "username=" + URLEncoder.encode(username, StandardCharsets.UTF_8)
+        return postLogin(loginForm(username, password), "application/x-www-form-urlencoded", csrfToken);
+    }
+
+    private String loginForm(String username, String password) {
+        return "username=" + URLEncoder.encode(username, StandardCharsets.UTF_8)
                 + "&password=" + URLEncoder.encode(password, StandardCharsets.UTF_8);
-        return postLogin(form, "application/x-www-form-urlencoded", csrfToken);
     }
 
     private HttpResponse<String> postLogin(String body, String contentType, String csrfToken) throws Exception {
@@ -204,6 +220,130 @@ class AuthApiTests {
     private HttpClient freshClient() {
         CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ALL);
         return HttpClient.newBuilder().cookieHandler(cookies).build();
+    }
+
+    private String seedOldPasswordHash() {
+        String oldHash = new Argon2PasswordEncoder(16, 32, 1, 1024, 1).encode(UPGRADE_PASSWORD);
+        jdbcTemplate.update("""
+                INSERT INTO platform_user (username, password_hash, role) VALUES (?, ?, 'USER')
+                ON CONFLICT (username) DO UPDATE SET password_hash = EXCLUDED.password_hash
+                """, UPGRADE_USER, oldHash);
+        return oldHash;
+    }
+
+    private String storedPasswordHash() {
+        return storedPasswordHashFor(UPGRADE_USER);
+    }
+
+    private String storedPasswordHashFor(String username) {
+        return jdbcTemplate.queryForObject("SELECT password_hash FROM platform_user WHERE username = ?",
+                String.class, username);
+    }
+
+    @Test
+    void loginUpgradesOldPasswordHashBeforeEstablishingSession() throws Exception {
+        String oldHash = seedOldPasswordHash();
+
+        HttpResponse<String> response = login(UPGRADE_USER, UPGRADE_PASSWORD, csrfToken(getCsrf()));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        String upgradedHash = storedPasswordHash();
+        assertThat(upgradedHash).isNotEqualTo(oldHash).contains("m=19456,t=2,p=1");
+        assertThat(passwordEncoder.matches(UPGRADE_PASSWORD, upgradedHash)).isTrue();
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void loginDoesNotRewriteCurrentHash() throws Exception {
+        String currentHash = storedPasswordHashFor("admin");
+
+        assertThat(login("admin", "correct-horse-battery-staple", csrfToken(getCsrf())).statusCode()).isEqualTo(200);
+        assertThat(storedPasswordHashFor("admin")).isEqualTo(currentHash);
+    }
+
+    @Test
+    void wrongPasswordDoesNotUpgradeHash() throws Exception {
+        String oldHash = seedOldPasswordHash();
+
+        HttpResponse<String> response = login(UPGRADE_USER, "wrong-password", csrfToken(getCsrf()));
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
+        assertThat(storedPasswordHash()).isEqualTo(oldHash);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void failedPasswordHashUpdateDoesNotCreateSessionAndCanBeRetried(CapturedOutput output) throws Exception {
+        String oldHash = seedOldPasswordHash();
+        jdbcTemplate.execute("""
+                ALTER TABLE platform_user ADD CONSTRAINT reject_upgrade
+                CHECK (username <> 'upgrade-user') NOT VALID
+                """);
+        try {
+            HttpResponse<String> response = login(UPGRADE_USER, UPGRADE_PASSWORD, csrfToken(getCsrf()));
+
+            assertThat(response.statusCode()).isEqualTo(503);
+            JsonNode error = objectMapper.readTree(response.body());
+            assertThat(error.get("code").asText()).isEqualTo("CREDENTIAL_UPDATE_FAILED");
+            String requestId = response.headers().firstValue("X-Request-ID").orElseThrow();
+            assertThat(error.get("request_id").asText()).isEqualTo(requestId);
+            assertThat(output.getAll().lines().filter(line -> line.contains("CREDENTIAL_UPDATE_FAILED")).toList())
+                    .singleElement().satisfies(line -> assertThat(line).contains("request_id=" + requestId));
+            assertThat(response.body()).doesNotContain(oldHash, UPGRADE_PASSWORD);
+            assertThat(output.getAll()).doesNotContain(oldHash, UPGRADE_PASSWORD, "$argon2id$");
+            assertThat(storedPasswordHash()).isEqualTo(oldHash);
+            HttpResponse<String> identity = get("/api/auth/me");
+            assertThat(identity.statusCode()).isEqualTo(401);
+            assertThat(objectMapper.readTree(identity.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE platform_user DROP CONSTRAINT reject_upgrade");
+        }
+        assertThat(login(UPGRADE_USER, UPGRADE_PASSWORD, csrfToken(getCsrf())).statusCode()).isEqualTo(200);
+        assertThat(storedPasswordHash()).isNotEqualTo(oldHash);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"test-password-for-upgrade, 200", "different-password-after-change, 401"})
+    void loginRechecksConcurrentPasswordHashUpdate(String concurrentPassword, int expectedStatus) throws Exception {
+        seedOldPasswordHash();
+        String concurrentHash = passwordEncoder.encode(concurrentPassword);
+        saveConcurrentHashBeforeUpgrade(concurrentHash);
+
+        HttpResponse<String> response = login(UPGRADE_USER, UPGRADE_PASSWORD, csrfToken(getCsrf()));
+
+        assertThat(response.statusCode()).isEqualTo(expectedStatus);
+        assertThat(storedPasswordHash()).isEqualTo(concurrentHash);
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(expectedStatus);
+        if (expectedStatus == 401) {
+            assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
+        }
+    }
+
+    @Test
+    void failedCredentialRereadAfterConcurrentUpgradeLeavesClientUnauthenticated() throws Exception {
+        seedOldPasswordHash();
+        String concurrentHash = passwordEncoder.encode(UPGRADE_PASSWORD);
+        saveConcurrentHashBeforeUpgrade(concurrentHash);
+        doCallRealMethod().doThrow(new CannotCreateTransactionException("test read transaction unavailable"))
+                .when(users).loadUserByUsername(UPGRADE_USER);
+
+        HttpResponse<String> response = login(UPGRADE_USER, UPGRADE_PASSWORD, csrfToken(getCsrf()));
+
+        assertThat(response.statusCode()).isEqualTo(503);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("CREDENTIAL_READ_FAILED");
+        assertThat(storedPasswordHash()).isEqualTo(concurrentHash);
+        HttpResponse<String> identity = get("/api/auth/me");
+        assertThat(identity.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(identity.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+    }
+
+    private void saveConcurrentHashBeforeUpgrade(String concurrentHash) {
+        doAnswer(invocation -> {
+            jdbcTemplate.update("UPDATE platform_user SET password_hash = ? WHERE username = ?",
+                    concurrentHash, UPGRADE_USER);
+            return invocation.callRealMethod();
+        }).when(passwordEncoder).encode(UPGRADE_PASSWORD);
     }
 
     // A 步：会话表已建好，一次匿名会话能写入并读回。
@@ -235,6 +375,7 @@ class AuthApiTests {
         List<String> setCookies = response.headers().allValues("set-cookie");
         assertThat(setCookies).anySatisfy(value -> assertThat(value)
                 .contains("Path=/api", "HttpOnly").doesNotContain("Max-Age=", "Expires=", "; Secure"));
+        AuthDocumentation.document("csrf", response, null, "", objectMapper);
     }
 
     // C 步：登录成功返回身份、到期时间，并轮换会话 ID。
@@ -243,7 +384,8 @@ class AuthApiTests {
         HttpResponse<String> csrfResponse = getCsrf();
         String anonymousSession = sessionCookieValue(csrfResponse);
 
-        HttpResponse<String> response = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
+        String form = loginForm("admin", "correct-horse-battery-staple");
+        HttpResponse<String> response = postLogin(form, "application/x-www-form-urlencoded", csrfToken(csrfResponse));
 
         assertThat(response.statusCode()).isEqualTo(200);
         JsonNode body = objectMapper.readTree(response.body());
@@ -258,6 +400,7 @@ class AuthApiTests {
         assertThat(response.headers().allValues("set-cookie")).anySatisfy(value -> assertThat(value)
                 .startsWith("SESSION=").contains("Max-Age=43200;", "Expires=", "Path=/api", "HttpOnly")
                 .doesNotContain("; Secure"));
+        AuthDocumentation.document("login", response, anonymousSession, form, objectMapper);
     }
 
     // HTTPS 下重新签发时，Cookie 只保留原截止时间前的剩余整秒。
@@ -323,6 +466,7 @@ class AuthApiTests {
         assertThat(body.get("user").get("username").asText()).isEqualTo("admin");
         assertThat(body.get("user").get("role").asText()).isEqualTo("ADMIN");
         assertThat(body.get("expiresAt").asText()).isEqualTo("2026-12-04T12:00:00Z");
+        AuthDocumentation.document("me", meResponse, sessionCookieValue(loginResponse), "", objectMapper);
     }
 
     // D 步：匿名访问 /api/auth/me 返回 401 AUTHENTICATION_REQUIRED。
@@ -336,6 +480,7 @@ class AuthApiTests {
         JsonNode body = objectMapper.readTree(response.body());
         assertThat(body.get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
         assertThat(body.get("message").asText()).isEqualTo("请先登录。");
+        AuthDocumentation.document("me-anonymous", response, null, "", objectMapper);
     }
 
     // 模拟旧会话的截止时间缺失或类型错误，验证接口拒绝请求并撤销原会话。
@@ -464,6 +609,7 @@ class AuthApiTests {
         assertThat(objectMapper.readTree(meResponse.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
         client = otherClient;
         assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+        AuthDocumentation.document("logout", logoutResponse, sessionCookieValue(loginResponse), "", objectMapper);
     }
 
     // 分别模拟删除失败和删除后丢失确认，两者都要保留原 Cookie。
@@ -557,6 +703,7 @@ class AuthApiTests {
         JsonNode body = objectMapper.readTree(expired.body());
         assertThat(body.get("code").asText()).isEqualTo("SESSION_EXPIRED");
         assertThat(body.get("message").asText()).isEqualTo("登录已过期，请重新登录。");
+        AuthDocumentation.document("me-expired", expired, sessionCookieValue(loginResponse), "", objectMapper);
     }
 
     // E 步：未知账号和错误密码都返回 401 INVALID_CREDENTIALS。

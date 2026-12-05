@@ -10,6 +10,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CsrfFilter;
@@ -17,6 +18,8 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.session.web.http.CookieSerializer;
 import org.springframework.session.web.http.DefaultCookieSerializer;
+import platform.identity.auth.PasswordUpgradeAuthenticationProvider;
+import platform.identity.auth.PlatformUserDetailsService;
 import platform.identity.auth.SessionService;
 import platform.identity.auth.web.ApiAccessDeniedHandler;
 import platform.identity.auth.web.ApiAuthenticationEntryPoint;
@@ -30,6 +33,12 @@ import tools.jackson.databind.ObjectMapper;
 // @Configuration：这个类定义交给 Spring 管理的安全配置。
 @Configuration
 public class SecurityConfig {
+
+    @Bean
+    public PasswordUpgradeAuthenticationProvider authenticationProvider(PlatformUserDetailsService users,
+                                                                        PasswordEncoder passwordEncoder) {
+        return new PasswordUpgradeAuthenticationProvider(users, passwordEncoder);
+    }
 
     // 暴露全局 AuthenticationManager，供登录过滤器使用。
     @Bean
@@ -61,6 +70,8 @@ public class SecurityConfig {
                 })
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/auth/csrf", "/api/auth/login").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/docs/", "/docs/index.html").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/docs/", "/docs/index.html").permitAll()
                         .anyRequest().authenticated())
                 .addFilterBefore(sessionValidation, CsrfFilter.class)
                 .addFilterAt(loginFilter, UsernamePasswordAuthenticationFilter.class)

@@ -11,10 +11,17 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 // @Configuration：这个类定义交给 Spring 管理的配置。
 @Configuration
-public class WebConfig {
+public class WebConfig implements WebMvcConfigurer {
+
+    @Override
+    public void addViewControllers(ViewControllerRegistry registry) {
+        registry.addViewController("/docs/").setViewName("forward:/docs/index.html");
+    }
 
     // 给所有 /api 响应加上两个公共响应头：
     //   X-Request-ID：本次请求的编号（如果请求已带，就沿用；否则新生成）。

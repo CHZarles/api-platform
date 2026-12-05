@@ -3,11 +3,14 @@ package platform.identity.auth.web;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.stereotype.Component;
 import platform.identity.auth.CredentialReadException;
+import platform.identity.auth.PasswordUpgradeAuthenticationProvider.CredentialUpdateException;
 import platform.identity.auth.SessionSaveException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -15,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 public class AuthFailureHandler implements AuthenticationFailureHandler {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(AuthFailureHandler.class);
     private final ObjectMapper objectMapper;
 
     // 接收 JSON 序列化工具，用于把登录失败写成 JSON 响应。
@@ -46,6 +50,13 @@ public class AuthFailureHandler implements AuthenticationFailureHandler {
         if (exception instanceof CredentialReadException) {
             ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
                     "CREDENTIAL_READ_FAILED", "暂时无法完成登录，请稍后重试。", requestId(request));
+            return;
+        }
+        if (exception instanceof CredentialUpdateException) {
+            String requestId = requestId(request);
+            LOGGER.warn("CREDENTIAL_UPDATE_FAILED request_id={}", requestId);
+            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "CREDENTIAL_UPDATE_FAILED", "暂时无法完成登录，请稍后重试。", requestId);
             return;
         }
         // 用户名或密码错误（401）。

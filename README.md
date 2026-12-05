@@ -55,11 +55,9 @@ npm run test:e2e
 
 ### 浏览器重开与重复部署
 
-使用上面的独立空测试库和前端启动方式。在后端终端导出数据库与初始化环境变量，从仓库根目录构建并运行 JAR。
+按[文档构建](#文档构建)生成后端 JAR。使用上面的独立空测试库和前端启动方式。在 `backend` 目录导出数据库与初始化环境变量，然后启动 JAR。
 
 ```sh
-cd backend
-./mvnw -q -DskipTests package
 SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 ```
 
@@ -100,9 +98,15 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 
 ## 文档构建
 
-当前可通过 Maven Wrapper 运行后端测试，并在仓库中阅读 [HTTP 契约](docs/api-platform/IDENTITY-HTTP-API.md)。线上接口文档计划使用 Spring REST Docs 和 Asciidoctor。请求和响应片段生成、HTML 构建及发布门禁仍待接入。构建和发布设计见 [ADR-0021](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+启动 Docker 后，从仓库根目录运行以下命令。GitHub Actions 使用同一个 Maven Wrapper 入口。
+
+```sh
+cd backend && ./mvnw clean verify
+```
+
+HTTP 契约测试为获取 CSRF 令牌、登录、读取身份和退出生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。
 3. 外部接口示例从通过契约断言的 HTTP 测试生成。写入片段前替换密码、令牌和会话标识。
-4. 本地和 CI 使用同一 Maven Wrapper 入口。缺少必需片段、脱敏失败或文档构建失败时，停止发布该版本文档。
+4. 缺少必需片段、脱敏失败或文档构建失败时，停止发布该版本文档。

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Generate the first-step authentication reference with Spring REST Docs and Asciidoctor. Six verified HTTP exchanges produce twelve redacted snippets and versioned HTML packaged in the backend JAR. Verified all 43 backend tests, the frontend build and four component tests, and local access through Spring Boot and Vite at `/docs/`. Confirmed that missing snippets, a failed contract assertion, and a redaction failure stop the build. The GitHub Actions backend job uses the same Maven Wrapper command. See [build instructions](README.md#文档构建) and [Issue #2](https://github.com/CHZarles/api-platform/issues/2) for commit and deployment status.
+
+- Upgrade outdated Argon2id password hashes after verifying the password and before creating an authenticated session. A conditional update protects concurrent changes. If the credential re-read fails after a conflict, login returns `503 CREDENTIAL_READ_FAILED`. A failed write returns `503 CREDENTIAL_UPDATE_FAILED` and logs the request ID without credential data. All 43 backend tests passed with Testcontainers PostgreSQL 16. On local HTTP with Java 21 and PostgreSQL 16, login took 17.4 ms median and 19.0 ms p95 with a current hash, and 20.4 ms median and 21.6 ms p95 when upgrading an old hash. See [Issue #2](https://github.com/CHZarles/api-platform/issues/2) for verification and commit status.
+
 ## 2026-12-05
 
 - Verified Issue #2 browser reopening and redeployment locally with Chromium 148, PostgreSQL 16.16, and two separate JVM processes running the same Spring Boot JAR. The original browser profile recovered the same identity and deadline after reopening and after redeployment. Changed bootstrap settings left only the original administrator in the database, and a fresh browser profile could sign in with the original credentials. See [the local redeployment checklist](README.md#浏览器重开与重复部署) and [Issue #2](https://github.com/CHZarles/api-platform/issues/2). Production HTTPS remains unverified.

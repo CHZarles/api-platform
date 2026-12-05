@@ -1,0 +1,50 @@
+= 内部账号接口
+:lang: zh
+:toc:
+
+应用版本 `{app-version}`
+
+使用平台的同源地址发送请求，并在后续请求中携带浏览器保存的会话 Cookie。
+示例中的 `REDACTED_PASSWORD`、`REDACTED_CSRF_TOKEN` 和 `REDACTED_SESSION_ID` 是占位符。
+
+== 获取 CSRF 令牌
+
+登录前调用此接口。保存 Cookie，并将响应中的 `token` 作为 `headerName` 指定的请求头值。
+
+include::{snippets}/csrf/http-request.adoc[]
+include::{snippets}/csrf/http-response.adoc[]
+
+== 登录
+
+用表单发送用户名和密码。接受新的会话 Cookie，再请求一次 CSRF 令牌供登录后的操作使用。
+
+include::{snippets}/login/http-request.adoc[]
+include::{snippets}/login/http-response.adoc[]
+
+== 读取当前身份
+
+页面加载时读取身份和本次登录的截止时间。
+
+include::{snippets}/me/http-request.adoc[]
+include::{snippets}/me/http-response.adoc[]
+
+=== 未登录
+
+收到 `AUTHENTICATION_REQUIRED` 时显示登录页。
+
+include::{snippets}/me-anonymous/http-request.adoc[]
+include::{snippets}/me-anonymous/http-response.adoc[]
+
+=== 会话到期
+
+收到 `SESSION_EXPIRED` 时提示登录已过期，并要求用户重新登录。
+
+include::{snippets}/me-expired/http-request.adoc[]
+include::{snippets}/me-expired/http-response.adoc[]
+
+== 退出
+
+携带当前会话的 CSRF 令牌。退出成功后返回登录页。
+
+include::{snippets}/logout/http-request.adoc[]
+include::{snippets}/logout/http-response.adoc[]

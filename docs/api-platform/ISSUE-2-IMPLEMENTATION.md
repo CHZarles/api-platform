@@ -41,7 +41,7 @@
 
 ## 登录流程
 
-下图展示已确认的目标流程。密码摘要按需升级的接线见[待落实](#待落实)，HTTP 分支见[错误及处理顺序](IDENTITY-HTTP-API.md#错误及处理顺序)。
+下图展示登录流程。HTTP 分支见[错误及处理顺序](IDENTITY-HTTP-API.md#错误及处理顺序)。
 
 ```mermaid
 sequenceDiagram
@@ -54,19 +54,40 @@ sequenceDiagram
     S->>U: 校验原始用户名和密码
     U->>P: 查询用户与当前密码摘要
     P-->>U: 用户、角色和密码摘要
-    U->>U: 校验密码，按需条件升级摘要
-    U-->>S: 精简认证身份
-    S->>S: 更换会话标识并写入固定截止时间
-    S->>J: 保存认证会话
-    J->>P: 写入会话与会话属性
-    J-->>S: 保存成功
-    S-->>B: 200 身份、expiresAt 与会话 Cookie
-    B->>S: GET /api/auth/me（携带 Cookie）
-    S->>J: 读取本次会话
-    J->>P: 读取会话与会话属性
-    J-->>S: 身份、authenticatedAt、expiresAt
-    S->>S: 校验截止时间
-    S-->>B: 200 当前身份与 expiresAt
+    U->>U: 校验密码
+    opt 密码正确且摘要需要升级
+        U->>P: 按用户 ID 和旧摘要条件更新
+        P-->>U: 写入结果或存储异常
+        opt 更新影响零行
+            U->>P: 重新查询账号和摘要
+            P-->>U: 当前账号和摘要或存储异常
+            U->>U: 重新校验提交的密码
+            opt 密码仍正确且仍需升级
+                U->>P: 用重读的摘要再执行一次条件更新
+                P-->>U: 写入结果或存储异常
+            end
+        end
+    end
+    alt 账号查询或摘要写入失败
+        U-->>S: 凭证存储异常
+        S-->>B: 503 CREDENTIAL_READ_FAILED 或 CREDENTIAL_UPDATE_FAILED
+    else 密码校验不通过
+        U-->>S: 无效凭证
+        S-->>B: 401 INVALID_CREDENTIALS
+    else 凭证验证通过
+        U-->>S: 精简认证身份
+        S->>S: 更换会话标识并写入固定截止时间
+        S->>J: 保存认证会话
+        J->>P: 写入会话与会话属性
+        J-->>S: 保存成功
+        S-->>B: 200 身份、expiresAt 与会话 Cookie
+        B->>S: GET /api/auth/me（携带 Cookie）
+        S->>J: 读取本次会话
+        J->>P: 读取会话与会话属性
+        J-->>S: 身份、authenticatedAt、expiresAt
+        S->>S: 校验截止时间
+        S-->>B: 200 当前身份与 expiresAt
+    end
 ```
 
 `SessionService` 通过反射取得当前 Spring Session 对象，以便在发送登录响应前保存。保存失败时丢弃当前请求的会话，避免 Spring Session 在写响应时重试。升级 Spring Session 后须复验登录成功及会话保存失败两条路径。
@@ -82,14 +103,14 @@ sequenceDiagram
 | 退出撤销故障 | Spring Session 在删除数据库记录前标记 Cookie 待清除。`AuthController` 捕获撤销阶段的数据库访问或事务异常，在 WARN 日志中记录请求编号与异常类型，并设置本次请求的失败标记。Cookie 序列化器据此跳过清除操作。响应与重试行为见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 | 会话 Cookie | `SecurityConfig` 让 Spring Session 按 [HTTP 契约](IDENTITY-HTTP-API.md#第一步登录读取身份退出)签发和清除 Cookie。默认按 Servlet 请求的安全标记决定是否加 `Secure`。生产 TLS 在反向代理终止且后端收到 HTTP 请求时，设置 `SESSION_COOKIE_SECURE=true`，让签发和清除响应都带 `Secure`。 |
 | 密码参数 | `PasswordConfig` 为 Argon2id 配置内存 19 MiB、迭代 2 次、并行度 1、随机盐 16 字节和摘要 32 字节。 |
+| 密码摘要升级 | `PasswordUpgradeAuthenticationProvider` 在密码验证通过后、创建会话前检查是否需要升级。条件更新由 `PlatformUserDetailsService` 在事务中通过参数化 JDBC 执行，避免 Hibernate 在写入异常中把失败行内容写入应用日志。 |
 | 持久化偏好 | 业务数据优先使用 JPA 标准能力、关系约束和事务；数据库方言差异集中在迁移脚本和 Spring Session JDBC 适配。 |
 | 依赖版本 | 以 [Maven 配置](../../backend/pom.xml)及其 Spring Boot 依赖管理为准。Maven 发行版见 [Wrapper 配置](../../backend/.mvn/wrapper/maven-wrapper.properties)。 |
 
 ## 待落实
 
 - 会话：新增开户入口时纳入同一会话检查。生产 TLS 与反向代理在部署设计中落实。
-- 凭证：接入[按需升级摘要的条件更新](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)，测量本地 Argon2id 验证耗时。
-- 文档：按 [ADR-0021](adr/0021-test-generated-api-docs.md)接入示例生成和 HTML 构建。
+- 部署：按 [ADR-0021](adr/0021-test-generated-api-docs.md)在生产入口验证 `/docs/` 路由和应用版本。
 
 ## 验证索引
 

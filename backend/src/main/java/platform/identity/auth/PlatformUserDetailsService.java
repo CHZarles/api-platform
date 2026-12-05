@@ -2,6 +2,7 @@ package platform.identity.auth;
 
 import jakarta.persistence.EntityManager;
 import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -14,10 +15,12 @@ import platform.identity.user.PlatformUser;
 public class PlatformUserDetailsService implements UserDetailsService {
 
     private final EntityManager entityManager;
+    private final JdbcTemplate jdbcTemplate;
 
     // 接收数据库访问入口，供查询用户时使用。
-    public PlatformUserDetailsService(EntityManager entityManager) {
+    public PlatformUserDetailsService(EntityManager entityManager, JdbcTemplate jdbcTemplate) {
         this.entityManager = entityManager;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     // 只读查询：按“原始用户名”精确查找（区分大小写）。
@@ -39,5 +42,12 @@ public class PlatformUserDetailsService implements UserDetailsService {
         } catch (RuntimeException ex) {
             throw new CredentialReadException(ex); // 查库故障：映射为 503。
         }
+    }
+
+    @Transactional
+    public boolean replacePasswordHashIfUnchanged(PlatformUserPrincipal user, String newHash) {
+        return jdbcTemplate.update("""
+                UPDATE platform_user SET password_hash = ? WHERE id = ? AND password_hash = ?
+                """, newHash, user.getId(), user.getPassword()) == 1;
     }
 }
