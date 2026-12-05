@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { AuthError, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
+import { AuthError, createAccount, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 
@@ -23,6 +23,8 @@ export default function App() {
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [uncertainUsernames, setUncertainUsernames] = useState<string[]>([])
+  const admin = identity?.user.role === 'ADMIN'
 
   async function loadToken(signedIn: boolean, afterRefresh = false) {
     setCsrf(null)
@@ -60,7 +62,7 @@ export default function App() {
 
   useEffect(() => { void restoreIdentity() }, [])
 
-  async function login(event: FormEvent<HTMLFormElement>) {
+  async function submitCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!csrf || busy) return
     setBusy(true)
@@ -68,13 +70,31 @@ export default function App() {
     setNotice('')
     setFieldErrors({})
     try {
-      setIdentity(await signIn(username, password, csrf))
-      setUsername('')
-      setPassword('')
-      await loadToken(true)
+      if (admin) {
+        const account = await createAccount(username, password, csrf)
+        setUncertainUsernames(names => names.filter(name => name !== username))
+        setNotice(`已创建普通用户 ${account.username}。`)
+        setUsername('')
+        setPassword('')
+      } else {
+        const signedIn = await signIn(username, password, csrf)
+        setUsername('')
+        setPassword('')
+        setIdentity(signedIn)
+        await loadToken(true)
+      }
     } catch (failure) {
       if (errorCode(failure) === 'CSRF_TOKEN_INVALID') {
-        await loadToken(false, true)
+        await loadToken(admin, true)
+      } else if (admin && await recoverSession(failure)) {
+        return
+      } else if (admin && (!(failure instanceof AuthError) || failure.problem.code === 'ACCOUNT_CREATE_OUTCOME_UNKNOWN')) {
+        setUncertainUsernames(names => names.includes(username) ? names : [...names, username])
+        setError(errorMessage(failure, '未收到开户结果，请先核对原账号。'))
+      } else if (admin && errorCode(failure) === 'USERNAME_ALREADY_EXISTS' && uncertainUsernames.includes(username)) {
+        setError('该用户名已存在，请先核对原账号。')
+      } else if (admin && errorCode(failure) === 'SESSION_READ_FAILED') {
+        setError('本次操作尚未执行，请重试。')
       } else {
         setError(errorMessage(failure, '未能完成登录，请检查连接后重试。'))
         if (failure instanceof AuthError) {
@@ -88,8 +108,20 @@ export default function App() {
 
   async function returnToLogin(message = '') {
     setIdentity(null)
+    setUsername('')
+    setPassword('')
+    setFieldErrors({})
+    setUncertainUsernames([])
     setNotice(message)
     await loadToken(false)
+  }
+
+  async function recoverSession(failure: unknown) {
+    switch (errorCode(failure)) {
+      case 'SESSION_EXPIRED': await returnToLogin('登录已过期，请重新登录'); return true
+      case 'AUTHENTICATION_REQUIRED': await returnToLogin('登录已失效，请重新登录'); return true
+      default: return false
+    }
   }
 
   async function logout() {
@@ -101,9 +133,8 @@ export default function App() {
       await signOut(csrf)
       await returnToLogin()
     } catch (failure) {
+      if (await recoverSession(failure)) return
       switch (errorCode(failure)) {
-        case 'SESSION_EXPIRED': await returnToLogin('登录已过期，请重新登录'); break
-        case 'AUTHENTICATION_REQUIRED': await returnToLogin('登录已失效，请重新登录'); break
         case 'CSRF_TOKEN_INVALID': await loadToken(true, true); break
         case 'SESSION_READ_FAILED': setError('本次操作尚未执行，请重试。'); break
         default: setError(errorMessage(failure, '暂时无法确认已退出，请重试。'))
@@ -135,7 +166,7 @@ export default function App() {
           <Button type="button" onClick={() => void restoreIdentity()}>重试读取登录状态</Button>
         ) : (
           <>
-            {identity ? (
+            {identity && (
               <div className="space-y-5">
                 <dl className="space-y-2 text-sm">
                   <div className="flex justify-between gap-4"><dt>用户名</dt><dd className="break-all font-medium">{identity.user.username}</dd></div>
@@ -143,23 +174,29 @@ export default function App() {
                 </dl>
                 <Button type="button" disabled={!csrf || busy} onClick={() => void logout()}>退出登录</Button>
               </div>
-            ) : (
-              <form className="space-y-4" onSubmit={login}>
+            )}
+            {(!identity || admin) && (
+              <form className={`space-y-4${admin ? ' border-t border-input pt-5' : ''}`}
+                aria-labelledby={admin ? 'account-title' : 'page-title'} onSubmit={submitCredentials}>
+                {admin && <h2 id="account-title" className="text-lg font-semibold">创建普通用户</h2>}
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor="username">用户名</label>
-                  <Input id="username" name="username" autoComplete="username" value={username} required
+                  <Input id="username" name="username" autoComplete={admin ? 'section-colleague username' : 'username'}
+                    value={username} required disabled={busy}
                     aria-invalid={!!fieldErrors.username} aria-describedby={fieldErrors.username ? 'username-error' : undefined}
                     onChange={event => setUsername(event.target.value)} />
                   {fieldErrors.username && <p id="username-error" className="text-sm text-destructive">{fieldErrors.username}</p>}
                 </div>
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor="password">密码</label>
-                  <Input id="password" name="password" type="password" autoComplete="current-password" value={password} required
+                  <Input id="password" name="password" type="password"
+                    autoComplete={admin ? 'section-colleague new-password' : 'current-password'}
+                    value={password} required disabled={busy}
                     aria-invalid={!!fieldErrors.password} aria-describedby={fieldErrors.password ? 'password-error' : undefined}
                     onChange={event => setPassword(event.target.value)} />
                   {fieldErrors.password && <p id="password-error" className="text-sm text-destructive">{fieldErrors.password}</p>}
                 </div>
-                <Button type="submit" disabled={!csrf || busy}>登录</Button>
+                <Button type="submit" disabled={!csrf || busy}>{admin ? '创建账号' : '登录'}</Button>
               </form>
             )}
             {!csrf && !busy && <Button type="button" onClick={() => void retryToken()}>重试获取验证信息</Button>}

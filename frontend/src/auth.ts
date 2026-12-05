@@ -13,17 +13,17 @@ export class AuthError extends Error {
   }
 }
 
-async function authRequest<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/auth/${path}`, options)
+async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, options)
   if (!response.ok) throw new AuthError(await response.json())
   return response.status === 204 ? undefined as T : await response.json()
 }
 
-export const currentIdentity = () => authRequest<Identity>('me')
-export const csrfToken = () => authRequest<Token>('csrf')
+export const currentIdentity = () => apiRequest<Identity>('/api/auth/me')
+export const csrfToken = () => apiRequest<Token>('/api/auth/csrf')
 
 export function signIn(username: string, password: string, csrf: Token) {
-  return authRequest<Identity>('login', {
+  return apiRequest<Identity>('/api/auth/login', {
     method: 'POST',
     headers: { [csrf.headerName]: csrf.token },
     body: new URLSearchParams({ username, password }),
@@ -31,5 +31,13 @@ export function signIn(username: string, password: string, csrf: Token) {
 }
 
 export function signOut(csrf: Token) {
-  return authRequest<void>('logout', { method: 'POST', headers: { [csrf.headerName]: csrf.token } })
+  return apiRequest<void>('/api/auth/logout', { method: 'POST', headers: { [csrf.headerName]: csrf.token } })
+}
+
+export function createAccount(username: string, password: string, csrf: Token) {
+  return apiRequest<Identity['user']>('/api/admin/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
+    body: JSON.stringify({ username, password }),
+  })
 }

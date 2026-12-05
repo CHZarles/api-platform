@@ -28,7 +28,7 @@
 | `platform.identity.auth` | `PlatformUserDetailsService` 加载账号供 Spring Security 校验密码，`SessionService` 轮换会话 ID 并保存认证状态。 | 会话持久化见[会话表与属性表](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)。 |
 | `platform.identity.auth.web` | `LoginAuthenticationFilter` 校验原始表单。`AuthSuccessHandler` 写入精简身份并等待保存结果。`AuthController` 处理令牌、当前身份与退出。 | `WebConfig` 添加公共响应头，认证与授权处理器负责错误响应。 |
 | 账号创建 | `AccountCreationController` 在安全过滤器完成会话、CSRF 与角色检查后校验 JSON。`AccountCreationService` 通过 JPA 写入并在事务提交前检查用户名唯一约束，提交得到确认后才返回成功。 | 角色、唯一约束和事务结果见[数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)。 |
-| [React 页面](../../frontend/src/App.tsx) | 保存内存中的 CSRF 令牌和未提交表单，恢复当前身份，展示登录、过期与重试状态 | [认证客户端](../../frontend/src/auth.ts)通过同源 `/api` 调用接口。页面恢复规则见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
+| [React 页面](../../frontend/src/App.tsx) | 恢复身份，向管理员显示开户表单，在内存中保存令牌、未提交表单和结果未知的用户名。 | [认证客户端](../../frontend/src/auth.ts)通过同源 `/api` 调用接口。页面恢复规则见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 
 ## 实现类型
 
@@ -123,6 +123,7 @@ sequenceDiagram
 | 固定期限、应用重启后的会话恢复和无效会话属性 | [领域模型](IDENTITY-DOMAIN-MODEL.md#不变量与业务规则) · [数据库设计](IDENTITY-DATABASE-DESIGN.md#会话表与属性表) · [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序) | [认证 HTTP 测试](../../backend/src/test/java/platform/identity/AuthApiTests.java) · [同一 JVM 内重启回归](../../backend/src/test/java/platform/identity/SessionRestartTests.java) · 独立进程重部署和浏览器恢复 |
 | 会话读取、保存和退出撤销故障 | [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序) | 真实端口 HTTP 测试和 Testcontainers PostgreSQL。[故障注入器](../../backend/src/test/java/platform/identity/SessionFault.java)随测试应用启动注册，一次故障只作用于带标记的请求。 |
 | 开户、并发重名、事务结果未知和角色隔离 | [数据库设计](IDENTITY-DATABASE-DESIGN.md#写入与失败行为) · [HTTP 契约](IDENTITY-HTTP-API.md#第二步创建同事账号) | HTTP 测试、数据库查询、独立 Cookie 容器 |
+| 网页开户、手动重试和独立登录 | [HTTP 契约](IDENTITY-HTTP-API.md#第二步创建同事账号) | [组件测试](../../frontend/src/App.test.tsx)覆盖错误提示与重试。[浏览器测试](../../frontend/e2e/auth.spec.ts)用两个独立会话验证开户后的登录和角色显示。 |
 | 接口示例、脱敏和发布门禁 | [ADR-0021](adr/0021-test-generated-api-docs.md) | 从同一测试生成 REST Docs、检查最终 HTML |
 
 ## 当前交接
