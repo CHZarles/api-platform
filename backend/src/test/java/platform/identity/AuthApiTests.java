@@ -52,6 +52,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 
 // 登录/身份/退出接口的契约测试。每步先写红测试，再实现。
@@ -443,6 +444,12 @@ class AuthApiTests {
         HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(csrfResponse));
         assertThat(loginResponse.statusCode()).isEqualTo(200);
 
+        HttpClient firstClient = client;
+        client = freshClient();
+        assertThat(login("admin", "correct-horse-battery-staple", csrfToken(getCsrf())).statusCode()).isEqualTo(200);
+        HttpClient otherClient = client;
+        client = firstClient;
+
         // 登录后会话已轮换，需要重新取一个属于当前会话的 CSRF 令牌。
         String authenticatedCsrf = csrfToken(getCsrf());
         HttpResponse<String> logoutResponse = post("/api/auth/logout", authenticatedCsrf);
@@ -455,6 +462,46 @@ class AuthApiTests {
         HttpResponse<String> meResponse = get("/api/auth/me");
         assertThat(meResponse.statusCode()).isEqualTo(401);
         assertThat(objectMapper.readTree(meResponse.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        client = otherClient;
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+    }
+
+    // 分别模拟删除失败和删除后丢失确认，两者都要保留原 Cookie。
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void logoutPreservesCookieWhenRevocationIsUnconfirmed(boolean deleted) throws Exception {
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+        String cookie = sessionCookieValue(loginResponse);
+        String sessionId = new String(Base64.getDecoder().decode(cookie), StandardCharsets.UTF_8);
+        String csrf = csrfToken(getCsrf());
+        doAnswer(invocation -> {
+            if (deleted) {
+                invocation.callRealMethod();
+            }
+            throw new DataAccessResourceFailureException("测试会话删除结果未确认");
+        }).doCallRealMethod().when(jdbcSessionRepository).deleteById(sessionId);
+
+        HttpResponse<String> failed = post("/api/auth/logout", csrf);
+        assertThat(failed.statusCode()).isEqualTo(503);
+        assertThat(objectMapper.readTree(failed.body()).get("code").asText()).isEqualTo("SESSION_REVOCATION_FAILED");
+        assertThat(failed.headers().allValues("Set-Cookie")).isEmpty();
+
+        if (deleted) {
+            HttpResponse<String> retry = post("/api/auth/logout", csrf);
+            assertThat(retry.statusCode()).isEqualTo(401);
+            assertThat(objectMapper.readTree(retry.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        } else {
+            assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+            HttpResponse<String> retry = post("/api/auth/logout", csrf);
+            assertThat(retry.statusCode()).isEqualTo(204);
+            assertThat(retry.headers().allValues("Set-Cookie")).anySatisfy(value -> assertThat(value)
+                    .startsWith("SESSION=;").contains("Max-Age=0;", "Path=/api"));
+        }
+
+        HttpResponse<String> revoked = freshClient().send(HttpRequest.newBuilder(uri("/api/auth/me"))
+                .header("Cookie", "SESSION=" + cookie).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(revoked.statusCode()).isEqualTo(401);
     }
 
     // 匿名退出先返回未登录，即使没有 CSRF 令牌。

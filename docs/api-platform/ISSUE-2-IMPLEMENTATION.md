@@ -79,6 +79,7 @@ sequenceDiagram
 | 会话期限 | `SessionValidationFilter` 在 CSRF 过滤器之前检查当前身份和退出请求的会话，使用可替换时钟比对固定截止时间。Spring Session 另外按最后访问时间计算 12 小时空闲期限。 |
 | 会话读取故障 | Spring Security 首次读取认证身份时从 JDBC 加载会话。`SessionValidationFilter` 在读取阶段处理数据库访问与事务异常，并在 WARN 日志中记录与响应一致的 `request_id` 和异常类型。对外响应见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。日志字段与脱敏规则见 [ADR-0017](adr/0017-structured-logging-errors.md)。 |
 | 旧会话失效 | Spring Session JDBC 在读取属性时才反序列化。`SessionValidationFilter` 识别这一阶段的反序列化失败，通过 `HttpSession.invalidate()` 撤销当前会话，由 Spring Session 清除 Cookie。响应与恢复动作见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
+| 退出撤销故障 | Spring Session 在删除数据库记录前标记 Cookie 待清除。`AuthController` 捕获撤销阶段的数据库访问或事务异常，在 WARN 日志中记录请求编号与异常类型，并设置本次请求的失败标记。Cookie 序列化器据此跳过清除操作。响应与重试行为见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 | 会话 Cookie | `SecurityConfig` 让 Spring Session 按 [HTTP 契约](IDENTITY-HTTP-API.md#第一步登录读取身份退出)签发和清除 Cookie。默认按 Servlet 请求的安全标记决定是否加 `Secure`。生产 TLS 在反向代理终止且后端收到 HTTP 请求时，设置 `SESSION_COOKIE_SECURE=true`，让签发和清除响应都带 `Secure`。 |
 | 密码参数 | `PasswordConfig` 为 Argon2id 配置内存 19 MiB、迭代 2 次、并行度 1、随机盐 16 字节和摘要 32 字节。 |
 | 持久化偏好 | 业务数据优先使用 JPA 标准能力、关系约束和事务；数据库方言差异集中在迁移脚本和 Spring Session JDBC 适配。 |
@@ -86,7 +87,7 @@ sequenceDiagram
 
 ## 待落实
 
-- 会话：新增开户入口时纳入同一会话检查。处理退出撤销失败。生产 TLS 与反向代理在部署设计中落实。
+- 会话：新增开户入口时纳入同一会话检查。生产 TLS 与反向代理在部署设计中落实。
 - 凭证：接入[按需升级摘要的条件更新](IDENTITY-DATABASE-DESIGN.md#写入与失败行为)，测量本地 Argon2id 验证耗时。
 - 页面与文档：实现登录页和受保护页，按 [ADR-0021](adr/0021-test-generated-api-docs.md)接入示例生成和 HTML 构建。
 

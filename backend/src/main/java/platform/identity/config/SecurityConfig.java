@@ -20,6 +20,7 @@ import org.springframework.session.web.http.DefaultCookieSerializer;
 import platform.identity.auth.SessionService;
 import platform.identity.auth.web.ApiAccessDeniedHandler;
 import platform.identity.auth.web.ApiAuthenticationEntryPoint;
+import platform.identity.auth.web.AuthController;
 import platform.identity.auth.web.AuthFailureHandler;
 import platform.identity.auth.web.AuthSuccessHandler;
 import platform.identity.auth.web.LoginAuthenticationFilter;
@@ -76,6 +77,11 @@ public class SecurityConfig {
             // 匿名会话和退出沿用框架默认行为，认证会话按原截止时间签发。
             @Override
             public void writeCookieValue(CookieValue cookieValue) {
+                // Spring Session 在删除数据库记录前就标记了 Cookie 待清除。
+                if (cookieValue.getCookieMaxAge() == 0 && Boolean.TRUE.equals(cookieValue.getRequest()
+                        .getAttribute(AuthController.LOGOUT_REVOCATION_FAILED_ATTRIBUTE))) {
+                    return;
+                }
                 if (cookieValue.getCookieMaxAge() != 0) {
                     Instant expiresAt = SessionService.currentExpiresAt(cookieValue.getRequest());
                     if (expiresAt != null) {

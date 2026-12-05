@@ -7,8 +7,12 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -21,6 +25,10 @@ import tools.jackson.databind.ObjectMapper;
 // @RestController：处理 HTTP 请求并返回 JSON 数据。
 @RestController
 public class AuthController {
+
+    public static final String LOGOUT_REVOCATION_FAILED_ATTRIBUTE = AuthController.class.getName() + ".revocationFailed";
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(AuthController.class);
 
     private final ObjectMapper objectMapper;
 
@@ -73,19 +81,23 @@ public class AuthController {
         objectMapper.writeValue(response.getWriter(), new CurrentUserResponse(user, expiresAt));
     }
 
-    // POST /api/auth/logout：撤销当前会话，由 Spring Session 下发清除 Cookie。
+    // POST /api/auth/logout：确认会话撤销后返回 204，撤销结果未确认时返回 503。
     @PostMapping("/api/auth/logout")
-    public void logout(HttpServletRequest request, HttpServletResponse response) {
-        // 撤销当前会话后返回 204，表示已退出、无响应体。
-        invalidate(request);
-        response.setStatus(HttpServletResponse.SC_NO_CONTENT);
-    }
-
-    // 让当前会话失效（退出或身份无效时使用）。
-    private void invalidate(HttpServletRequest request) {
+    public void logout(HttpServletRequest request, HttpServletResponse response) throws IOException {
         HttpSession session = request.getSession(false);
-        if (session != null) {
-            session.invalidate();
+        try {
+            if (session != null) {
+                session.invalidate();
+            }
+        } catch (DataAccessException | TransactionException ex) {
+            request.setAttribute(LOGOUT_REVOCATION_FAILED_ATTRIBUTE, true);
+            String requestId = ErrorResponses.requestId(request);
+            LOGGER.warn("SESSION_REVOCATION_FAILED request_id={} exception_type={}",
+                    requestId, ex.getClass().getSimpleName());
+            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "SESSION_REVOCATION_FAILED", "暂时无法确认已退出，请重试。", requestId);
+            return;
         }
+        response.setStatus(HttpServletResponse.SC_NO_CONTENT);
     }
 }
