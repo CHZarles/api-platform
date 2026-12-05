@@ -13,12 +13,20 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -32,6 +40,7 @@ import org.springframework.session.web.http.CookieSerializer;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -45,7 +54,8 @@ import static org.mockito.Mockito.doThrow;
 
 // 登录/身份/退出接口的契约测试。每步先写红测试，再实现。
 @Testcontainers
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "identity.session.secure-cookie=false")
 class AuthApiTests {
 
     // 测试用的固定时间起点：2026-12-04 00:00:00 UTC。
@@ -320,6 +330,67 @@ class AuthApiTests {
         JsonNode body = objectMapper.readTree(response.body());
         assertThat(body.get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
         assertThat(body.get("message").asText()).isEqualTo("请先登录。");
+    }
+
+    // 模拟旧会话的截止时间缺失或类型错误，验证接口拒绝请求并撤销原会话。
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "2026-12-04T12:00:00Z")
+    void meRevokesSessionWithInvalidDeadline(String invalidDeadline) throws Exception {
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+        String sessionId = new String(Base64.getDecoder().decode(sessionCookieValue(loginResponse)),
+                StandardCharsets.UTF_8);
+        Session session = sessionRepository.findById(sessionId);
+        assertThat(session).isNotNull();
+        session.setAttribute("expiresAt", invalidDeadline);
+        sessionRepository.save(session);
+
+        HttpResponse<String> response = get("/api/auth/me");
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        assertThat(response.headers().allValues("set-cookie")).anySatisfy(value -> assertThat(value)
+                .startsWith("SESSION=;").contains("Max-Age=0;", "Path=/api"));
+        assertThat(sessionRepository.findById(sessionId)).isNull();
+    }
+
+    // 模拟一次存储读取失败，验证客户端能用原 Cookie 恢复同一会话。
+    @ParameterizedTest
+    @ExtendWith(OutputCaptureExtension.class)
+    @CsvSource({"false, false", "true, false", "false, true", "true, true"})
+    void sessionReadFailurePreservesSession(boolean logout, boolean transactionFailure, CapturedOutput output)
+            throws Exception {
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+        String cookie = sessionCookieValue(loginResponse);
+        String sessionId = new String(Base64.getDecoder().decode(cookie), StandardCharsets.UTF_8);
+        String csrf = csrfToken(getCsrf());
+        RuntimeException failure = transactionFailure
+                ? new CannotCreateTransactionException("测试无法开启读取事务")
+                : new DataAccessResourceFailureException("测试会话读取失败");
+        doThrow(failure).doCallRealMethod()
+                .when(jdbcSessionRepository).findById(sessionId);
+
+        HttpResponse<String> response = logout ? post("/api/auth/logout", csrf) : get("/api/auth/me");
+
+        assertThat(response.statusCode()).isEqualTo(503);
+        JsonNode error = objectMapper.readTree(response.body());
+        assertThat(error.get("code").asText()).isEqualTo("SESSION_READ_FAILED");
+        assertThat(error.get("message").asText()).isEqualTo("暂时无法读取登录状态，请重试。");
+        String requestId = error.get("request_id").asText();
+        assertThat(requestId).isEqualTo(response.headers().firstValue("X-Request-ID").orElseThrow());
+        assertThat(output.getAll().lines().filter(line -> line.contains("SESSION_READ_FAILED")).toList())
+                .singleElement().satisfies(line -> assertThat(line)
+                        .contains("request_id=" + requestId, "exception_type=" + failure.getClass().getSimpleName())
+                        .doesNotContain(failure.getMessage(), cookie));
+        assertThat(response.headers().allValues("Set-Cookie")).isEmpty();
+
+        HttpResponse<String> recovered = freshClient().send(
+                HttpRequest.newBuilder(uri("/api/auth/me")).header("Cookie", "SESSION=" + cookie).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(recovered.statusCode()).isEqualTo(200);
+        assertThat(objectMapper.readTree(recovered.body())).isEqualTo(objectMapper.readTree(loginResponse.body()));
     }
 
     // D 步：退出返回 204、清除会话 Cookie，之后 /api/auth/me 变为匿名。

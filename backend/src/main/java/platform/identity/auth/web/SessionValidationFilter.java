@@ -8,15 +8,21 @@ import jakarta.servlet.http.HttpSession;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Instant;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.util.matcher.RequestMatcher;
+import org.springframework.transaction.TransactionException;
 import org.springframework.web.filter.OncePerRequestFilter;
 import platform.identity.auth.SessionPrincipal;
 import platform.identity.auth.SessionService;
 import tools.jackson.databind.ObjectMapper;
 
 public final class SessionValidationFilter extends OncePerRequestFilter {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(SessionValidationFilter.class);
 
     private final RequestMatcher protectedRequests;
     private final Clock clock;
@@ -39,10 +45,22 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        Instant expiresAt = authentication != null && authentication.isAuthenticated()
-                && authentication.getPrincipal() instanceof SessionPrincipal
-                ? SessionService.currentExpiresAt(request) : null;
+        Authentication authentication;
+        Instant expiresAt;
+        try {
+            // Spring Security 首次读取认证身份时才从数据库加载会话。
+            authentication = SecurityContextHolder.getContext().getAuthentication();
+            expiresAt = authentication != null && authentication.isAuthenticated()
+                    && authentication.getPrincipal() instanceof SessionPrincipal
+                    ? SessionService.currentExpiresAt(request) : null;
+        } catch (DataAccessException | TransactionException ex) {
+            String requestId = ErrorResponses.requestId(request);
+            LOGGER.warn("SESSION_READ_FAILED request_id={} exception_type={}",
+                    requestId, ex.getClass().getSimpleName());
+            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "SESSION_READ_FAILED", "暂时无法读取登录状态，请重试。", requestId);
+            return;
+        }
         if (expiresAt == null) {
             HttpSession session = authentication == null ? null : request.getSession(false);
             if (session != null) {
