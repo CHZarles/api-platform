@@ -10,6 +10,8 @@ import java.time.Clock;
 import java.time.Instant;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.convert.ConversionFailedException;
+import org.springframework.core.serializer.support.SerializationFailedException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -53,6 +55,12 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
             expiresAt = authentication != null && authentication.isAuthenticated()
                     && authentication.getPrincipal() instanceof SessionPrincipal
                     ? SessionService.currentExpiresAt(request) : null;
+        } catch (ConversionFailedException ex) {
+            if (!(ex.getCause() instanceof SerializationFailedException)) {
+                throw ex;
+            }
+            rejectSession(request.getSession(false), request, response);
+            return;
         } catch (DataAccessException | TransactionException ex) {
             String requestId = ErrorResponses.requestId(request);
             LOGGER.warn("SESSION_READ_FAILED request_id={} exception_type={}",
@@ -62,12 +70,7 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
             return;
         }
         if (expiresAt == null) {
-            HttpSession session = authentication == null ? null : request.getSession(false);
-            if (session != null) {
-                session.invalidate();
-            }
-            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
-                    "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
+            rejectSession(authentication == null ? null : request.getSession(false), request, response);
             return;
         }
         if (!clock.instant().isBefore(expiresAt)) {
@@ -77,5 +80,15 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
         }
         request.setAttribute("expiresAt", expiresAt);
         chain.doFilter(request, response);
+    }
+
+    // 撤销无法使用的会话，由 Spring Session 清除对应 Cookie，并返回重新登录提示。
+    private void rejectSession(HttpSession session, HttpServletRequest request, HttpServletResponse response)
+            throws IOException {
+        if (session != null) {
+            session.invalidate();
+        }
+        ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
+                "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
     }
 }

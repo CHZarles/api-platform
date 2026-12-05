@@ -31,8 +31,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.session.Session;
 import org.springframework.session.SessionRepository;
 import org.springframework.session.jdbc.JdbcIndexedSessionRepository;
@@ -119,6 +121,9 @@ class AuthApiTests {
 
     @Autowired
     SessionRepository sessionRepository;
+
+    @Autowired
+    JdbcTemplate jdbcTemplate;
 
     @MockitoSpyBean
     JdbcIndexedSessionRepository jdbcSessionRepository;
@@ -353,6 +358,44 @@ class AuthApiTests {
         assertThat(response.headers().allValues("set-cookie")).anySatisfy(value -> assertThat(value)
                 .startsWith("SESSION=;").contains("Max-Age=0;", "Path=/api"));
         assertThat(sessionRepository.findById(sessionId)).isNull();
+    }
+
+    // 模拟数据库中的旧认证数据已无法读取，验证只撤销受影响的会话。
+    @Test
+    void meRevokesSessionWithUnreadableAuthentication() throws Exception {
+        HttpResponse<String> loginResponse = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(loginResponse.statusCode()).isEqualTo(200);
+        String oldCookie = sessionCookieValue(loginResponse);
+        String sessionId = new String(Base64.getDecoder().decode(oldCookie), StandardCharsets.UTF_8);
+
+        client = freshClient();
+        HttpResponse<String> otherLogin = login("admin", "correct-horse-battery-staple", csrfToken(getCsrf()));
+        assertThat(otherLogin.statusCode()).isEqualTo(200);
+        assertThat(sessionCookieValue(otherLogin)).isNotEqualTo(oldCookie);
+
+        assertThat(jdbcTemplate.update("""
+                UPDATE SPRING_SESSION_ATTRIBUTES SET ATTRIBUTE_BYTES = ?
+                WHERE SESSION_PRIMARY_ID = (SELECT PRIMARY_ID FROM SPRING_SESSION WHERE SESSION_ID = ?)
+                  AND ATTRIBUTE_NAME = ?
+                """, new byte[0], sessionId,
+                HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY)).isEqualTo(1);
+
+        HttpRequest oldSessionRequest = HttpRequest.newBuilder(uri("/api/auth/me"))
+                .header("Cookie", "SESSION=" + oldCookie).GET().build();
+        HttpClient oldClient = freshClient();
+        HttpResponse<String> response = oldClient.send(oldSessionRequest, HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(objectMapper.readTree(response.body()).get("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+        assertThat(response.headers().allValues("set-cookie")).anySatisfy(value -> assertThat(value)
+                .startsWith("SESSION=;").contains("Max-Age=0;", "Path=/api"));
+        assertThat(sessionRepository.findById(sessionId)).isNull();
+        assertThat(oldClient.send(oldSessionRequest, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
+
+        client = oldClient;
+        assertThat(login("admin", "correct-horse-battery-staple", csrfToken(getCsrf())).statusCode()).isEqualTo(200);
+        assertThat(get("/api/auth/me").statusCode()).isEqualTo(200);
     }
 
     // 模拟一次存储读取失败，验证客户端能用原 Cookie 恢复同一会话。
