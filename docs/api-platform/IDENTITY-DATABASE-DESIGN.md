@@ -1,0 +1,86 @@
+# 内部身份数据库设计
+
+本文定义数据表、约束、事务和持久化映射。已实现的表结构见 [V1 初始化迁移](../../backend/src/main/resources/db/migration/V1__create_platform_user_and_bootstrap_state.sql)和 [V2 会话迁移](../../backend/src/main/resources/db/migration/V2__create_spring_session_tables.sql)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
+
+## 用户表 platform_user
+
+每行表示一个内部用户账号，对应 JPA 实体 `PlatformUser`。管理员和普通用户共用此表。
+
+### 数据字典
+
+| 字段 | SQL 类型 | Java 类型 | 可空 | 生成或赋值 | 业务含义与依据 |
+| --- | --- | --- | --- | --- | --- |
+| id | BIGINT identity | Long | 否 | 数据库生成，JPA IDENTITY | 已确认的稳定用户标识，主键 |
+| username | VARCHAR(64) | String | 否 | 初始化配置或管理员输入 | 唯一登录名，1～64 Unicode 码点，区分大小写 |
+| password_hash | VARCHAR(512) | String | 否 | 密码编码器生成 | 保存 Argon2id 算法、参数、随机盐和摘要的完整编码，512 为已确认存储容量 |
+| role | VARCHAR(16) | Role 枚举 | 否 | 后端显式赋 ADMIN 或 USER | 每个账号恰好一个角色，JPA EnumType.STRING，16 为已确认列长度 |
+
+密码输入长度与摘要列容量分别校验。编码器参数变更时，应检查完整编码仍能保存到摘要列。
+
+主键采用数据库生成的 `BIGINT`，当前单数据库部署不需要跨节点分配标识。应用生成 UUID 可减少对数据库序列的依赖，但会增加键和索引空间，本任务没有该需求。当前角色固定为两种，使用字符串列和检查约束即可；引入可扩展角色模型时再评估独立角色表。
+
+### 键、约束及索引
+
+| 名称 | 定义 | 保障 |
+| --- | --- | --- |
+| platform_user_pkey（PostgreSQL 自动命名） | PRIMARY KEY (id) | 稳定且唯一的记录标识 |
+| uk_platform_user_username | UNIQUE (username) | 完全相同的用户名最多一行，包含并发写入 |
+| ck_platform_user_username_length | CHECK (CHAR_LENGTH(username) BETWEEN 1 AND 64) | 拒绝空用户名，保护存储长度边界 |
+| ck_platform_user_role | CHECK (role IN ('ADMIN', 'USER')) | 仅保存已确认的角色值 |
+
+各列声明 NOT NULL。数据库通过主键和唯一约束建立相应索引，当前账号查询按 ID 或用户名进行。角色由应用显式赋值，数据库不设置角色默认值。
+
+用户名查询和唯一约束必须使用同一套大小写敏感、精确字符串比较语义。V1 迁移继承数据库默认排序规则。部署时应核对数据库编码和排序规则，并用 `Alice`、`alice`、精确重复和 Unicode 用户名验证比较行为。
+
+用户名首尾空白及控制字符规则由应用执行，前后端使用同一明确的 Unicode 规则。数据库长度约束提供附加保护。密码摘要由编码器生成，登录时按该列保存的参数验证。
+
+### 概念到存储的映射
+
+用户、当前密码凭证及单个角色共同映射到 platform_user 的一行。该映射符合当前一对一凭证关系，创建账号时一次插入即可保存这三部分。会话由 Spring Session 表持久化，一个用户可以有多个已认证会话，具体映射见下文的会话表与属性表。
+
+### 写入与失败行为
+
+| 操作 | 写入 | 事务与失败处理 |
+| --- | --- | --- |
+| 首个管理员初始化 | INSERT，role 为 ADMIN | 与初始化完成标记在同一事务提交，失败全部回滚 |
+| 管理员创建普通用户 | INSERT，role 为 USER | 提交后才返回成功；唯一约束冲突和事务结果由接口层映射 |
+| 按需升级密码摘要 | 按 id 和旧 password_hash 条件 UPDATE | 避免覆盖并发凭证变更，条件不匹配时按认证流程重新核对 |
+
+初始化与创建账号使用相同用户名和密码规则。开户遇到临时数据库故障时，持久化层必须区分已确认回滚和提交结果未知；HTTP 响应与用户恢复动作见[接口契约](IDENTITY-HTTP-API.md#错误及处理顺序)。提交时连接中断本身不足以证明回滚。摘要及密码输入均不出现在普通错误响应或日志中。
+
+摘要更新影响零行时，重新读取账号，核对用户 ID 和当前摘要。若当前摘要仍接受本次提交的密码且参数已达标，可继续登录。若仍需升级，以新读取的摘要为条件再试一次。再次发生冲突时按摘要更新失败处理。
+
+### 验证清单
+
+- 空库迁移创建表及约束，JPA 校验通过，数据库生成的 ID 可由实体读取。
+- Alice 和 alice 可以分别创建和登录，精确重复被拒绝，原账号凭证及角色保持正确。
+- 两个并发同名创建只有一个成功提交，最终只有一行目标用户。
+- 1 与 64 个码点的合法用户名可用，0 与 65 个码点被拒绝，补充非 ASCII、表情及空白规则验证。
+- 生成的完整 Argon2id 编码可保存并验证，空角色及非法角色值受数据库约束保护。
+- 条件摘要更新不会覆盖并发写入的新摘要。
+
+这些场景用于检查持久化行为。已执行的验收见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
+
+## 初始化记录表 bootstrap_state
+
+此表只有 `id` 和 `completed` 两列。`id` 为整数主键，检查约束限定其值为 `1`；`completed` 为非空布尔值。Flyway 预置一行 `(1, false)`。
+
+### 初始化事务
+
+1. Flyway 完成迁移，JPA 校验实体与表结构一致。
+2. 初始化服务开启事务，以 JPA 标准 `LockModeType.PESSIMISTIC_WRITE` 锁定 `bootstrap_state.id = 1`。
+3. 锁内读取 `completed`。已为 `true` 时结束事务并跳过初始化，不读取或覆盖既有管理员凭证。
+4. 为 `false` 时校验初始化配置，生成 Argon2id 摘要，插入管理员账号并把 `completed` 更新为 `true`。
+5. 账号插入和完成标记在同一事务中提交；任一步失败则全部回滚，应用不应就绪。
+
+并发初始化时，后取得锁的事务在锁释放后重新检查完成标记。前一个提交成功则后一个跳过；前一个回滚则后一个仍可执行。数据库的用户名唯一约束另提供最终保障。保留数据库并移除初始化环境变量后，应用读取已完成标记并正常启动。
+
+锁等待超时、事务隔离和异常映射必须在选定的 PostgreSQL 与 Hibernate 版本上验证。更换数据库时也要重新验证方言和迁移脚本。
+
+## 会话表与属性表
+
+已确认采用 Spring Session JDBC 自带的会话表和属性表。属性表通过会话主键关联会话表。认证成功时，后端将精简的 `SessionPrincipal`、登录时间 `authenticatedAt` 和固定截止时间 `expiresAt` 写入会话。`SessionPrincipal` 只含用户 ID、用户名和角色，不保存完整 JPA 实体、密码原文或密码摘要。
+
+`SessionPrincipal` 使用 Spring Session 默认 Java 序列化，并声明固定 `serialVersionUID`。`expiresAt` 为 `authenticatedAt` 加 12 小时，后续请求沿用登录时写入的值。无法反序列化或属性无效的会话不得产生认证身份，按接口契约失败关闭。
+
+已认证身份通过用户 ID 关联账号。V2 迁移采用 Spring Session JDBC 4.0.6 的 PostgreSQL 表结构。属性值保存为 `BYTEA`，删除会话时由外键级联删除属性。

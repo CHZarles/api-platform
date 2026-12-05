@@ -1,10 +1,116 @@
 # API Platform
 
-Independent API platform for internal users. This repository contains the confirmed first-release product scope and architecture decisions.
+面向内部用户的独立 API 平台。首版规格和验收进度分别记录在 [Issue #1](https://github.com/CHZarles/api-platform/issues/1) 和 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
 
-- Product scope: [docs/api-platform/PRODUCT_SCOPE.md](docs/api-platform/PRODUCT_SCOPE.md)
-- Domain glossary: [docs/api-platform/GLOSSARY.md](docs/api-platform/GLOSSARY.md)
-- Architecture decisions: [docs/api-platform/adr/](docs/api-platform/adr/)
-- First-release specification: [GitHub Issue #1](https://github.com/CHZarles/api-platform/issues/1)
+## 接手与回顾
 
-The product scope is confirmed. Configuration details listed under "尚未决定" remain open and must not be treated as settled requirements.
+- **第一次参与项目**：先读[产品范围](docs/api-platform/PRODUCT_SCOPE.md)了解用户和首版目标，再读[开发约定](AGENTS.md)。
+- **接手具体任务**：打开原 Issue，确认验收项、工作分支、停止点和最近一次交接，再从“文档导航”进入相关权威页面。
+- **隔一段时间回来**：从[开发日志](CHANGELOG.md)了解变化，从 Issue 查看当前验收状态。旧版本使用 Git 历史或 Issue 中明确记录的固定提交。
+
+## 从需求到交付
+
+每次从原 Issue 选择一个能单独验收的行为。先确定本步涉及的产品、领域、数据和接口规则，再开始实现。
+
+设计交付物由本次变更触达的层次决定，更新对应权威页面，不另建一份重复设计：
+
+- 新概念、实体关系或业务不变量：更新[领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md)。只有职责表讲不清成员和关联时才加类图。
+- 表、字段、约束、索引或事务：更新[数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md)，写明数据字典和事务边界。
+- 外部路径、请求响应、错误码或页面恢复：更新 [HTTP 契约](docs/api-platform/IDENTITY-HTTP-API.md)。
+- 多组件调用顺序、事务或失败恢复是审查重点：在实施设计加时序图；否则用组件职责表即可。
+- 跨任务且难以撤销的选择：写 ADR；任务级实现选择留在实施设计。
+
+| 阶段 | 必须完成 | 交接证据 |
+| --- | --- | --- |
+| 确定范围 | 写明操作、可观察结果、前置依赖和停止点。改变用户可见行为的未决问题先交给用户确认。 | Issue 中的验收项和待决问题。 |
+| 详细设计 | 按上表更新本步触达的领域模型、数据库设计、HTTP 契约或 ADR；实施设计只补组件职责、事务边界和关键调用顺序。 | 每个触达层的权威文档、组件职责、关键顺序和未决接线。 |
+| 实现与测试 | 先按契约写可执行断言，再用现有实现运行。若断言失败，补齐行为并用同一测试复验。若现有实现已通过，保留新增的回归测试并记录验证范围。 | 测试位置、对应提交和契约链接。 |
+| 评审与验证 | 对照验收项、ADR、调用方和失败路径检查改动；从文档约定入口复验。 | 命令或操作、环境、结果、模拟时间、未验证项。 |
+| 交付与回顾 | 按约定停止点交接。只有发布时再记录版本、部署和恢复方式。 | 已验收项、提交、遗留问题和下一可执行步骤。 |
+
+例如核对 #2 的固定期限时，使用原 Cookie 在截止时刻请求 `/api/auth/me`，并断言 `401 SESSION_EXPIRED`。验收记录必须说明数据库类型、是否使用模拟时间、对应提交和用户复验状态。
+
+## 本地登录验证
+
+准备 Java 21、[前端配置指定的 Node.js](frontend/.nvmrc)、npm 10 和一个独立的 PostgreSQL 16 测试库。首次启动使用空库，并为 `DATABASE_URL`、`DATABASE_USERNAME`、`DATABASE_PASSWORD`、`BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD` 设置本地测试值。后端在启动时创建首个管理员。
+
+在两个终端分别从仓库根目录启动后端和前端。
+
+```sh
+cd backend && SESSION_COOKIE_SECURE=false ./mvnw spring-boot:run
+```
+
+```sh
+cd frontend && npm ci && npm run dev
+```
+
+打开 Vite 输出的地址，用初始化的管理员凭证登录。应显示用户名和管理员角色。刷新仍显示同一身份，退出后刷新应显示登录表单。本地 `/api` 默认代理到 `http://127.0.0.1:8080`，可在启动 Vite 前设置 `API_PROXY_TARGET`。
+
+在 `frontend` 运行 `npm test` 验证页面恢复行为，运行 `npm run build` 检查类型和构建。运行端到端测试前，保持后端运行，并在执行测试的终端设置 `E2E_ADMIN_USERNAME` 和 `E2E_ADMIN_PASSWORD`。如果后端使用其他端口，也在该终端设置 `API_PROXY_TARGET`。Playwright 会自行启动前端测试服务器。
+
+```sh
+npx playwright install chromium --only-shell
+npm run test:e2e
+```
+
+### 网页开户与独立登录
+
+管理员登录控制台后，在「创建普通用户」表单填写用户名和密码。成功时页面显示新用户名并清空密码。用无痕窗口或另一个浏览器登录新账号，确认控制台显示「普通用户」。回到管理员窗口刷新，确认仍为管理员。端到端测试会在上述独立测试库创建一个随机用户名的普通用户，请使用测试库运行。
+
+### 浏览器重开与重复部署
+
+按[文档构建](#文档构建)生成后端 JAR。使用上面的独立空测试库和前端启动方式。在 `backend` 目录导出数据库与初始化环境变量，然后启动 JAR。
+
+```sh
+SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
+```
+
+1. 使用初始化凭证网页登录。确认显示控制台，并在浏览器开发者工具的网络面板记录 `/api/auth/login` 响应中的 `user` 和 `expiresAt`。
+2. 在原会话到期前完全退出浏览器，用同一份浏览器配置重新打开原地址。确认无需再次登录，`GET /api/auth/me` 返回 `200`，且 `user` 和 `expiresAt` 与登录时一致。
+3. 停止后端进程，保留数据库和前端。在后端终端把 `BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD` 改为另一组有效的本地测试值，再次用同一条 `java -jar` 命令启动。刷新原浏览器页面，确认 `/api/auth/me` 返回 `200`，身份和截止时间保持一致。
+4. 在测试库运行 `SELECT id, username, role FROM platform_user ORDER BY id;`，确认只有原管理员一行。在新的浏览器配置中，用原用户名和密码登录，确认进入控制台。
+
+## 文档导航
+
+每个事实只在一个页面定义。其他页面通过链接引用，不在新位置重新解释。
+
+| 文档 | 只负责 | 不负责 |
+| --- | --- | --- |
+| [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
+| [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
+| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
+| [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
+| [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
+| [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
+| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) | 本任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
+| [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 组件职责、调用顺序、实现选择和未决接线 | 重复的业务规则、契约、测试执行结果 |
+| 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
+| [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
+
+## 文档治理
+
+1. **一页只回答一个问题。** 新增内容若回答的是另一个问题，就更新对应权威页面，或只添加链接。
+2. **一个事实只有一个所有者。** 修改前先查上面的职责表。字段改数据库设计，接口改 HTTP 契约，业务含义改领域模型，长期取舍改 ADR。
+3. **新增文档需要独立生命周期。** 只有问题不同、维护者不同且会被多个任务复用时才拆页；否则写进现有页面。
+4. **按信息形态排版。** 并列事实使用列表，可枚举的字段、状态和决策使用表格，原因与限制使用短段落。表格一行只放一个可独立判断的事实或场景。
+5. **默认不用图。** 结构关系难以用短表表达时才用类图；顺序、事务或并发边界是审查重点时才用时序图。同一流程最多保留一张图，图后只说明阅读重点，不逐行复述。
+6. **决策只登记结果。** 决策表保留结论、状态和权威链接。完整取舍进入 ADR，任务级实现选择留在实施设计，接口细节进入契约。
+7. **状态不复制。** Issue 持有验收状态；测试持有执行事实；开发日志记录时间线。设计文档只声明设计状态，不维护另一套验收勾选。
+8. **当前版本就地维护。** Git 保存历史；被取代的 ADR 添加指向新决定的链接；只有需要固定评审基线时才记录一次提交链接。
+
+评审文档时至少检查：是否重复了其他页面的定义，图和表是否承担不同信息，链接是否有效，状态是否与 Issue 一致，示例是否来自通过的测试，以及 Mermaid 是否实际渲染。
+
+## 文档构建
+
+启动 Docker 后，从仓库根目录运行以下命令。GitHub Actions 使用同一个 Maven Wrapper 入口。
+
+```sh
+cd backend && ./mvnw clean verify
+```
+
+HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出和开户生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+
+1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
+2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。
+3. 外部接口示例从通过契约断言的 HTTP 测试生成。写入片段前替换密码、令牌和会话标识。
+4. 缺少必需片段、脱敏失败或文档构建失败时，停止发布该版本文档。
