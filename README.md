@@ -78,11 +78,11 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 | --- | --- | --- |
 | [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
 | [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
-| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
+| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [账号管理规则](docs/api-platform/IDENTITY-DOMAIN-MODEL.md#账号管理规则) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
 | [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
 | [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
 | [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
-| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) | 本任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
+| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 组件职责、调用顺序、实现选择和未决接线 | 重复的业务规则、契约、测试执行结果 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |

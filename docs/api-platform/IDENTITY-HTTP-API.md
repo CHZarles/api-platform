@@ -1,6 +1,8 @@
 # 内部账号 HTTP 接口
 
-本文描述已确认的接口契约。接口实现差距见[实施设计](ISSUE-2-IMPLEMENTATION.md#待落实)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，事务与持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。
+本文描述 #2 的接口契约。验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，事务与持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。
+
+#3 的账号管理接口在各切片的详细设计中补充。已确认的业务行为见[账号管理规则](IDENTITY-DOMAIN-MODEL.md#账号管理规则)。
 
 ## 公共响应
 
