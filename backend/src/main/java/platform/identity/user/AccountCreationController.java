@@ -2,6 +2,7 @@ package platform.identity.user;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -10,9 +11,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import platform.identity.auth.web.ErrorResponses;
+import platform.identity.auth.SessionPrincipal;
 import platform.identity.auth.web.ErrorResponses.FieldError;
 import platform.identity.validation.IdentityValidation;
 import tools.jackson.core.JacksonException;
@@ -38,7 +41,7 @@ class AccountCreationController {
     }
 
     @PostMapping("/api/admin/users")
-    ResponseEntity<?> create(HttpServletRequest request) throws IOException {
+    ResponseEntity<?> create(HttpServletRequest request, @AuthenticationPrincipal SessionPrincipal actor) throws IOException {
         long started = System.nanoTime();
         String requestId = ErrorResponses.requestId(request);
         String contentType = request.getContentType();
@@ -86,7 +89,7 @@ class AccountCreationController {
                     "VALIDATION_FAILED", "请检查账号信息。", requestId, errors));
         }
 
-        var result = accounts.create(username, password);
+        var result = accounts.create(username, password, actor, (Instant) request.getAttribute("expiresAt"));
         long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         String route = request.getRequestURI();
         if (result.user() != null) {

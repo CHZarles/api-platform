@@ -1,12 +1,12 @@
 # 内部账号 HTTP 接口
 
-本文描述 #2 的接口契约。验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，事务与持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。
+本文描述内部账号接口契约。#2 的验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，事务与持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。
 
-#3 的账号管理接口在各切片的详细设计中补充。已确认的业务行为见[账号管理规则](IDENTITY-DOMAIN-MODEL.md#账号管理规则)。
+本文包含 #3 切片 1 的账号列表与状态接口，以及相应的页面交互约定。HTTP、网页和部署的验收进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。业务行为见[账号管理规则](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，本地复验见 [README](../../README.md#http-禁用与重新启用复验)。
 
 ## 公共响应
 
-五个接口的成功和失败响应均带 `Cache-Control: no-store` 和 `X-Request-ID`。有响应正文时使用 `application/json`。错误正文的 `request_id` 与本次响应头的值相同。客户端按稳定的 `code` 判断如何处理，向用户展示 `message`。字段错误通过 `errors` 定位，见 [ADR-0017](adr/0017-structured-logging-errors.md)。
+本文接口的成功和失败响应均带 `Cache-Control: no-store` 和 `X-Request-ID`。有响应正文时使用 `application/json`。错误正文的 `request_id` 与本次响应头的值相同。客户端按稳定的 `code` 判断如何处理，向用户展示 `message`。字段错误通过 `errors` 定位，见 [ADR-0017](adr/0017-structured-logging-errors.md)。
 
 ## 用户名校验
 
@@ -31,7 +31,7 @@
 
 登录通过 CSRF 检查后，先按[用户名校验](#用户名校验)检查原值，再验证凭证。提交 `" alice"` 返回 `400 VALIDATION_FAILED`，`errors` 中该项的 `field` 为 `username`、`code` 为 `INVALID_FORMAT`。登录表单缺少 `password` 或提交空字符串 `password=` 时返回 `400 VALIDATION_FAILED`，字段错误为 `password/REQUIRED`。非空密码按原值验证，包含空格的密码也保留原值。用户名格式合法且密码非空时，未知账号和密码错误均返回 `401 INVALID_CREDENTIALS`，省略 `errors`。
 
-登录表单按原值编码用户名和密码，字面加号编码为 `%2B`。查询串中的凭证和重复凭证参数返回 `400 INVALID_REQUEST`。三个 POST 接口使用令牌响应的 `headerName` 作为请求头名，头值使用 `token`。登录使用匿名会话取得的令牌。退出后返回登录页时重新获取匿名令牌。已退出后再次调用退出接口按无有效会话处理。
+登录表单按原值编码用户名和密码，字面加号编码为 `%2B`。查询串中的凭证和重复凭证参数返回 `400 INVALID_REQUEST`。本文的 POST 和 PUT 接口使用令牌响应的 `headerName` 作为请求头名，头值使用 `token`。登录使用匿名会话取得的令牌。退出后返回登录页时重新获取匿名令牌。已退出后再次调用退出接口按无有效会话处理。
 
 ## 第二步：创建同事账号
 
@@ -42,6 +42,43 @@
 **开户请求已发出但浏览器未收到响应。** 页面保留原用户名，提示“未收到开户结果，请先核对原账号。”这条提示由页面生成。
 
 浏览器未收到响应，或收到 `ACCOUNT_CREATE_OUTCOME_UNKNOWN` 时，均按原用户名核对结果。开户 POST 仅由管理员手动重试。可请同事在独立会话使用原用户名和预期密码登录，以确认账号可用。重试原用户名收到 `409` 时，服务端仍返回“用户名已存在”。页面结合上次结果未知的状态提示“该用户名已存在，请先核对原账号。”仅凭此次重名响应无法判断账号由哪次请求创建。
+
+## 切片 1：查看和改变账号状态
+
+两个接口都要求有效的管理员会话；`PUT` 还要求当前会话的 CSRF 头。列表按用户 ID 升序返回全部账号，首版不分页、不提供密码摘要。管理员可以查看自己，但不能禁用自己。列表和状态写入的响应字段一致：`id` 为十进制字符串，`username` 和 `role` 沿用开户定义，`enabled` 为布尔值。
+
+列表查询与状态写入配套使用；状态写入同时接受禁用及重新启用。调用方可在写入结果未知时读取列表核对状态。
+
+| 方法和路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| `GET /api/admin/users` | 无请求体 | `200`，`{"users":[{"id":"42","username":"alice","role":"ADMIN","enabled":true}]}`；没有记录时 `users` 为空数组。 |
+| `PUT /api/admin/users/{id}/enabled` | `application/json`，仅接受一个布尔字段 `enabled`，例如 `{"enabled":false}` | `200`，返回目标账号的 `id`、`username`、`role`、`enabled`。提交后才返回成功。 |
+
+`id` 是十进制正整数，不接受符号、小数或前导零。无效或超出 `BIGINT` 范围返回 `400 INVALID_USER_ID`，合法但不存在的账号返回 `404 USER_NOT_FOUND`。非法 JSON、重复字段、非对象、缺失字段、额外字段或非布尔值返回 `400 INVALID_REQUEST`。媒体类型错误返回 `415 UNSUPPORTED_MEDIA_TYPE`。有效管理员禁用自己返回 `409 SELF_DISABLE_FORBIDDEN`，包括平台仅剩自己一名有效管理员的情况。自禁被拒绝后原状态和会话保持有效。其他账号被禁用时，操作人仍计入有效管理员，切片 1 无需为管理员下限单独定义可达的 HTTP 错误。
+
+请求执行时，状态已等于请求值则返回当前账号，且不增加认证版本、不撤销会话。对已禁用账号重新启用不会恢复旧会话。如果账号状态在两次请求之间被其他操作改变，后到达的请求按执行时的当前状态处理。例如，禁用后账号被重新启用并登录，迟到的禁用请求仍会再次禁用账号，撤销该新会话。
+
+状态写入事务确认回滚返回 `503 ACCOUNT_STATUS_UPDATE_FAILED`；提交后结果无法确认返回 `503 ACCOUNT_STATUS_OUTCOME_UNKNOWN`。收到后者或网络断开时，页面提示结果未知并重新读取列表，不自动重发；列表显示的状态是读取时的当前状态，不能证明是哪一次请求产生的，也不能证明之前未发生禁用。只有用户查看结果后才能手动重试。
+
+**页面交互约定。** 管理员页面展示用户名、角色和启用状态，禁用自己按钮不可操作；其他行按当前状态显示禁用或重新启用命令。状态写入期间防止同一行重复提交。成功后更新该行；失败显示服务端提示。列表加载失败时可重试，状态结果未知时刷新列表。会话失效、CSRF 错误和令牌恢复沿用本页错误处理规则；普通用户不显示管理界面，直接调用仍由后端拒绝。此处定义网页应实现的行为，不表示网页已交付。
+
+受保护请求先检查会话，再对写操作检查 CSRF，接着检查管理员权限和输入。缺少或失效的 CSRF 令牌返回 `403 CSRF_TOKEN_INVALID`。`HEAD /api/admin/users` 与 `GET` 使用相同权限和状态码，响应体为空。禁用账号登录返回 `401 INVALID_CREDENTIALS`，与错误密码一致。登录最后一次检查账号状态和认证版本时，如果禁用已提交则不建立认证会话并返回 `401 INVALID_CREDENTIALS`。检查先完成、禁用后提交时，登录可返回 `200`，但禁用提交后的首次受保护请求必须返回 `401 AUTHENTICATION_REQUIRED`。会话保存失败仍返回 `503 SESSION_SAVE_FAILED`。
+
+下表列出各阶段的错误优先级。受保护请求中，发现账号不存在、被禁用或版本不匹配时，服务端拒绝访问，即便清理会话失败也不能放行。
+
+| 阶段 | 检查结果 | HTTP 和错误码 |
+| --- | --- | --- |
+| 登录凭证读取或最终复查 | 数据库读取失败，本次身份未写入会话 | `503 CREDENTIAL_READ_FAILED` |
+| 受保护请求进入过滤器 | 会话存储读取失败 | `503 SESSION_READ_FAILED` |
+| 读取到有效结构的会话 | 先检查固定期限，到期即结束请求 | `401 SESSION_EXPIRED` |
+| 受保护请求读取当前账号，或管理员读取用户列表 | 数据库读取失败，保留 Cookie 供重试 | `503 ACCOUNT_STATUS_READ_FAILED` |
+| 受保护请求读取当前账号 | 账号不存在、被禁用或版本不匹配 | `401 AUTHENTICATION_REQUIRED` |
+| 状态写入或开户已取得事务锁 | 先复核截止时间，锁等待期间到期 | `401 SESSION_EXPIRED`，不写入 |
+| 锁内期限有效，重新读取操作人 | 账号、角色或版本已失效 | `401 AUTHENTICATION_REQUIRED`，不写入 |
+| 管理写入未能开始、锁等待超时、锁内读取或更新失败且确认未提交 | 状态修改或开户均可由管理员手动重试 | 状态修改 `503 ACCOUNT_STATUS_UPDATE_FAILED`，开户 `503 ACCOUNT_CREATE_FAILED` |
+| 数据库已收到提交请求，其结果无法确认 | 核对目标账号，写请求不自动重发 | 状态修改 `503 ACCOUNT_STATUS_OUTCOME_UNKNOWN`，开户 `503 ACCOUNT_CREATE_OUTCOME_UNKNOWN` |
+
+普通用户访问列表或修改状态返回 `403 ADMIN_REQUIRED`。这些新接口的错误响应沿用公共错误结构，且不包含字段值或凭证。状态写入返回 `ACCOUNT_STATUS_UPDATE_FAILED` 时，页面保留当前列表并提示“本次操作未完成，请稍后重试。”；返回 `ACCOUNT_STATUS_OUTCOME_UNKNOWN` 时提示“暂时无法确认操作结果，请先核对账号状态。”；状态读取故障提示“暂时无法读取账号状态，请重试。”。自我禁用提示“不能禁用自己的账号。”，其他错误显示对应的服务端消息。服务端为进入状态事务的操作记录请求 ID、操作人 ID、目标 ID、结果和耗时，不记录密码、Cookie、令牌或密码摘要。
 
 ## 错误及处理顺序
 
@@ -57,7 +94,7 @@
 | 登录时账号未知或密码错误 | 401 `INVALID_CREDENTIALS` | `用户名或密码错误` | 留在登录页，省略字段错误。 |
 | 当前身份、退出或开户时读到已过期会话 | 401 `SESSION_EXPIRED` | 登录已过期，请重新登录。 | 返回登录页，提示“登录已过期，请重新登录”。 |
 | 当前身份、退出或开户时无可用认证会话。认证数据无法反序列化，或身份可读取但 `expiresAt` 缺失或类型错误时，服务端使该会话失效并清除 Cookie | 401 `AUTHENTICATION_REQUIRED` | 请先登录。 | 首次加载直接显示登录页。此前已登录的页面提示“登录已失效，请重新登录”。 |
-| 三个 POST 的 CSRF 令牌缺失或失效 | 403 `CSRF_TOKEN_INVALID` | 页面验证信息已失效。 | 按下文的令牌恢复流程处理。 |
+| 写请求的 CSRF 令牌缺失或失效 | 403 `CSRF_TOKEN_INVALID` | 页面验证信息已失效。 | 按下文的令牌恢复流程处理。 |
 | 普通用户请求开户 | 403 `ADMIN_REQUIRED` | `只有管理员可以创建账号，请联系管理员。` | 显示权限提示，省略 `errors`。 |
 | 开户时用户名唯一冲突 | 409 `USERNAME_ALREADY_EXISTS` | `用户名已存在` | 首次提交重名时按 `username/ALREADY_EXISTS` 提示更换用户名。若上次提交结果未知，优先展示上文的核对提示。 |
 | 登录或开户的请求体媒体类型错误 | 415 `UNSUPPORTED_MEDIA_TYPE` | 请求内容类型有误，请检查 Content-Type。 | 登录使用表单编码，开户使用 JSON。 |

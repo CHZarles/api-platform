@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.convert.ConversionFailedException;
 import org.springframework.core.serializer.support.SerializationFailedException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.util.matcher.RequestMatcher;
@@ -29,12 +30,15 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
     private final RequestMatcher protectedRequests;
     private final Clock clock;
     private final ObjectMapper objectMapper;
+    private final JdbcTemplate jdbc;
 
     // 接收受保护路径、时钟和错误响应所需的 JSON 工具。
-    public SessionValidationFilter(RequestMatcher protectedRequests, Clock clock, ObjectMapper objectMapper) {
+    public SessionValidationFilter(RequestMatcher protectedRequests, Clock clock, ObjectMapper objectMapper,
+                                   JdbcTemplate jdbc) {
         this.protectedRequests = protectedRequests;
         this.clock = clock;
         this.objectMapper = objectMapper;
+        this.jdbc = jdbc;
     }
 
     // 仅检查受保护接口，允许匿名会话获取令牌和登录。
@@ -78,6 +82,19 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
                     "SESSION_EXPIRED", "登录已过期，请重新登录。", ErrorResponses.requestId(request));
             return;
         }
+        try {
+            SessionPrincipal principal = (SessionPrincipal) authentication.getPrincipal();
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS (SELECT FROM platform_user WHERE id = ? AND enabled AND auth_version = ?)
+                    """, Boolean.class, principal.getUserId(), principal.getAuthVersion()))) {
+                rejectSession(request.getSession(false), request, response);
+                return;
+            }
+        } catch (DataAccessException | TransactionException failure) {
+            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_SERVICE_UNAVAILABLE,
+                    "ACCOUNT_STATUS_READ_FAILED", "暂时无法读取账号状态，请重试。", ErrorResponses.requestId(request));
+            return;
+        }
         request.setAttribute("expiresAt", expiresAt);
         chain.doFilter(request, response);
     }
@@ -86,8 +103,14 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
     private void rejectSession(HttpSession session, HttpServletRequest request, HttpServletResponse response)
             throws IOException {
         if (session != null) {
-            session.invalidate();
+            try {
+                session.invalidate();
+            } catch (DataAccessException | TransactionException failure) {
+                LOGGER.warn("SESSION_CLEANUP_FAILED request_id={} exception_type={}",
+                        ErrorResponses.requestId(request), failure.getClass().getSimpleName());
+            }
         }
+        SecurityContextHolder.clearContext();
         ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
                 "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
     }

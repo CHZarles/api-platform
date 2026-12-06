@@ -36,7 +36,8 @@ public class PlatformUserDetailsService implements UserDetailsService {
                 throw new UsernameNotFoundException("unknown user");
             }
             PlatformUser user = users.get(0);
-            return new PlatformUserPrincipal(user.getId(), user.getUsername(), user.getPasswordHash(), user.getRole());
+            return new PlatformUserPrincipal(user.getId(), user.getUsername(), user.getPasswordHash(), user.getRole(),
+                    user.isEnabled(), user.getAuthVersion());
         } catch (UsernameNotFoundException ex) {
             throw ex;                              // 用户名不存在：原样抛出，映射为 401。
         } catch (RuntimeException ex) {
@@ -49,5 +50,12 @@ public class PlatformUserDetailsService implements UserDetailsService {
         return jdbcTemplate.update("""
                 UPDATE platform_user SET password_hash = ? WHERE id = ? AND password_hash = ?
                 """, newHash, user.getId(), user.getPassword()) == 1;
+    }
+
+    // 最终检查只比较原版本，不把并发变更后的新版本赋给旧凭证。
+    public boolean isAuthenticationCurrent(PlatformUserPrincipal user) {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject("""
+                SELECT EXISTS (SELECT FROM platform_user WHERE id = ? AND enabled AND auth_version = ?)
+                """, Boolean.class, user.getId(), user.getAuthVersion()));
     }
 }

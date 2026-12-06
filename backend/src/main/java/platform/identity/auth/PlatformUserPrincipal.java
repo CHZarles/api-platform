@@ -15,13 +15,18 @@ public final class PlatformUserPrincipal implements UserDetails {
     private final String username;
     private final String password;
     private final Role role;
+    private final boolean enabled;
+    private final long authVersion;
 
     // 用查库得到的用户信息构造当前用户对象，认证流程后续会使用这些数据。
-    public PlatformUserPrincipal(Long id, String username, String password, Role role) {
+    public PlatformUserPrincipal(Long id, String username, String password, Role role,
+                                 boolean enabled, long authVersion) {
         this.id = id;
         this.username = username;
         this.password = password;
         this.role = role;
+        this.enabled = enabled;
+        this.authVersion = authVersion;
     }
 
     // 用户 ID（数据库主键）。
@@ -70,9 +75,14 @@ public final class PlatformUserPrincipal implements UserDetails {
         return true;
     }
 
-    // 账号已启用：返回 true 表示不限制，账号始终可用。
+    // Spring Security 在密码验证前拒绝已禁用账号。
     @Override
     public boolean isEnabled() {
-        return true;
+        return enabled;
+    }
+
+    // 返回本次凭证读取时的认证版本，不能用后来读取的版本替换。
+    public long getAuthVersion() {
+        return authVersion;
     }
 }

@@ -91,3 +91,39 @@ include::{snippets}/create-user-failed/http-response.adoc[]
 
 include::{snippets}/create-user-outcome-unknown/http-request.adoc[]
 include::{snippets}/create-user-outcome-unknown/http-response.adoc[]
+
+== 查询用户列表
+
+使用管理员会话读取按 ID 排序的账号及启用状态。`HEAD` 使用同一权限规则，响应体为空。
+
+include::{snippets}/list-users/http-request.adoc[]
+include::{snippets}/list-users/http-response.adoc[]
+
+== 禁用账号
+
+使用管理员 Cookie 和当前 CSRF 令牌提交 `enabled=false`。不能禁用自己。
+事务提交后目标的全部旧会话失去访问资格；其他用户的会话仍使用原截止时间。
+
+include::{snippets}/disable-user/http-request.adoc[]
+include::{snippets}/disable-user/http-response.adoc[]
+
+=== 旧会话被拒绝
+
+客户端收到 `AUTHENTICATION_REQUIRED` 后重新登录。账号禁用期间登录返回 `INVALID_CREDENTIALS`。
+
+include::{snippets}/me-disabled-session/http-request.adoc[]
+include::{snippets}/me-disabled-session/http-response.adoc[]
+
+== 重新启用账号
+
+提交 `enabled=true` 后用户必须重新登录，旧会话不会恢复。
+状态已等于请求值时不撤销会话；若中间有其他状态操作，迟到请求仍按当前状态执行。
+
+include::{snippets}/enable-user/http-request.adoc[]
+include::{snippets}/enable-user/http-response.adoc[]
+
+=== 状态写入失败或结果未知
+
+`ACCOUNT_STATUS_UPDATE_FAILED` 表示本次未完成，可稍后手动重试。
+`ACCOUNT_STATUS_OUTCOME_UNKNOWN` 或未收到响应时，先查询用户列表核对当前状态，禁止自动重发写请求。
+查询只反映读取时的状态，不能证明哪次请求产生该结果。

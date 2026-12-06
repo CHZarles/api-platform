@@ -1,0 +1,165 @@
+package platform.identity;
+
+import java.net.CookieManager;
+import java.net.CookiePolicy;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+// 用 #2 的真实旧程序写入会话，再用当前程序迁移、恢复和撤销。
+@Testcontainers
+class LegacySessionCompatibilityTests {
+
+    private static final String BASELINE = "98b1144a3e97f5a6cbcbee4b9699858bf3c8d361";
+    private static final String PASSWORD = "legacy-session-test-password";
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @Container
+    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
+
+    @Test
+    // 旧 Cookie 在迁移后保持身份和期限，禁用后失去访问资格。
+    void cookiesWrittenByIssueTwoSurviveMigrationUntilUserIsDisabled() throws Exception {
+        Path directory = Path.of("target", "legacy-session-fixture").toAbsolutePath();
+        Files.createDirectories(directory);
+        Path archive = directory.resolve("baseline.tar");
+        Path repository = Path.of("").toAbsolutePath().getParent();
+        run(repository, directory.resolve("archive.log"), List.of("git", "archive", "--format=tar",
+                "--output=" + archive, BASELINE, "backend"));
+        run(repository, directory.resolve("extract.log"), List.of("tar", "-xf", archive.toString(), "-C", directory.toString()));
+        run(directory.resolve("backend"), directory.resolve("build.log"), List.of("./mvnw", "-q", "-DskipTests",
+                "-Dasciidoctor.skip=true", "package"));
+
+        Path oldLog = directory.resolve("application.log");
+        var command = new java.util.ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-jar", directory.resolve("backend/target/identity-0.1.0.jar").toString(), "--server.port=0"));
+        command.addAll(List.of(arguments()));
+        Process old = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(oldLog.toFile()).start();
+        try (var admin = browser(); var target = browser()) {
+            JsonNode adminIdentity;
+            JsonNode targetIdentity;
+            String adminCookie;
+            String targetCookie;
+            String targetId;
+            try {
+                int port = waitForPort(old, oldLog);
+                var login = login(admin, port, "admin");
+                assertThat(login.statusCode()).isEqualTo(200);
+                adminIdentity = mapper.readTree(login.body());
+                adminCookie = cookie(admin);
+                var create = post(admin, port, "/api/admin/users", "POST", "application/json",
+                        "{\"username\":\"legacy-user\",\"password\":\"" + PASSWORD + "\"}");
+                assertThat(create.statusCode()).isEqualTo(201);
+                targetId = mapper.readTree(create.body()).path("id").asText();
+                var signedIn = login(target, port, "legacy-user");
+                assertThat(signedIn.statusCode()).isEqualTo(200);
+                targetIdentity = mapper.readTree(signedIn.body());
+                targetCookie = cookie(target);
+            } finally {
+                old.destroy();
+                if (!old.waitFor(10, TimeUnit.SECONDS)) {
+                    old.destroyForcibly().waitFor();
+                }
+            }
+
+            try (var app = new SpringApplicationBuilder(IdentityApplication.class).registerShutdownHook(false)
+                    .properties("server.port=0").run(arguments()); var raw = HttpClient.newHttpClient()) {
+                int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+                assertThat(mapper.readTree(get(raw, port, "/api/auth/me", adminCookie).body())).isEqualTo(adminIdentity);
+                assertThat(mapper.readTree(get(raw, port, "/api/auth/me", targetCookie).body())).isEqualTo(targetIdentity);
+                assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
+                        "{\"enabled\":false}").statusCode()).isEqualTo(200);
+                var rejected = get(raw, port, "/api/auth/me", targetCookie);
+                assertThat(rejected.statusCode()).isEqualTo(401);
+                assertThat(mapper.readTree(rejected.body()).path("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
+                assertThat(mapper.readTree(get(raw, port, "/api/auth/me", adminCookie).body())).isEqualTo(adminIdentity);
+            }
+        }
+    }
+
+    // 旧基线固定在已合并的 #2，不依赖机器上预先存在的 JAR 或临时目录。
+    private void run(Path directory, Path log, List<String> command) throws Exception {
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
+                .redirectOutput(log.toFile()).start();
+        if (!process.waitFor(120, TimeUnit.SECONDS)) {
+            process.destroyForcibly().waitFor();
+            throw new AssertionError("legacy fixture command timed out: " + log);
+        }
+        assertThat(process.exitValue()).as("legacy fixture command; see %s", log).isZero();
+    }
+
+    // 旧程序使用随机端口，从就绪日志读取实际监听端口。
+    private int waitForPort(Process process, Path log) throws Exception {
+        Instant deadline = Instant.now().plusSeconds(45);
+        Pattern started = Pattern.compile("Tomcat started on port (\\d+)");
+        while (process.isAlive() && Instant.now().isBefore(deadline)) {
+            var match = started.matcher(Files.readString(log));
+            if (match.find()) {
+                return Integer.parseInt(match.group(1));
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("legacy application did not start; see " + log);
+    }
+
+    // 两个版本使用同库与相同初始化账号，避免误测不同环境。
+    private String[] arguments() {
+        return new String[]{"--spring.datasource.url=" + postgres.getJdbcUrl(),
+                "--spring.datasource.username=" + postgres.getUsername(),
+                "--spring.datasource.password=" + postgres.getPassword(), "--bootstrap.admin.username=admin",
+                "--bootstrap.admin.password=" + PASSWORD, "--identity.session.secure-cookie=false"};
+    }
+
+    // 创建各自保存 Cookie 的独立浏览器客户端。
+    private HttpClient browser() {
+        return HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+    }
+
+    // 保留旧程序签发的原始 Cookie，用于升级后的重放。
+    private String cookie(HttpClient browser) {
+        return ((CookieManager) browser.cookieHandler().orElseThrow()).getCookieStore().getCookies().stream()
+                .filter(cookie -> cookie.getName().equals("SESSION")).findFirst().orElseThrow().getValue();
+    }
+
+    // 可显式重放旧 Cookie，也可沿用客户端 Cookie 容器。
+    private HttpResponse<String> get(HttpClient browser, int port, String path, String cookie) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        if (cookie != null) {
+            request.header("Cookie", "SESSION=" + cookie);
+        }
+        return browser.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    // 用固定测试凭证在选定版本的真实登录接口建立会话。
+    private HttpResponse<String> login(HttpClient browser, int port, String username) throws Exception {
+        return post(browser, port, "/api/auth/login", "POST", "application/x-www-form-urlencoded",
+                "username=" + username + "&password=" + PASSWORD);
+    }
+
+    // 每个写请求先取得同一浏览器的 CSRF，再提交指定正文。
+    private HttpResponse<String> post(HttpClient browser, int port, String path, String method, String mediaType,
+                                      String body) throws Exception {
+        var csrf = get(browser, port, "/api/auth/csrf", null);
+        assertThat(csrf.statusCode()).isEqualTo(200);
+        var token = mapper.readTree(csrf.body());
+        return browser.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", mediaType).header(token.path("headerName").asText(), token.path("token").asText())
+                .method(method, HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+}
