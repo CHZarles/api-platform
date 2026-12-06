@@ -15,9 +15,9 @@ test('管理员登录后可刷新恢复身份并退出', async ({ page }) => {
   await page.getByLabel('密码', { exact: true }).fill(password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.getByRole('heading', { name: '控制台' })).toBeVisible()
-  await expect(page.getByText(username, { exact: true })).toBeVisible()
+  await expect(page.locator('dl').getByText(username, { exact: true })).toBeVisible()
   await page.reload()
-  await expect(page.getByText(username, { exact: true })).toBeVisible()
+  await expect(page.locator('dl').getByText(username, { exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: '退出登录' }).click()
   await expect(page.getByRole('heading', { name: '登录' })).toBeVisible()
@@ -59,7 +59,7 @@ test('管理员创建账号后，普通用户可在独立会话登录', async ({
     await expect(colleaguePage.getByRole('form', { name: '创建普通用户' })).toHaveCount(0)
 
     await page.reload()
-    await expect(page.getByText(adminUsername, { exact: true })).toBeVisible()
+    await expect(page.locator('dl').getByText(adminUsername, { exact: true })).toBeVisible()
     await expect(form).toBeVisible()
   } finally {
     await colleague.close()

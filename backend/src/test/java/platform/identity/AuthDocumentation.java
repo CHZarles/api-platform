@@ -57,6 +57,12 @@ final class AuthDocumentation {
         write(name, exchange, session, requestBody, password, mapper);
     }
 
+    // 状态接口只记录布尔值，沿用统一的 Cookie 和令牌脱敏。
+    static void documentStatus(String name, HttpResponse<String> exchange, String session, boolean enabled,
+                               ObjectMapper mapper) throws Exception {
+        write(name, exchange, session, "{\"enabled\":" + enabled + "}", null, mapper);
+    }
+
     private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
                               String password, ObjectMapper mapper) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();

@@ -38,7 +38,8 @@ public class AuthSuccessHandler implements AuthenticationSuccessHandler {
         // 取出认证成功后带完整字段的主体，再生成轻量会话身份。
         PlatformUserPrincipal principal = (PlatformUserPrincipal) authentication.getPrincipal();
         SessionPrincipal sessionPrincipal =
-                new SessionPrincipal(principal.getId(), principal.getUsername(), principal.getRole());
+                new SessionPrincipal(principal.getId(), principal.getUsername(), principal.getRole(),
+                        principal.getAuthVersion());
 
         // 用轻量身份替换认证主体，并覆盖会话里的安全上下文，
         // 避免把密码哈希序列化进会话。

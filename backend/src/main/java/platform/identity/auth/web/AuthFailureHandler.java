@@ -6,6 +6,7 @@ import java.io.IOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.authentication.AuthenticationFailureHandler;
 import org.springframework.stereotype.Component;
@@ -60,7 +61,7 @@ public class AuthFailureHandler implements AuthenticationFailureHandler {
             return;
         }
         // 用户名或密码错误（401）。
-        if (exception instanceof BadCredentialsException) {
+        if (exception instanceof BadCredentialsException || exception instanceof DisabledException) {
             ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
                     "INVALID_CREDENTIALS", "用户名或密码错误", requestId(request));
             return;

@@ -35,6 +35,12 @@ public class PlatformUser {
     @Column(name = "role", nullable = false, length = 16)
     private Role role;
 
+    @Column(name = "enabled", nullable = false)
+    private boolean enabled = true;
+
+    @Column(name = "auth_version", nullable = false)
+    private long authVersion;
+
     // JPA 需要这个无参构造器；用 protected 修饰，只让 JPA 使用它。
     protected PlatformUser() {
     }
@@ -61,5 +67,15 @@ public class PlatformUser {
 
     public Role getRole() {
         return role;
+    }
+
+    // 返回账号当前是否允许登录。
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    // 返回账号安全状态版本，供登录和旧会话核对。
+    public long getAuthVersion() {
+        return authVersion;
     }
 }

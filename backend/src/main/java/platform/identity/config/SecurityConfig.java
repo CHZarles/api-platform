@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -16,6 +17,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.NegatedRequestMatcher;
 import org.springframework.session.web.http.CookieSerializer;
 import org.springframework.session.web.http.DefaultCookieSerializer;
 import platform.identity.auth.PasswordUpgradeAuthenticationProvider;
@@ -54,26 +56,27 @@ public class SecurityConfig {
                                                    ApiAuthenticationEntryPoint entryPoint,
                                                    ApiAccessDeniedHandler accessDeniedHandler,
                                                    AuthenticationManager authenticationManager,
-                                                   Clock clock, ObjectMapper objectMapper) throws Exception {
+                                                   Clock clock, ObjectMapper objectMapper, JdbcTemplate jdbc) throws Exception {
         LoginAuthenticationFilter loginFilter = new LoginAuthenticationFilter(authenticationManager);
         loginFilter.setAuthenticationSuccessHandler(successHandler);
         loginFilter.setAuthenticationFailureHandler(failureHandler);
-        SessionValidationFilter sessionValidation = new SessionValidationFilter(new OrRequestMatcher(
-                PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/api/auth/me"),
-                PathPatternRequestMatcher.pathPattern(HttpMethod.HEAD, "/api/auth/me"),
-                PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/auth/logout"),
-                PathPatternRequestMatcher.pathPattern(HttpMethod.POST, "/api/admin/users")),
-                clock, objectMapper);
+        var publicRequests = new OrRequestMatcher(
+                PathPatternRequestMatcher.pathPattern("/api/auth/csrf"),
+                PathPatternRequestMatcher.pathPattern("/api/auth/login"),
+                PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/docs/"),
+                PathPatternRequestMatcher.pathPattern(HttpMethod.GET, "/docs/index.html"),
+                PathPatternRequestMatcher.pathPattern(HttpMethod.HEAD, "/docs/"),
+                PathPatternRequestMatcher.pathPattern(HttpMethod.HEAD, "/docs/index.html"));
+        SessionValidationFilter sessionValidation = new SessionValidationFilter(
+                new NegatedRequestMatcher(publicRequests), clock, objectMapper, jdbc);
 
         http
                 // 启用 CSRF 防护，令牌保存在会话里（默认方式）。
                 .csrf(csrf -> {
                 })
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/csrf", "/api/auth/login").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/docs/", "/docs/index.html").permitAll()
-                        .requestMatchers(HttpMethod.HEAD, "/docs/", "/docs/index.html").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/admin/users").hasRole("ADMIN")
+                        .requestMatchers(publicRequests).permitAll()
+                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .addFilterBefore(sessionValidation, CsrfFilter.class)
                 .addFilterAt(loginFilter, UsernamePasswordAuthenticationFilter.class)

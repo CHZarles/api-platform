@@ -13,12 +13,19 @@ public final class SessionPrincipal implements Serializable {
     private final Long userId;
     private final String username;
     private final Role role;
+    private final long authVersion;
 
     // 用认证成功后的最小信息构造会话身份。
     public SessionPrincipal(Long userId, String username, Role role) {
+        this(userId, username, role, 0);
+    }
+
+    // 将凭证校验使用的版本写入会话；旧序列化数据的新增基本类型字段默认为 0。
+    public SessionPrincipal(Long userId, String username, Role role, long authVersion) {
         this.userId = userId;
         this.username = username;
         this.role = role;
+        this.authVersion = authVersion;
     }
 
     // 返回用户 ID，用于标记会话属于哪个用户。
@@ -34,5 +41,10 @@ public final class SessionPrincipal implements Serializable {
     // 返回角色，用于权限判断。
     public Role getRole() {
         return role;
+    }
+
+    // 返回登录时的认证版本，用于拒绝安全状态变化后的旧会话。
+    public long getAuthVersion() {
+        return authVersion;
     }
 }

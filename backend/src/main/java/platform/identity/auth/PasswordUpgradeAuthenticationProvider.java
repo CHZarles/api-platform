@@ -23,18 +23,25 @@ public final class PasswordUpgradeAuthenticationProvider extends DaoAuthenticati
     @Override
     protected Authentication createSuccessAuthentication(Object principal, Authentication authentication,
                                                          UserDetails details) {
-        if (!getPasswordEncoder().upgradeEncoding(details.getPassword())) {
-            return super.createSuccessAuthentication(principal, authentication, details);
-        }
         PlatformUserPrincipal user = (PlatformUserPrincipal) details;
-        String password = authentication.getCredentials().toString();
-        String newHash = getPasswordEncoder().encode(password);
-        if (!replacePasswordHashIfUnchanged(user, newHash)) {
-            user = recheckCredentials(user, password);
-            if (getPasswordEncoder().upgradeEncoding(user.getPassword())
-                    && !replacePasswordHashIfUnchanged(user, newHash)) {
-                throw new CredentialUpdateException();
+        if (getPasswordEncoder().upgradeEncoding(details.getPassword())) {
+            String password = authentication.getCredentials().toString();
+            String newHash = getPasswordEncoder().encode(password);
+            if (!replacePasswordHashIfUnchanged(user, newHash)) {
+                user = recheckCredentials(user, password);
+                if (getPasswordEncoder().upgradeEncoding(user.getPassword())
+                        && !replacePasswordHashIfUnchanged(user, newHash)) {
+                    throw new CredentialUpdateException();
+                }
             }
+        }
+        // 在过滤器成功路径写入安全上下文或轮换会话之前复查，失败不产生新身份。
+        try {
+            if (!users.isAuthenticationCurrent(user)) {
+                throw new BadCredentialsException("Bad credentials");
+            }
+        } catch (DataAccessException | TransactionException exception) {
+            throw new CredentialReadException(exception);
         }
         return super.createSuccessAuthentication(user, authentication, user);
     }
@@ -48,7 +55,8 @@ public final class PasswordUpgradeAuthenticationProvider extends DaoAuthenticati
         } catch (DataAccessException | TransactionException exception) {
             throw new CredentialReadException(exception);
         }
-        if (!previous.getId().equals(current.getId()) || !getPasswordEncoder().matches(password, current.getPassword())) {
+        if (!previous.getId().equals(current.getId()) || !current.isEnabled()
+                || !getPasswordEncoder().matches(password, current.getPassword())) {
             throw new BadCredentialsException("Bad credentials");
         }
         return current;

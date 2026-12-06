@@ -1,6 +1,6 @@
 # API Platform
 
-面向内部用户的独立 API 平台。首版规格和验收进度分别记录在 [Issue #1](https://github.com/CHZarles/api-platform/issues/1) 和 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)。
+面向内部用户的独立 API 平台。首版规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)，登录与开户交付记录见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，账号与角色管理进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
 
 ## 接手与回顾
 
@@ -57,6 +57,90 @@ npm run test:e2e
 
 管理员登录控制台后，在「创建普通用户」表单填写用户名和密码。成功时页面显示新用户名并清空密码。用无痕窗口或另一个浏览器登录新账号，确认控制台显示「普通用户」。回到管理员窗口刷新，确认仍为管理员。端到端测试会在上述独立测试库创建一个随机用户名的普通用户，请使用测试库运行。
 
+### 网页禁用与重新启用
+
+1. 管理员登录后，在「用户管理」查看账号列表。新建账号后点击「刷新用户列表」。自己的禁用按钮不可操作。
+2. 在两个独立浏览器会话中登录同一普通用户，确认都没有用户管理区域。在管理员页面禁用该用户，再刷新第一个普通用户页面，应返回登录页；禁用期间登录应被拒绝。
+3. 管理员重新启用该用户，再刷新禁用期间一直未访问的第二个普通用户页面，仍应返回登录页。用新会话登录应成功。
+4. 列表读取失败时点击「刷新用户列表」。状态操作结果未知时页面会先重新读取列表；若读取仍失败，成功核对前不能再次操作。CSRF 恢复后按提示手动重提，页面不会自动重复写请求。
+
+普通用户已经打开的页面在下一次受保护请求时发现会话失效，不通过轮询即时关闭。自动化入口为[账号状态浏览器测试](frontend/e2e/account-status.spec.ts)和[页面恢复测试](frontend/src/UserManagement.test.tsx)。GitHub Actions 在推送和 PR 时执行后端验证及前端锁定安装、组件测试、类型检查和生产构建；浏览器测试按上面的本地环境步骤运行。
+
+### HTTP 禁用与重新启用复验
+
+本步骤用独立 Cookie 文件验证账号状态接口，不需要前端。账号管理网页的交付进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。完整的并发和故障场景见[切片 1 验收矩阵](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md#验收矩阵)，请求响应参考见[接口契约](docs/api-platform/IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)和运行中的 `/docs/`。
+
+沿用上面的独立测试库与后端启动方式。另开终端，准备 `curl`、`jq`，并设置该测试库中管理员的 `BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD`。按顺序在同一终端执行；任一步未得到预期结果时先停止核对。
+
+1. **登录管理员。** 调整后端地址，取得匿名令牌后登录，再取得登录后写操作使用的令牌。登录响应应包含管理员身份和 `expiresAt`。
+
+```sh
+STATUS_API_URL=http://127.0.0.1:8080
+STATUS_DEMO_DIR="$(mktemp -d)"
+STATUS_DEMO_USERNAME="status-demo-$(date +%s)"
+STATUS_DEMO_PASSWORD=local-status-demo-password
+STATUS_ADMIN_CSRF=$(curl -fsS -c "$STATUS_DEMO_DIR/admin.cookies" \
+  "$STATUS_API_URL/api/auth/csrf" | jq -er '.token')
+curl -fsS -b "$STATUS_DEMO_DIR/admin.cookies" -c "$STATUS_DEMO_DIR/admin.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_ADMIN_CSRF" \
+  --data-urlencode "username=$BOOTSTRAP_ADMIN_USERNAME" \
+  --data-urlencode "password=$BOOTSTRAP_ADMIN_PASSWORD" "$STATUS_API_URL/api/auth/login" | jq .
+STATUS_ADMIN_CSRF=$(curl -fsS -b "$STATUS_DEMO_DIR/admin.cookies" -c "$STATUS_DEMO_DIR/admin.cookies" \
+  "$STATUS_API_URL/api/auth/csrf" | jq -er '.token')
+```
+
+2. **创建目标账号并建立两份独立会话。** 列表中应能找到新账号，`enabled` 为 `true`。两次目标登录响应都应显示普通用户。`dormant.cookies` 对应的会话留到重新启用后再访问。
+
+```sh
+STATUS_TARGET_ID=$(curl -fsS -b "$STATUS_DEMO_DIR/admin.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_ADMIN_CSRF" -H 'Content-Type: application/json' \
+  --data "$(jq -nc --arg username "$STATUS_DEMO_USERNAME" --arg password "$STATUS_DEMO_PASSWORD" \
+    '{username:$username,password:$password}')" "$STATUS_API_URL/api/admin/users" | jq -er '.id')
+curl -fsS -b "$STATUS_DEMO_DIR/admin.cookies" "$STATUS_API_URL/api/admin/users" | jq .
+STATUS_TARGET_CSRF=$(curl -fsS -c "$STATUS_DEMO_DIR/target.cookies" \
+  "$STATUS_API_URL/api/auth/csrf" | jq -er '.token')
+curl -fsS -b "$STATUS_DEMO_DIR/target.cookies" -c "$STATUS_DEMO_DIR/target.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_TARGET_CSRF" \
+  --data-urlencode "username=$STATUS_DEMO_USERNAME" --data-urlencode "password=$STATUS_DEMO_PASSWORD" \
+  "$STATUS_API_URL/api/auth/login" | jq .
+STATUS_DORMANT_CSRF=$(curl -fsS -c "$STATUS_DEMO_DIR/dormant.cookies" \
+  "$STATUS_API_URL/api/auth/csrf" | jq -er '.token')
+curl -fsS -b "$STATUS_DEMO_DIR/dormant.cookies" -c "$STATUS_DEMO_DIR/dormant.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_DORMANT_CSRF" \
+  --data-urlencode "username=$STATUS_DEMO_USERNAME" --data-urlencode "password=$STATUS_DEMO_PASSWORD" \
+  "$STATUS_API_URL/api/auth/login" | jq .
+```
+
+3. **禁用并检查旧会话。** PUT 应返回 `enabled=false`。目标访问当前身份应得到 `401 AUTHENTICATION_REQUIRED`；管理员仍能查询列表。
+
+```sh
+curl -fsS -X PUT -b "$STATUS_DEMO_DIR/admin.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_ADMIN_CSRF" -H 'Content-Type: application/json' \
+  --data '{"enabled":false}' "$STATUS_API_URL/api/admin/users/$STATUS_TARGET_ID/enabled" | jq .
+curl -sS -i -b "$STATUS_DEMO_DIR/target.cookies" -c "$STATUS_DEMO_DIR/target.cookies" \
+  "$STATUS_API_URL/api/auth/me"
+curl -fsS -b "$STATUS_DEMO_DIR/admin.cookies" "$STATUS_API_URL/api/admin/users" | jq .
+```
+
+4. **重新启用并重新登录。** PUT 应返回 `enabled=true`。此前未访问的 `dormant.cookies` 仍得到 `401 AUTHENTICATION_REQUIRED`。使用全新 Cookie 文件登录后，当前身份应恢复为 `200`。
+
+```sh
+curl -fsS -X PUT -b "$STATUS_DEMO_DIR/admin.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_ADMIN_CSRF" -H 'Content-Type: application/json' \
+  --data '{"enabled":true}' "$STATUS_API_URL/api/admin/users/$STATUS_TARGET_ID/enabled" | jq .
+curl -sS -i -b "$STATUS_DEMO_DIR/dormant.cookies" "$STATUS_API_URL/api/auth/me"
+STATUS_FRESH_CSRF=$(curl -fsS -c "$STATUS_DEMO_DIR/fresh.cookies" \
+  "$STATUS_API_URL/api/auth/csrf" | jq -er '.token')
+curl -fsS -b "$STATUS_DEMO_DIR/fresh.cookies" -c "$STATUS_DEMO_DIR/fresh.cookies" \
+  -H "X-CSRF-TOKEN: $STATUS_FRESH_CSRF" \
+  --data-urlencode "username=$STATUS_DEMO_USERNAME" --data-urlencode "password=$STATUS_DEMO_PASSWORD" \
+  "$STATUS_API_URL/api/auth/login" | jq .
+curl -fsS -b "$STATUS_DEMO_DIR/fresh.cookies" "$STATUS_API_URL/api/auth/me" | jq .
+rm -r "$STATUS_DEMO_DIR"
+```
+
+复验会保留一个新建的普通账号，测试库可按需重新创建。此流程只验证 HTTP 主路径；不代表账号管理网页或生产部署已验收。
+
 ### 浏览器重开与重复部署
 
 按[文档构建](#文档构建)生成后端 JAR。使用上面的独立空测试库和前端启动方式。在 `backend` 目录导出数据库与初始化环境变量，然后启动 JAR。
@@ -70,6 +154,8 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 3. 停止后端进程，保留数据库和前端。在后端终端把 `BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD` 改为另一组有效的本地测试值，再次用同一条 `java -jar` 命令启动。刷新原浏览器页面，确认 `/api/auth/me` 返回 `200`，身份和截止时间保持一致。
 4. 在测试库运行 `SELECT id, username, role FROM platform_user ORDER BY id;`，确认只有原管理员一行。在新的浏览器配置中，用原用户名和密码登录，确认进入控制台。
 
+此检查使用尚未执行开户步骤的独立测试库，避免将测试创建的普通账号误判为重复初始化。
+
 ## 文档导航
 
 每个事实只在一个页面定义。其他页面通过链接引用，不在新位置重新解释。
@@ -78,12 +164,13 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 | --- | --- | --- |
 | [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
 | [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
-| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
+| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [账号管理规则](docs/api-platform/IDENTITY-DOMAIN-MODEL.md#账号管理规则) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
 | [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
 | [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
 | [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
-| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) | 本任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
+| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 组件职责、调用顺序、实现选择和未决接线 | 重复的业务规则、契约、测试执行结果 |
+| [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的组件职责、并发顺序和验收矩阵 | 切片验收状态、已实现的接口承诺 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
 
@@ -108,7 +195,16 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 cd backend && ./mvnw clean verify
 ```
 
-HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出和开户生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+macOS 使用 OrbStack 且 Testcontainers 找不到 Docker socket 时，在运行构建的终端先执行：
+
+```sh
+export DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}' "$(docker context show)")"
+export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
+```
+
+HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出、开户、用户列表及账号禁用和重新启用生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+
+账号状态 HTTP 验收包含真实旧版本 Cookie 迁移测试，Git 检出须包含 #2 基线提交 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`；可用 `git cat-file -e 98b1144a3e97f5a6cbcbee4b9699858bf3c8d361^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。该测试在临时目录构建旧应用，再用同一测试库验证新应用迁移；入口见[切片 1 测试数据](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md#首条行为的测试数据)。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。
