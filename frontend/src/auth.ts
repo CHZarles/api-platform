@@ -4,6 +4,7 @@ export type Identity = {
 }
 
 export type Token = { headerName: string; token: string }
+export type Account = Identity['user'] & { enabled: boolean }
 type Field = 'username' | 'password'
 type Problem = { code: string; message: string; errors?: { field: Field; message: string }[] }
 
@@ -39,5 +40,19 @@ export function createAccount(username: string, password: string, csrf: Token) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ username, password }),
+  })
+}
+
+// 读取管理员可见的当前账号状态，供列表展示与结果未知时核对。
+export function listAccounts() {
+  return apiRequest<{ users: Account[] }>('/api/admin/users')
+}
+
+// 以明确的目标状态更新账号，调用方决定何时手动重试。
+export function changeAccountStatus(id: string, enabled: boolean, csrf: Token) {
+  return apiRequest<Account>(`/api/admin/users/${id}/enabled`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
+    body: JSON.stringify({ enabled }),
   })
 }

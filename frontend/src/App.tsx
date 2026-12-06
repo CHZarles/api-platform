@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { AuthError, createAccount, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
+import { UserManagement } from './UserManagement'
 
 function errorCode(error: unknown) {
   return error instanceof AuthError ? error.problem.code : undefined
@@ -155,8 +156,13 @@ export default function App() {
     }
   }
 
+  // 状态操作重新提交时清除上次令牌恢复的提示，避免成功后仍要求重提。
+  function clearManagementNotice() {
+    setNotice('')
+  }
+
   return (
-    <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-5 py-10">
+    <main className={`mx-auto flex min-h-dvh ${admin ? 'max-w-3xl' : 'max-w-md'} flex-col justify-center px-5 py-10`}>
       <p className="mb-4 text-sm font-semibold tracking-wide text-muted-foreground">API Platform</p>
       <section aria-labelledby="page-title" className="space-y-5 rounded-xl border border-input bg-white p-6 shadow-sm sm:p-8">
         <h1 id="page-title" className="text-2xl font-semibold">{identity ? '控制台' : '登录'}</h1>
@@ -168,7 +174,7 @@ export default function App() {
           <>
             {identity && (
               <div className="space-y-5">
-                <dl className="space-y-2 text-sm">
+                <dl aria-label="当前身份" className="space-y-2 text-sm">
                   <div className="flex justify-between gap-4"><dt>用户名</dt><dd className="break-all font-medium">{identity.user.username}</dd></div>
                   <div className="flex justify-between gap-4"><dt>角色</dt><dd>{identity.user.role === 'ADMIN' ? '管理员' : '普通用户'}</dd></div>
                 </dl>
@@ -200,6 +206,8 @@ export default function App() {
               </form>
             )}
             {!csrf && !busy && <Button type="button" onClick={() => void retryToken()}>重试获取验证信息</Button>}
+            {admin && <UserManagement currentUserId={identity.user.id} csrf={csrf}
+              recoverSession={recoverSession} refreshToken={() => loadToken(true, true)} clearNotice={clearManagementNotice} />}
           </>
         )}
       </section>

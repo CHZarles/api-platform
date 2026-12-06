@@ -1,10 +1,10 @@
 # Issue #3 切片 1 实施设计
 
-本文说明管理员查看用户、禁用和重新启用账号的组件接线、关键顺序与测试入口。业务不变量见[领域模型](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，路径和响应见 [HTTP 契约](IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)，迁移和事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-1-迁移和事务设计)。工作分支、HTTP 与网页交付进度、验证结果见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)，手动复验见 [README](../../README.md#http-禁用与重新启用复验)。
+本文说明管理员查看用户、禁用和重新启用账号的组件接线、关键顺序与测试入口。业务不变量见[领域模型](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，路径和响应见 [HTTP 契约](IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)，迁移和事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-1-迁移和事务设计)。工作分支、HTTP 与网页交付进度、验证结果见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)，手动复验见 README 的[网页步骤](../../README.md#网页禁用与重新启用)和 [HTTP 步骤](../../README.md#http-禁用与重新启用复验)。
 
 ## 组件职责
 
-首条交付包含用户列表查询、禁用和重新启用接口，以及旧会话失效。管理员通过列表取得目标 ID，修改状态，并在结果未知时用同一查询核对当前状态。状态接口同时支持 `enabled=false` 和 `enabled=true`。下表给出这条路径的类和数据流。网页在下一步交付；首条交付通过 HTTP 客户端验收。
+切片通过用户列表查询、禁用和重新启用接口实现旧会话失效。管理员通过列表取得目标 ID，修改状态，并在结果未知时用同一查询核对当前状态。状态接口同时支持 `enabled=false` 和 `enabled=true`。下表给出 HTTP 和网页的数据流。
 
 | 类或组件 | 输入、职责和输出 |
 | --- | --- |
@@ -15,8 +15,14 @@
 | [`AccountStatusController`](../../backend/src/main/java/platform/identity/user/AccountStatusController.java)、[`AccountStatusService`](../../backend/src/main/java/platform/identity/user/AccountStatusService.java) | 控制器校验输入并包装列表响应。服务使用 JDBC 投影查询与状态更新。状态写入从服务端已验证的会话取操作人 ID、会话版本和截止时间，与目标 ID、请求值一起传给服务。服务在锁内复核并写入，只在提交确认后返回目标账号字段。 |
 | `AccountCreationController`、`AccountCreationService` | 开户也从已验证会话传入操作人和期限。开户与状态修改使用同一事务锁和操作人复核逻辑，再分别执行各自的写入。 |
 | [`ManagementAuthority`](../../backend/src/main/java/platform/identity/user/ManagementAuthority.java) | 在当前管理事务中取得同一 PostgreSQL 事务锁，再按主库当前状态复核操作人和期限。控制器文件中的 `ManagementFailureHandler` 为开户与状态写入统一转换锁内拒绝响应。 |
+| [`App`](../../frontend/src/App.tsx)、[`UserManagement`](../../frontend/src/UserManagement.tsx) | `App` 保持身份与 CSRF 的现有恢复逻辑，只为管理员挂载管理区域。`UserManagement` 持有列表、加载、写入、待核对、错误及提示状态，成功写入后按返回 ID 更新当前行。新建账号后由用户手动刷新列表。 |
+| [认证客户端](../../frontend/src/auth.ts) | `Account` 复用身份用户字段并增加 `enabled`。`listAccounts` 读取列表，`changeAccountStatus` 发送明确的目标状态与当前 CSRF 令牌；共用现有响应解析及 `AuthError`。 |
 
 [`SecurityConfig`](../../backend/src/main/java/platform/identity/config/SecurityConfig.java) 用同一匿名路径集合配置授权与过滤器范围，其余路由都执行账号状态校验。允许匿名访问的路由保持现有行为。共享登录、会话期限和开户接线见 [#2 实施设计](ISSUE-2-IMPLEMENTATION.md)。管理写入在事务内再次复核固定期限与权限，响应规则见 [HTTP 契约的阶段表](IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)。
+
+### 网页接线与恢复
+
+管理组件挂载时读取列表；加载或写入期间禁止状态操作，写入期间同时禁止刷新，避免读写响应交错覆盖当前行。状态结果未知后只重读列表，读取失败时保留待核对状态，成功读取后才允许用户再次操作。CSRF 错误调用 `App.loadToken`，令牌恢复后等待手动提交；下一次操作清除上次的令牌恢复提示。会话失效交给 `App.recoverSession`，回到登录页并重新取得匿名令牌。账号状态读取故障保留页面供用户重试。具体提示与权限行为以 HTTP 契约为准。
 
 ## 关键顺序
 
@@ -105,7 +111,9 @@ HTTP 自动化使用 Testcontainers PostgreSQL 16、真实应用端口和独立 
 
 ### 网页与部署验收
 
-网页交付时，需要验证管理员查看列表、禁用和重新启用，普通用户不显示管理界面，以及会话失效、CSRF 恢复、列表加载失败和结果未知后的恢复。既有登录与开户浏览器回归不代替这些新增场景。
+[`UserManagement.test.tsx`](../../frontend/src/UserManagement.test.tsx) 通过实际 `App` 和模拟 HTTP 边界验证列表、状态切换、自禁不可操作、普通用户界面、读取失败、CSRF 手动重提、确认回滚、网络断开与结果未知核对、核对失败后禁止写入和会话恢复。
+
+[`account-status.spec.ts`](../../frontend/e2e/account-status.spec.ts) 在真实后端与 PostgreSQL 上通过网页创建用户、禁用及重新启用，并用独立浏览器上下文验证普通用户无管理界面、已访问和未访问的旧会话均失效、新登录成功。[既有登录与开户回归](../../frontend/e2e/auth.spec.ts)继续覆盖原有行为。执行前提及命令见 [README](../../README.md#本地登录验证)。
 
 部署演练需要覆盖停止旧实例、迁移和旧 Cookie 恢复；本地新旧程序兼容测试不代替部署验收。旧版本不支持账号禁用，回退后的限制见[数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-1-迁移和事务设计)。网页、用户复验和部署的实际状态统一记录在 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
 

@@ -17,7 +17,9 @@ afterEach(() => {
 function responses(...replies: Response[]) {
   const fetchMock = vi.fn()
   replies.forEach(reply => fetchMock.mockResolvedValueOnce(reply))
-  vi.stubGlobal('fetch', fetchMock)
+  // 列表初始加载独立于本文件验收的登录、退出和开户交互。
+  vi.stubGlobal('fetch', (path: string, options?: RequestInit) => path === '/api/admin/users' && !options
+    ? Promise.resolve(json({ users: [] })) : fetchMock(path, options))
   render(<App />)
   return fetchMock
 }
