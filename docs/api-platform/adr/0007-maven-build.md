@@ -4,7 +4,7 @@
 
 ## 决策
 
-Java 后端使用 Maven 管理依赖、编译和测试。Maven Wrapper 纳入仓库，使本地开发和 CI 使用项目固定的 Maven 版本，无需依赖机器预装 Maven。具体 Maven 版本在初始化项目时确定。
+Java 后端使用 Maven 管理依赖、编译和测试。Maven Wrapper 纳入仓库，使本地开发和 CI 使用[固定的 Maven 版本](../../../backend/.mvn/wrapper/maven-wrapper.properties)，无需依赖机器预装 Maven。
 
 ## 背景与理由
 
@@ -15,4 +15,4 @@ Java 后端使用 Maven 管理依赖、编译和测试。Maven Wrapper 纳入仓
 
 ## 后续决定
 
-GitHub Actions 已确定为 CI 平台，代码推送和 Pull Request 会触发后端与前端检查；检查范围及首版不自动部署生产的决定见 ADR-0019。Maven 与 Java 的具体版本在项目初始化时确定；CI 缓存、并发策略、分支保护和 Testcontainers 服务等执行细节，以及人工生产部署步骤，在项目初始化或部署准备阶段确定。
+构建命令和 Testcontainers 环境见 [README](../../../README.md#文档构建)，Java 版本与依赖见 [Maven 配置](../../../backend/pom.xml)，CI 及部署边界见 [ADR-0019](0019-github-actions-ci.md)。

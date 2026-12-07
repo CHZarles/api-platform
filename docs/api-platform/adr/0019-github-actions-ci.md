@@ -17,4 +17,4 @@
 
 ## 后续决定
 
-Actions 运行版本、缓存、并发取消策略、分支保护、Testcontainers 所需服务和人工部署步骤，在项目初始化与部署准备阶段确定。
+当前运行版本、缓存及执行命令以[后端工作流](../../../.github/workflows/backend.yml)和[前端工作流](../../../.github/workflows/frontend.yml)为准。浏览器测试目前在本地运行，入口见 [README](../../../README.md#本地登录验证)。并发取消策略、分支保护和人工部署步骤仍待确定。

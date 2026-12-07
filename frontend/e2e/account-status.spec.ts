@@ -50,7 +50,7 @@ test('管理员网页禁用与启用用户，已访问和未访问的旧会话�
     await activePage.getByLabel('用户名').fill(username)
     await activePage.getByLabel('密码', { exact: true }).fill(password)
     await activePage.getByRole('button', { name: '登录', exact: true }).click()
-    await expect(activePage.getByRole('alert')).toHaveText('用户名或密码错误')
+    await expect(activePage.getByRole('alert')).toHaveText('无法登录，请检查用户名、密码或联系管理员')
 
     await row.getByRole('button', { name: '重新启用', exact: true }).click()
     await expect(management.getByRole('status')).toHaveText(`已重新启用用户 ${username}。`)
