@@ -50,9 +50,10 @@ final class AuthDocumentation {
     static void documentJson(String name, HttpResponse<String> exchange, String session, String json,
                              ObjectMapper mapper) throws Exception {
         ObjectNode body = (ObjectNode) mapper.readTree(json);
-        String password = body.path("password").asText();
+        String field = body.has("temporaryPassword") ? "temporaryPassword" : body.has("newPassword") ? "newPassword" : "password";
+        String password = body.path(field).asText();
         assertThat(password).as("original JSON password").isNotEmpty();
-        body.put("password", "REDACTED_PASSWORD");
+        body.put(field, "REDACTED_PASSWORD");
         String requestBody = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(body);
         write(name, exchange, session, requestBody, password, mapper);
     }

@@ -39,7 +39,7 @@ public class AuthSuccessHandler implements AuthenticationSuccessHandler {
         PlatformUserPrincipal principal = (PlatformUserPrincipal) authentication.getPrincipal();
         SessionPrincipal sessionPrincipal =
                 new SessionPrincipal(principal.getId(), principal.getUsername(), principal.getRole(),
-                        principal.getAuthVersion());
+                        principal.getAuthVersion(), principal.mustChangePassword());
 
         // 用轻量身份替换认证主体，并覆盖会话里的安全上下文，
         // 避免把密码哈希序列化进会话。
@@ -58,7 +58,7 @@ public class AuthSuccessHandler implements AuthenticationSuccessHandler {
         // 组装当前用户信息，连同到期时间返回 200。
         UserResponse user = new UserResponse(
                 String.valueOf(principal.getId()), principal.getUsername(), principal.getRole().name());
-        CurrentUserResponse body = new CurrentUserResponse(user, expiresAt);
+        CurrentUserResponse body = new CurrentUserResponse(user, expiresAt, principal.mustChangePassword());
 
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType("application/json");

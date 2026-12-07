@@ -1,8 +1,8 @@
 # 内部身份数据库设计
 
-本文定义数据表、约束、事务和持久化映射。表结构见 [V1 初始化迁移](../../backend/src/main/resources/db/migration/V1__create_platform_user_and_bootstrap_state.sql)、[V2 会话迁移](../../backend/src/main/resources/db/migration/V2__create_spring_session_tables.sql)和 [V3 账号状态迁移](../../backend/src/main/resources/db/migration/V3__add_account_status.sql)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 和 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
+本文定义数据表、约束、事务和持久化映射。表结构见 [V1 初始化迁移](../../backend/src/main/resources/db/migration/V1__create_platform_user_and_bootstrap_state.sql)、[V2 会话迁移](../../backend/src/main/resources/db/migration/V2__create_spring_session_tables.sql)、[V3 账号状态迁移](../../backend/src/main/resources/db/migration/V3__add_account_status.sql)和 [V4 待改密迁移](../../backend/src/main/resources/db/migration/V4__add_must_change_password.sql)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 和 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
 
-数据字典和会话映射描述当前源码及 V1～V3。尚未实施的 V4 字段和事务变化集中在[切片 2 计划](#切片-2-迁移和事务设计)。迁移脚本是实际数据库变更的入口，设计中的 SQL 不会随应用自动执行。
+数据字典和会话映射描述当前源码及 V1～V4。密码写入事务见[切片 2](#切片-2-迁移和事务设计)。迁移脚本是实际数据库变更的入口。
 
 ## 用户表 platform_user
 
@@ -18,6 +18,7 @@
 | role | VARCHAR(16) | Role 枚举 | 否 | 后端显式赋 ADMIN 或 USER | 每个账号恰好一个角色，JPA EnumType.STRING，16 为已确认列长度 |
 | enabled | BOOLEAN | boolean | 否 | 迁移和创建时为 true | 账号是否启用 |
 | auth_version | BIGINT | long | 否 | 迁移和创建时为 0 | 认证状态版本，非负；每次实际状态变更递增 |
+| must_change_password | BOOLEAN | boolean | 否 | 迁移和创建时为 false | 重置后必须先更换密码；与启用状态和角色独立 |
 
 密码输入长度与摘要列容量分别校验。编码器参数变更时，应检查完整编码仍能保存到摘要列。
 
@@ -49,12 +50,13 @@
 | --- | --- | --- |
 | 首个管理员初始化 | INSERT，role 为 ADMIN | 与初始化完成标记在同一事务提交，失败全部回滚 |
 | 管理员创建普通用户 | INSERT，role 为 USER | 提交后才返回成功；唯一约束冲突和事务结果由接口层映射 |
-| 按需升级密码摘要 | 按 id 和旧 password_hash 条件 UPDATE | 避免覆盖并发凭证变更，条件不匹配时按认证流程重新核对 |
+| 按需升级密码摘要 | 按 id、旧 password_hash 和首次 auth_version 条件 UPDATE | 避免覆盖并发凭证变更，条件不匹配时按认证流程重新核对 |
 | 管理员禁用或重新启用账号 | 按 id 更新 enabled 并递增 auth_version | 状态实际改变才写入；与开户共用下文的管理写入事务协议 |
+| 重置或强制改密 | 同时替换摘要、待改密标志并递增 auth_version | 与状态写入共用管理锁；提交后全部原会话失效 |
 
 初始化与创建账号使用相同用户名和密码规则。开户遇到临时数据库故障时，持久化层必须区分已确认回滚和提交结果未知；HTTP 响应与用户恢复动作见[接口契约](IDENTITY-HTTP-API.md#错误及处理顺序)。提交时连接中断本身不足以证明回滚。摘要及密码输入均不出现在普通错误响应或日志中。
 
-摘要更新影响零行时，重新读取账号，核对用户 ID、启用状态和当前摘要。若当前摘要仍接受本次提交的密码且参数已达标，可继续最终认证复查。若仍需升级，以新读取的摘要为条件再试一次。再次发生冲突时按摘要更新失败处理。
+摘要更新影响零行时，重新读取账号，核对用户 ID、启用状态、首次认证版本和当前摘要。仅在版本未变且当前摘要仍接受本次密码时继续最终认证复查。若仍需升级，以新读取的摘要及同一首次版本再试一次。再次发生冲突时按摘要更新失败处理。
 
 ### 切片 1 迁移和事务设计
 
@@ -62,7 +64,7 @@ V3 Flyway 迁移为已有账号设置 `enabled = true`、`auth_version = 0`，�
 
 管理员写入使用 PostgreSQL `READ COMMITTED`，事务超时为 5 秒。在同一物理事务内用独立的第一条 SQL 获取固定的事务级 advisory lock，保留键 `(348345, 1)` 由 `ManagementAuthority` 集中使用。取得锁后先按当前时间复核会话期限，再用后续查询读取操作人和目标的已提交状态。查询使用主库投影，避免使用锁等待前读到的实体。开户也遵守相同协议，按操作人 ID 确认账号仍启用、角色为 `ADMIN` 且与会话版本相同。写入结果按[切片 1 HTTP 契约](IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)映射。
 
-状态修改事务在锁内复核操作人并检查目标存在与自我禁用。当前切片的操作人必须是已启用的 `ADMIN`。只允许禁用其他账号，因此提交后至少还剩操作人一名有效管理员。实际状态变化时仅更新目标的 `enabled` 和 `auth_version` 两列，保留并发密码摘要升级写入的 `password_hash`。在同一事务内获取该次操作的目标账号响应字段，提交确认后才能返回成功。明确拒绝或回滚时，账号和版本保持原值。提交结果未知时，数据库可能已完成更新。锁在提交或回滚时自动释放。切片 2 引入待改密后，管理员重置、禁用及后续授撤权需按扩展后的有效管理员定义在同一锁内检查下限。
+状态修改事务在锁内复核操作人并检查目标存在与自我禁用。操作人必须是已启用、无需改密的 `ADMIN`。只允许禁用其他账号，因此提交后至少还剩操作人一名有效管理员。实际状态变化时仅更新目标的 `enabled` 和 `auth_version` 两列，保留并发密码摘要升级写入的 `password_hash`。在同一事务内获取该次操作的目标账号响应字段，提交确认后才能返回成功。明确拒绝或回滚时，账号和版本保持原值。提交结果未知时，数据库可能已完成更新。锁在提交或回滚时自动释放。后续授撤权也须在同一锁内检查有效管理员下限。
 
 认证读取按用户 ID、`enabled` 和 `auth_version` 查询主库，使用凭证验证时的版本与当前记录比较，不按用户名或 Spring Session 的 principal 索引推断全部会话。受保护请求同样查询主库，不使用可能延迟的只读副本或状态缓存。登录最终复查、会话保存和过滤器的调用顺序见[登录流程](ISSUE-2-IMPLEMENTATION.md#登录流程)，与禁用交错时的处理见[切片 1 关键顺序](ISSUE-3-SLICE-1-DESIGN.md#关键顺序)。
 
@@ -70,15 +72,9 @@ V3 Flyway 迁移为已有账号设置 `enabled = true`、`auth_version = 0`，�
 
 ### 切片 2 迁移和事务设计
 
-本节为计划，尚无 V4 脚本或实体字段。实施时新增 Flyway `V4__add_must_change_password.sql`，执行 `ALTER TABLE platform_user ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE`，保留 V3 的版本及非负约束。
+V4 为存量账号增加默认 `false` 的待改密字段，保留 V3 的版本及非负约束。字段见上方数据字典，`PlatformUser` 映射同名列。禁用后仍可保留待改密状态，无需组合约束或新索引。只有当前摘要占用 `password_hash` 一列。
 
-| 计划字段 | SQL 类型 | Java 类型 | 可空 | 默认值 | 含义 |
-| --- | --- | --- | --- | --- | --- |
-| must_change_password | BOOLEAN | boolean | 否 | false | 当前凭证是否为要求用户更换的临时密码 |
-
-`PlatformUser` 增加同名列映射。启用状态、角色与此列独立，禁用后仍可保留待改密状态，无需组合约束或新索引。只有当前摘要占用 `password_hash` 一列。
-
-`SessionPrincipal` 保留 `serialVersionUID = 1L`，新增基本类型 `boolean mustChangePassword`。V4 前的序列化身份读为 `false`，匹配存量账号。原 `authVersion` 和固定截止时间直接沿用。V4 后的重置照常使这些旧身份版本过时。登录读取的账号、凭证、版本、待改密标志必须来自同一条主库记录。
+`SessionPrincipal` 保留 `serialVersionUID = 1L`，基本类型 `boolean mustChangePassword` 在 V4 前的序列化身份中读为 `false`，匹配存量账号。原 `authVersion` 和固定截止时间直接沿用。V4 后的重置照常使这些旧身份版本过时。登录读取的账号、凭证、版本、待改密标志来自同一条主库记录。升级须先停止旧实例；旧应用不执行待改密限制，不能与新版本混用。
 
 两种密码写入都使用[切片 1 的管理事务协议](#切片-1-迁移和事务设计)。先取得相同 advisory lock，再读主库。开户、禁用、启用及重置在锁内复核操作人时增加 `NOT must_change_password` 条件。有效管理员执行禁用或重置只能作用于其他人，自己的记录在本事务中始终满足有效管理员条件；因此每次成功提交都有这名管理员保底，无需扫描全表计数。对已禁用或待改密管理员的操作也适用这一证明。
 
@@ -111,7 +107,7 @@ V3 Flyway 迁移为已有账号设置 `enabled = true`、`auth_version = 0`，�
 
 ## 会话表与属性表
 
-采用 Spring Session JDBC 自带的会话表和属性表。属性表通过会话主键关联会话表。认证成功时，后端将精简的 `SessionPrincipal`、登录时间 `authenticatedAt` 和固定截止时间 `expiresAt` 写入会话。`SessionPrincipal` 包含用户 ID、用户名、角色和认证版本 `authVersion`。不保存完整 JPA 实体、密码原文或密码摘要。与 #2 已有序列化会话的兼容方式见[切片 1 迁移设计](#切片-1-迁移和事务设计)。
+采用 Spring Session JDBC 自带的会话表和属性表。属性表通过会话主键关联会话表。认证成功时，后端将精简的 `SessionPrincipal`、登录时间 `authenticatedAt` 和固定截止时间 `expiresAt` 写入会话。`SessionPrincipal` 包含用户 ID、用户名、角色、认证版本 `authVersion` 和待改密标志 `mustChangePassword`。不保存完整 JPA 实体、密码原文或密码摘要。与已有序列化会话的兼容方式见[切片 1](#切片-1-迁移和事务设计)及[切片 2](#切片-2-迁移和事务设计)。
 
 `SessionPrincipal` 使用 Spring Session 默认 Java 序列化，并声明固定 `serialVersionUID`。`expiresAt` 为 `authenticatedAt` 加 12 小时，后续请求沿用登录时写入的值。无法反序列化或属性无效的会话不得产生认证身份，按接口契约失败关闭。
 

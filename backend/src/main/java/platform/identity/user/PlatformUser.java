@@ -41,6 +41,9 @@ public class PlatformUser {
     @Column(name = "auth_version", nullable = false)
     private long authVersion;
 
+    @Column(name = "must_change_password", nullable = false)
+    private boolean mustChangePassword;
+
     // JPA 需要这个无参构造器；用 protected 修饰，只让 JPA 使用它。
     protected PlatformUser() {
     }
@@ -77,5 +80,10 @@ public class PlatformUser {
     // 返回账号安全状态版本，供登录和旧会话核对。
     public long getAuthVersion() {
         return authVersion;
+    }
+
+    // 返回账号是否必须先更换管理员设置的密码。
+    public boolean mustChangePassword() {
+        return mustChangePassword;
     }
 }

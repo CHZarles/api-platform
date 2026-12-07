@@ -78,7 +78,8 @@ public class AuthController {
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType("application/json");
         response.setCharacterEncoding("UTF-8");
-        objectMapper.writeValue(response.getWriter(), new CurrentUserResponse(user, expiresAt));
+        objectMapper.writeValue(response.getWriter(), new CurrentUserResponse(user, expiresAt,
+                sessionPrincipal.mustChangePassword()));
     }
 
     // POST /api/auth/logout：确认会话撤销后返回 204，撤销结果未确认时返回 503。

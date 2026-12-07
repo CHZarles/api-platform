@@ -1,11 +1,12 @@
 export type Identity = {
   user: { id: string; username: string; role: 'ADMIN' | 'USER' }
   expiresAt: string
+  mustChangePassword: boolean
 }
 
 export type Token = { headerName: string; token: string }
 export type Account = Identity['user'] & { enabled: boolean }
-type Field = 'username' | 'password'
+type Field = 'username' | 'password' | 'temporaryPassword' | 'newPassword'
 type Problem = { code: string; message: string; errors?: { field: Field; message: string }[] }
 
 export class AuthError extends Error {
@@ -54,5 +55,23 @@ export function changeAccountStatus(id: string, enabled: boolean, csrf: Token) {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ enabled }),
+  })
+}
+
+// 管理员指定临时密码，服务端同时撤销目标全部旧会话。
+export function resetPassword(id: string, temporaryPassword: string, csrf: Token) {
+  return apiRequest<void>(`/api/admin/users/${id}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
+    body: JSON.stringify({ temporaryPassword }),
+  })
+}
+
+// 待改密身份设置自己的新密码，成功后必须重新登录。
+export function changePassword(newPassword: string, csrf: Token) {
+  return apiRequest<void>('/api/auth/change-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
+    body: JSON.stringify({ newPassword }),
   })
 }

@@ -41,10 +41,10 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
         this.jdbc = jdbc;
     }
 
-    // 仅检查受保护接口，允许匿名会话获取令牌和登录。
+    // 登录额外检查残留待改密会话，其他匿名入口沿用原行为。
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        return !protectedRequests.matches(request);
+        return !protectedRequests.matches(request) && !isLogin(request);
     }
 
     // 在 CSRF 检查前验证认证身份和截止时间，通过后把截止时间交给后续处理。
@@ -73,11 +73,20 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
                     "SESSION_READ_FAILED", "暂时无法读取登录状态，请重试。", requestId);
             return;
         }
+        if (isLogin(request) && !(authentication != null
+                && authentication.getPrincipal() instanceof SessionPrincipal principal
+                && principal.mustChangePassword())) {
+            chain.doFilter(request, response);
+            return;
+        }
         if (expiresAt == null) {
             rejectSession(authentication == null ? null : request.getSession(false), request, response);
             return;
         }
         if (!clock.instant().isBefore(expiresAt)) {
+            if (isLogin(request)) {
+                clearSession(request.getSession(false), request);
+            }
             ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
                     "SESSION_EXPIRED", "登录已过期，请重新登录。", ErrorResponses.requestId(request));
             return;
@@ -102,6 +111,18 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
     // 撤销无法使用的会话，由 Spring Session 清除对应 Cookie，并返回重新登录提示。
     private void rejectSession(HttpSession session, HttpServletRequest request, HttpServletResponse response)
             throws IOException {
+        clearSession(session, request);
+        ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
+                "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
+    }
+
+    // 识别需要在密码认证前处理残留受限身份的登录入口。
+    private boolean isLogin(HttpServletRequest request) {
+        return request.getMethod().equals("POST") && request.getServletPath().equals("/api/auth/login");
+    }
+
+    // 无效会话清理失败时仍拒绝访问；账号版本是撤销的权威依据。
+    private void clearSession(HttpSession session, HttpServletRequest request) {
         if (session != null) {
             try {
                 session.invalidate();
@@ -111,7 +132,5 @@ public final class SessionValidationFilter extends OncePerRequestFilter {
             }
         }
         SecurityContextHolder.clearContext();
-        ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
-                "AUTHENTICATION_REQUIRED", "请先登录。", ErrorResponses.requestId(request));
     }
 }

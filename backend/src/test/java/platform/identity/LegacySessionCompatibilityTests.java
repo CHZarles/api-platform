@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -26,22 +28,27 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Testcontainers
 class LegacySessionCompatibilityTests {
 
-    private static final String BASELINE = "98b1144a3e97f5a6cbcbee4b9699858bf3c8d361";
     private static final String PASSWORD = "legacy-session-test-password";
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Container
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
 
-    @Test
-    // 旧 Cookie 在迁移后保持身份和期限，禁用后失去访问资格。
-    void cookiesWrittenByIssueTwoSurviveMigrationUntilUserIsDisabled() throws Exception {
-        Path directory = Path.of("target", "legacy-session-fixture").toAbsolutePath();
+    @ParameterizedTest
+    @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d"})
+    // #2 和切片1的旧 Cookie 均保持原身份和期限，禁用及重置仍撤销旧版本。
+    void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP SCHEMA public CASCADE");
+            statement.execute("CREATE SCHEMA public");
+        }
+        Path directory = Path.of("target", "legacy-session-fixture", baseline.substring(0, 7)).toAbsolutePath();
         Files.createDirectories(directory);
         Path archive = directory.resolve("baseline.tar");
         Path repository = Path.of("").toAbsolutePath().getParent();
         run(repository, directory.resolve("archive.log"), List.of("git", "archive", "--format=tar",
-                "--output=" + archive, BASELINE, "backend"));
+                "--output=" + archive, baseline, "backend"));
         run(repository, directory.resolve("extract.log"), List.of("tar", "-xf", archive.toString(), "-C", directory.toString()));
         run(directory.resolve("backend"), directory.resolve("build.log"), List.of("./mvnw", "-q", "-DskipTests",
                 "-Dasciidoctor.skip=true", "package"));
@@ -62,14 +69,22 @@ class LegacySessionCompatibilityTests {
                 var login = login(admin, port, "admin");
                 assertThat(login.statusCode()).isEqualTo(200);
                 adminIdentity = mapper.readTree(login.body());
+                ((tools.jackson.databind.node.ObjectNode) adminIdentity).put("mustChangePassword", false);
                 adminCookie = cookie(admin);
                 var create = post(admin, port, "/api/admin/users", "POST", "application/json",
                         "{\"username\":\"legacy-user\",\"password\":\"" + PASSWORD + "\"}");
                 assertThat(create.statusCode()).isEqualTo(201);
                 targetId = mapper.readTree(create.body()).path("id").asText();
+                if (baseline.startsWith("43220fe")) {
+                    assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
+                            "{\"enabled\":false}").statusCode()).isEqualTo(200);
+                    assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
+                            "{\"enabled\":true}").statusCode()).isEqualTo(200);
+                }
                 var signedIn = login(target, port, "legacy-user");
                 assertThat(signedIn.statusCode()).isEqualTo(200);
                 targetIdentity = mapper.readTree(signedIn.body());
+                ((tools.jackson.databind.node.ObjectNode) targetIdentity).put("mustChangePassword", false);
                 targetCookie = cookie(target);
             } finally {
                 old.destroy();
@@ -89,6 +104,13 @@ class LegacySessionCompatibilityTests {
                 assertThat(rejected.statusCode()).isEqualTo(401);
                 assertThat(mapper.readTree(rejected.body()).path("code").asText()).isEqualTo("AUTHENTICATION_REQUIRED");
                 assertThat(mapper.readTree(get(raw, port, "/api/auth/me", adminCookie).body())).isEqualTo(adminIdentity);
+                assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
+                        "{\"enabled\":true}").statusCode()).isEqualTo(200);
+                assertThat(login(target, port, "legacy-user").statusCode()).isEqualTo(200);
+                String newCookie = cookie(target);
+                assertThat(post(admin, port, "/api/admin/users/" + targetId + "/reset-password", "POST", "application/json",
+                        "{\"temporaryPassword\":\"legacy-temporary-password\"}").statusCode()).isEqualTo(204);
+                assertThat(get(raw, port, "/api/auth/me", newCookie).statusCode()).isEqualTo(401);
             }
         }
     }

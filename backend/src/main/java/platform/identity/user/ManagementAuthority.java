@@ -21,15 +21,25 @@ class ManagementAuthority {
 
     // 必须在写入的同一物理事务中调用；事务结束时 PostgreSQL 自动释放锁。
     void lockAndCheck(SessionPrincipal actor, Instant expiresAt) {
-        jdbc.queryForList("SELECT pg_advisory_xact_lock(348345, 1)");
-        if (!clock.instant().isBefore(expiresAt)) {
-            throw new Rejected("SESSION_EXPIRED", "登录已过期，请重新登录。");
-        }
+        lockAndCheckExpiry(expiresAt);
         if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT FROM platform_user
-                WHERE id = ? AND enabled AND role = 'ADMIN' AND auth_version = ?)
+                WHERE id = ? AND enabled AND role = 'ADMIN' AND NOT must_change_password AND auth_version = ?)
                 """, Boolean.class, actor.getUserId(), actor.getAuthVersion()))) {
             throw new Rejected("AUTHENTICATION_REQUIRED", "请先登录。");
+        }
+    }
+
+    // 本人改密也取同一把锁，避免与重置、禁用互相覆盖。
+    void lockAndCheckExpiry(Instant expiresAt) {
+        jdbc.queryForList("SELECT pg_advisory_xact_lock(348345, 1)");
+        checkExpiry(expiresAt);
+    }
+
+    // 摘要计算后、真正写入前再次核对固定期限。
+    void checkExpiry(Instant expiresAt) {
+        if (!clock.instant().isBefore(expiresAt)) {
+            throw new Rejected("SESSION_EXPIRED", "登录已过期，请重新登录。");
         }
     }
 

@@ -17,16 +17,24 @@ public final class PlatformUserPrincipal implements UserDetails {
     private final Role role;
     private final boolean enabled;
     private final long authVersion;
+    private final boolean mustChangePassword;
 
     // 用查库得到的用户信息构造当前用户对象，认证流程后续会使用这些数据。
     public PlatformUserPrincipal(Long id, String username, String password, Role role,
                                  boolean enabled, long authVersion) {
+        this(id, username, password, role, enabled, authVersion, false);
+    }
+
+    // 同一条账号记录提供密码、版本和待改密状态，避免混用并发更新前后的身份。
+    public PlatformUserPrincipal(Long id, String username, String password, Role role,
+                                 boolean enabled, long authVersion, boolean mustChangePassword) {
         this.id = id;
         this.username = username;
         this.password = password;
         this.role = role;
         this.enabled = enabled;
         this.authVersion = authVersion;
+        this.mustChangePassword = mustChangePassword;
     }
 
     // 用户 ID（数据库主键）。
@@ -39,10 +47,10 @@ public final class PlatformUserPrincipal implements UserDetails {
         return role;
     }
 
-    // 权限列表：角色 ADMIN 会变成权限 ROLE_ADMIN。
+    // 正常身份把 ADMIN 转为 ROLE_ADMIN；待改密身份不授予业务权限。
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        return List.of(new SimpleGrantedAuthority("ROLE_" + role.name()));
+        return mustChangePassword ? List.of() : List.of(new SimpleGrantedAuthority("ROLE_" + role.name()));
     }
 
     // 密码哈希，只在认证流程里临时使用，不会写进会话。
@@ -84,5 +92,10 @@ public final class PlatformUserPrincipal implements UserDetails {
     // 返回本次凭证读取时的认证版本，不能用后来读取的版本替换。
     public long getAuthVersion() {
         return authVersion;
+    }
+
+    // 待改密用户可以验证密码，但不能获得正常业务权限。
+    public boolean mustChangePassword() {
+        return mustChangePassword;
     }
 }

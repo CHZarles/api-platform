@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { AuthError, createAccount, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
+import { AuthError, changePassword, createAccount, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { UserManagement } from './UserManagement'
@@ -21,11 +21,14 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [passwordNeedsCheck, setPasswordNeedsCheck] = useState(false)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [uncertainUsernames, setUncertainUsernames] = useState<string[]>([])
-  const admin = identity?.user.role === 'ADMIN'
+  const restricted = identity?.mustChangePassword === true
+  const admin = identity?.user.role === 'ADMIN' && !restricted
 
   async function loadToken(signedIn: boolean, afterRefresh = false) {
     setCsrf(null)
@@ -87,7 +90,11 @@ export default function App() {
     } catch (failure) {
       if (errorCode(failure) === 'CSRF_TOKEN_INVALID') {
         await loadToken(admin, true)
-      } else if (admin && await recoverSession(failure)) {
+      } else if (!admin && errorCode(failure) === 'PASSWORD_CHANGE_REQUIRED') {
+        // Cookie 可能已在上次登录保存；只读恢复真实身份，不自动重发凭证。
+        setPassword('')
+        await restoreIdentity()
+      } else if (await recoverSession(failure)) {
         return
       } else if (admin && (!(failure instanceof AuthError) || failure.problem.code === 'ACCOUNT_CREATE_OUTCOME_UNKNOWN')) {
         setUncertainUsernames(names => names.includes(username) ? names : [...names, username])
@@ -111,6 +118,8 @@ export default function App() {
     setIdentity(null)
     setUsername('')
     setPassword('')
+    setNewPassword('')
+    setPasswordNeedsCheck(false)
     setFieldErrors({})
     setUncertainUsernames([])
     setNotice(message)
@@ -122,6 +131,61 @@ export default function App() {
       case 'SESSION_EXPIRED': await returnToLogin('登录已过期，请重新登录'); return true
       case 'AUTHENTICATION_REQUIRED': await returnToLogin('登录已失效，请重新登录'); return true
       default: return false
+    }
+  }
+
+  // 结果未知时只读身份核对，单独一次 401 不能证明改密成功。
+  async function checkPasswordOutcome() {
+    setBusy(true)
+    setError('')
+    try {
+      const current = await currentIdentity()
+      if (current.mustChangePassword) {
+        setIdentity(current)
+        setPasswordNeedsCheck(false)
+        setNotice('暂时无法确认上次改密结果。当前仍需设置新密码，可手动重新提交。')
+      } else {
+        await returnToLogin('改密结果尚未确认，请用预期新密码登录核对。')
+      }
+    } catch (failure) {
+      if (errorCode(failure) === 'AUTHENTICATION_REQUIRED' || errorCode(failure) === 'SESSION_EXPIRED') {
+        await returnToLogin('改密结果尚未确认，请用预期新密码登录核对。')
+      } else {
+        setError(errorMessage(failure, '暂时无法核对改密结果，请重试读取。'))
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // 密码只保存在当前表单内存；CSRF 恢复后等待手动重提，未知结果禁止自动写重试。
+  async function submitNewPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!csrf || busy || passwordNeedsCheck) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    setFieldErrors({})
+    try {
+      await changePassword(newPassword, csrf)
+      await returnToLogin('密码已更新，请用新密码重新登录。')
+    } catch (failure) {
+      if (await recoverSession(failure)) return
+      if (errorCode(failure) === 'CSRF_TOKEN_INVALID') {
+        await loadToken(true, true)
+      } else if (!(failure instanceof AuthError) || errorCode(failure) === 'PASSWORD_CHANGE_OUTCOME_UNKNOWN') {
+        setNewPassword('')
+        setPasswordNeedsCheck(true)
+        setNotice('暂时无法确认改密结果，请先核对。')
+        await checkPasswordOutcome()
+      } else {
+        setError(errorMessage(failure, '本次操作未完成，请稍后重试。'))
+        if (failure instanceof AuthError) {
+          setFieldErrors(Object.fromEntries((failure.problem.errors ?? []).map(({ field, message }) => [field, message])))
+        }
+      }
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -165,7 +229,7 @@ export default function App() {
     <main className={`mx-auto flex min-h-dvh ${admin ? 'max-w-3xl' : 'max-w-md'} flex-col justify-center px-5 py-10`}>
       <p className="mb-4 text-sm font-semibold tracking-wide text-muted-foreground">API Platform</p>
       <section aria-labelledby="page-title" className="space-y-5 rounded-xl border border-input bg-white p-6 shadow-sm sm:p-8">
-        <h1 id="page-title" className="text-2xl font-semibold">{identity ? '控制台' : '登录'}</h1>
+        <h1 id="page-title" className="text-2xl font-semibold">{restricted ? '设置新密码' : identity ? '控制台' : '登录'}</h1>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
         {checking ? <p role="status">正在读取登录状态…</p> : checkFailed ? (
@@ -178,7 +242,7 @@ export default function App() {
                   <div className="flex justify-between gap-4"><dt>用户名</dt><dd className="break-all font-medium">{identity.user.username}</dd></div>
                   <div className="flex justify-between gap-4"><dt>角色</dt><dd>{identity.user.role === 'ADMIN' ? '管理员' : '普通用户'}</dd></div>
                 </dl>
-                <Button type="button" disabled={!csrf || busy} onClick={() => void logout()}>退出登录</Button>
+                <Button type="button" disabled={!csrf || busy || passwordNeedsCheck} onClick={() => void logout()}>退出登录</Button>
               </div>
             )}
             {(!identity || admin) && (
@@ -203,6 +267,21 @@ export default function App() {
                   {fieldErrors.password && <p id="password-error" className="text-sm text-destructive">{fieldErrors.password}</p>}
                 </div>
                 <Button type="submit" disabled={!csrf || busy}>{admin ? '创建账号' : '登录'}</Button>
+              </form>
+            )}
+            {restricted && (
+              <form aria-labelledby="page-title" className="space-y-4" onSubmit={submitNewPassword}>
+                <p className="text-sm text-muted-foreground">请设置与临时密码不同的新密码，完成后重新登录。</p>
+                <div className="space-y-2">
+                  <label htmlFor="new-password" className="text-sm font-medium">新密码</label>
+                  <Input id="new-password" type="password" autoComplete="new-password" required value={newPassword}
+                    disabled={busy || passwordNeedsCheck} onChange={event => setNewPassword(event.target.value)}
+                    aria-invalid={!!fieldErrors.newPassword} aria-describedby={fieldErrors.newPassword ? 'new-password-error' : undefined} />
+                  {fieldErrors.newPassword && <p id="new-password-error" className="text-sm text-destructive">{fieldErrors.newPassword}</p>}
+                </div>
+                <Button type="submit" disabled={!csrf || busy || passwordNeedsCheck}>设置新密码</Button>
+                {passwordNeedsCheck && <Button type="button" disabled={busy}
+                  onClick={() => void checkPasswordOutcome()}>重试核对改密结果</Button>}
               </form>
             )}
             {!csrf && !busy && <Button type="button" onClick={() => void retryToken()}>重试获取验证信息</Button>}
