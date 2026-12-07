@@ -161,3 +161,22 @@ include::{snippets}/change-password/http-response.adoc[]
 
 include::{snippets}/new-password-login/http-request.adoc[]
 include::{snippets}/new-password-login/http-response.adoc[]
+
+== 授予管理员角色
+
+管理员只能修改其他账号的角色。明确确认目标和拟设角色后提交；实际变化撤销目标全部旧会话，用户须重新登录。
+同角色请求不增加认证版本或变更记录，禁用和待改密状态保持原值。
+
+include::{snippets}/grant-admin/http-request.adoc[]
+include::{snippets}/grant-admin/http-response.adoc[]
+
+== 撤销管理员角色
+
+管理员权限平等，可以撤销另一人的角色。所有管理写入在同一把事务锁内复核操作人，确保至少保留一名有效管理员。
+角色、认证版本及操作人、目标、前后角色和时间的变更记录在同一事务提交。
+
+include::{snippets}/revoke-admin/http-request.adoc[]
+include::{snippets}/revoke-admin/http-response.adoc[]
+
+`ROLE_UPDATE_FAILED` 表示本次未完成，可手动重试。
+`ROLE_UPDATE_OUTCOME_UNKNOWN` 或响应丢失时只读取用户列表，不自动重发；当前角色不能证明某次历史请求成功。

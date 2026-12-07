@@ -24,7 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// 用 #2 的真实旧程序写入会话，再用当前程序迁移、恢复和撤销。
+// 用三个已交付基线的真实旧程序写入会话，再用当前程序迁移、恢复和撤销。
 @Testcontainers
 class LegacySessionCompatibilityTests {
 
@@ -35,8 +35,9 @@ class LegacySessionCompatibilityTests {
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
 
     @ParameterizedTest
-    @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d"})
-    // #2 和切片1的旧 Cookie 均保持原身份和期限，禁用及重置仍撤销旧版本。
+    @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
+            "6d8f589d699291ef44119beabdbbc7163892a798"})
+    // #2、切片1和切片2的旧 Cookie 保持原身份和期限，状态、角色及密码变化均撤销旧版本。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {
@@ -75,7 +76,7 @@ class LegacySessionCompatibilityTests {
                         "{\"username\":\"legacy-user\",\"password\":\"" + PASSWORD + "\"}");
                 assertThat(create.statusCode()).isEqualTo(201);
                 targetId = mapper.readTree(create.body()).path("id").asText();
-                if (baseline.startsWith("43220fe")) {
+                if (!baseline.startsWith("98b1144")) {
                     assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
                             "{\"enabled\":false}").statusCode()).isEqualTo(200);
                     assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
@@ -98,6 +99,8 @@ class LegacySessionCompatibilityTests {
                 int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
                 assertThat(mapper.readTree(get(raw, port, "/api/auth/me", adminCookie).body())).isEqualTo(adminIdentity);
                 assertThat(mapper.readTree(get(raw, port, "/api/auth/me", targetCookie).body())).isEqualTo(targetIdentity);
+                assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
+                        .queryForObject("SELECT count(*) FROM account_role_change", Long.class)).isZero();
                 assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
                         "{\"enabled\":false}").statusCode()).isEqualTo(200);
                 var rejected = get(raw, port, "/api/auth/me", targetCookie);
@@ -108,6 +111,11 @@ class LegacySessionCompatibilityTests {
                         "{\"enabled\":true}").statusCode()).isEqualTo(200);
                 assertThat(login(target, port, "legacy-user").statusCode()).isEqualTo(200);
                 String newCookie = cookie(target);
+                assertThat(post(admin, port, "/api/admin/users/" + targetId + "/role", "PUT", "application/json",
+                        "{\"role\":\"ADMIN\"}").statusCode()).isEqualTo(200);
+                assertThat(get(raw, port, "/api/auth/me", newCookie).statusCode()).isEqualTo(401);
+                assertThat(login(target, port, "legacy-user").statusCode()).isEqualTo(200);
+                newCookie = cookie(target);
                 assertThat(post(admin, port, "/api/admin/users/" + targetId + "/reset-password", "POST", "application/json",
                         "{\"temporaryPassword\":\"legacy-temporary-password\"}").statusCode()).isEqualTo(204);
                 assertThat(get(raw, port, "/api/auth/me", newCookie).statusCode()).isEqualTo(401);
@@ -115,7 +123,7 @@ class LegacySessionCompatibilityTests {
         }
     }
 
-    // 旧基线固定在已合并的 #2，不依赖机器上预先存在的 JAR 或临时目录。
+    // 从固定的已交付提交构建，不依赖机器上预先存在的 JAR 或临时目录。
     private void run(Path directory, Path log, List<String> command) throws Exception {
         Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
                 .redirectOutput(log.toFile()).start();

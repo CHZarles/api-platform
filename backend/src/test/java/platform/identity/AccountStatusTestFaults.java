@@ -120,7 +120,8 @@ class AccountStatusTestFaults {
     private static boolean isManagement(TransactionExecution transaction) {
         return "account-status".equals(transaction.getTransactionName())
                 || "account-creation".equals(transaction.getTransactionName())
-                || "password-change".equals(transaction.getTransactionName());
+                || "password-change".equals(transaction.getTransactionName())
+                || "account-role".equals(transaction.getTransactionName());
     }
 
     // 从当前 HTTP 请求读取标记，不影响其他并发请求。
@@ -161,7 +162,8 @@ class AccountStatusTestFaults {
                 return result;
             }
             if (marker().equals("write") && (sql.contains("UPDATE platform_user SET enabled")
-                    || sql.contains("UPDATE platform_user SET password_hash"))
+                    || sql.contains("UPDATE platform_user SET password_hash")
+                    || sql.contains("UPDATE platform_user SET role"))
                     || marker().equals("state-read") && sql.contains("SELECT EXISTS (SELECT FROM platform_user")
                     || marker().equals("list-read") && sql.contains("FROM platform_user ORDER BY id")
                     || marker().equals("locked-read") && (sql.contains("role = 'ADMIN'")

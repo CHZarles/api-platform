@@ -64,6 +64,12 @@ final class AuthDocumentation {
         write(name, exchange, session, "{\"enabled\":" + enabled + "}", null, mapper);
     }
 
+    // 角色示例只含公开枚举值，Cookie 和令牌仍走统一脱敏。
+    static void documentRole(String name, HttpResponse<String> exchange, String session, String role,
+                             ObjectMapper mapper) throws Exception {
+        write(name, exchange, session, "{\"role\":\"" + role + "\"}", null, mapper);
+    }
+
     private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
                               String password, ObjectMapper mapper) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();
