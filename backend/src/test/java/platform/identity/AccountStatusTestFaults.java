@@ -119,7 +119,8 @@ class AccountStatusTestFaults {
     // 仅管理事务允许注入提交和开启故障。
     private static boolean isManagement(TransactionExecution transaction) {
         return "account-status".equals(transaction.getTransactionName())
-                || "account-creation".equals(transaction.getTransactionName());
+                || "account-creation".equals(transaction.getTransactionName())
+                || "password-change".equals(transaction.getTransactionName());
     }
 
     // 从当前 HTTP 请求读取标记，不影响其他并发请求。
@@ -130,11 +131,15 @@ class AccountStatusTestFaults {
 
     // 在最终复查前后暂停，或只使本次最终复查读取失败。
     private static Object credentials(InvocationOnMock invocation) throws Throwable {
+        if (invocation.getMethod().getName().equals("replacePasswordHashIfUnchanged")) {
+            if (marker().startsWith("upgrade-before")) gate.pause();
+            return invocation.callRealMethod();
+        }
         if (invocation.getMethod().getName().equals("isAuthenticationCurrent")) {
             if (marker().equals("final-fail")) {
                 throw new DataAccessResourceFailureException("test final authentication read failed");
             }
-            if (marker().equals("final-before")) {
+            if (marker().equals("final-before") || marker().equals("upgrade-after")) {
                 gate.pause();
             }
             Object result = invocation.callRealMethod();
@@ -155,10 +160,12 @@ class AccountStatusTestFaults {
                 gate.pause();
                 return result;
             }
-            if (marker().equals("write") && sql.contains("UPDATE platform_user SET enabled")
+            if (marker().equals("write") && (sql.contains("UPDATE platform_user SET enabled")
+                    || sql.contains("UPDATE platform_user SET password_hash"))
                     || marker().equals("state-read") && sql.contains("SELECT EXISTS (SELECT FROM platform_user")
                     || marker().equals("list-read") && sql.contains("FROM platform_user ORDER BY id")
-                    || marker().equals("locked-read") && sql.contains("role = 'ADMIN'")) {
+                    || marker().equals("locked-read") && (sql.contains("role = 'ADMIN'")
+                    || sql.contains("SELECT password_hash FROM platform_user"))) {
                 throw new DataAccessResourceFailureException("test account database failure");
             }
         }

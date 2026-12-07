@@ -1,8 +1,8 @@
 # Issue #2 实施设计
 
-本页说明登录与开户的组件接线和当前调用顺序，包括 #3 切片 1 对共享认证流程的调整。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，表结构与事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，对外行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。#2 的交付记录见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，账号管理的进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
+本页说明登录与开户的组件接线和当前调用顺序，包括 #3 切片 1、2 对共享认证流程的调整。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，表结构与事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，对外行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。#2 的交付记录见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，账号管理的进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
 
-[切片 2 的计划接线](ISSUE-3-SLICE-2-DESIGN.md#组件接线)描述尚未实现的待改密身份、登录限制和摘要升级版本检查。
+[切片 2 接线](ISSUE-3-SLICE-2-DESIGN.md#组件接线)描述待改密身份、登录限制和密码写入组件。
 
 ## 组件与边界
 
@@ -28,16 +28,16 @@ sequenceDiagram
     participant J as Spring Session JDBC
     B->>S: POST /api/auth/login（表单与 CSRF）
     S->>U: 校验原始用户名和密码
-    U->>P: 查询账号、密码摘要、enabled 与 auth_version
+    U->>P: 查询账号、密码摘要、enabled、auth_version 与待改密标志
     P-->>U: 当前账号与凭证
     U->>U: 检查启用状态，校验密码
     opt 密码正确且摘要需要升级
-        U->>P: 按用户 ID 和旧摘要条件更新
+        U->>P: 按用户 ID、旧摘要和首次认证版本条件更新
         P-->>U: 写入结果或存储异常
         opt 更新影响零行
             U->>P: 重新查询账号和摘要
             P-->>U: 当前账号和摘要或存储异常
-            U->>U: 重新校验提交的密码
+            U->>U: 拒绝版本变化，重新校验提交的密码
             opt 密码仍正确且仍需升级
                 U->>P: 用重读的摘要再执行一次条件更新
                 P-->>U: 写入结果或存储异常
@@ -60,7 +60,7 @@ sequenceDiagram
         S->>J: 保存认证会话
         J->>P: 写入会话与会话属性
         J-->>S: 保存成功
-        S-->>B: 200 身份、expiresAt 与会话 Cookie
+        S-->>B: 200 身份、expiresAt、mustChangePassword 与会话 Cookie
         B->>S: GET /api/auth/me（携带 Cookie）
         S->>J: 读取本次会话
         J->>P: 读取会话与会话属性
@@ -80,7 +80,7 @@ sequenceDiagram
 
 `SessionService` 通过反射取得当前 Spring Session 对象，以便在发送登录响应前保存。保存失败时丢弃当前请求的会话，避免 Spring Session 在写响应时重试。升级 Spring Session 后须复验登录成功及会话保存失败两条路径。
 
-最终认证复查由 `PasswordUpgradeAuthenticationProvider` 在返回认证成功前执行；失败不会进入 Spring Security 的成功会话策略或写入本次身份。摘要更新冲突时，重读路径重新校验密码并采用该次账号快照；最终复查比较这次已验证的版本。切片 2 计划改为始终保留首次版本。图中读取身份以会话未到期为前提；期限和存储故障按 HTTP 契约提前返回。禁用交错边界见[切片 1 关键顺序](ISSUE-3-SLICE-1-DESIGN.md#禁用与登录交错)。
+最终认证复查由 `PasswordUpgradeAuthenticationProvider` 在返回认证成功前执行；失败不会进入 Spring Security 的成功会话策略或写入本次身份。摘要更新冲突时，重读路径先拒绝首次版本变化，再重新校验密码；最终复查始终保留首次版本。图中展示匿名或正常会话的登录；残留待改密 Cookie 在 CSRF 前的检查及恢复见[密码请求顺序](IDENTITY-HTTP-API.md#密码请求的判断顺序)。受限身份由 `PasswordChangeRequiredFilter` 在 CSRF 后、登录及授权前限制访问。禁用交错边界见[切片 1 关键顺序](ISSUE-3-SLICE-1-DESIGN.md#禁用与登录交错)。
 
 ## 已确认的实现选择
 

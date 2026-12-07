@@ -23,7 +23,7 @@
 | [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 共享登录、会话和开户的当前组件接线与调用顺序 | 重复的业务规则、契约、测试执行结果 |
 | [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的当前组件接线、并发顺序和测试入口 | 切片验收状态、已实现的接口承诺 |
-| [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的计划变更、组件接线和验收数据 | 已实现功能的说明、测试执行结果 |
+| [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的当前组件接线、并发顺序和测试入口 | 切片验收状态、重复的业务和接口规则 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
 
@@ -86,6 +86,31 @@ npm run test:e2e
 4. 列表读取失败时点击「刷新用户列表」。状态操作结果未知时页面会先重新读取列表；若读取仍失败，成功核对前不能再次操作。CSRF 恢复后按提示手动重提，页面不会自动重复写请求。
 
 普通用户已经打开的页面在下一次受保护请求时发现会话失效，不通过轮询即时关闭。自动化入口为[账号状态浏览器测试](frontend/e2e/account-status.spec.ts)和[页面恢复测试](frontend/src/UserManagement.test.tsx)。GitHub Actions 在推送和 PR 时执行后端验证及前端锁定安装、组件测试、类型检查和生产构建；浏览器测试按上面的本地环境步骤运行。
+
+### 网页重置密码与强制改密
+
+管理员窗口和用户的无痕窗口必须使用同一个前端地址，并连接同一后端和数据库。机器上有多套验收服务时，先确认两个窗口的地址及 `API_PROXY_TARGET`，避免在一套环境重置、在另一套环境验证。
+
+1. 管理员在「用户管理」选择其他账号的「重置密码」，输入至少 12 个字符且与目标当前密码不同的临时密码，确认后通知用户。旧密码及全部旧会话失效，自己的重置按钮不可操作。
+2. 已登录用户刷新原页面，应回到登录页；旧密码不能登录。用临时密码登录，只显示当前身份、设置新密码和退出。再次刷新仍为改密页，不能进入管理或业务接口。页面不主动推送退出，旧会话在下一次受保护请求时被拒绝。
+3. 设置与临时密码不同的新密码，成功后回登录页。用新密码重新登录才能使用控制台，其他待改密会话和临时密码均失效。
+4. 结果未知时按提示核对，不自动重复操作。密码仅保留在当前表单内存；不会写入浏览器持久存储。
+
+普通浏览器验收沿用上面的 `npm run test:e2e`，覆盖完整流程与原功能。额外验证会话清理故障时，在独立测试库、独立端口启动[测试专用后端](backend/src/test/java/platform/identity/PasswordBrowserFixture.java)。先按本页设置数据库和初始化管理员环境变量，在 `backend` 运行：
+
+```sh
+SESSION_COOKIE_SECURE=false ./mvnw spring-boot:test-run \
+  -Dspring-boot.run.main-class=platform.identity.PasswordBrowserFixture \
+  -Dspring-boot.run.arguments=--server.port=18081
+```
+
+另一个终端设置该测试库的 `E2E_ADMIN_USERNAME` 和 `E2E_ADMIN_PASSWORD`，在 `frontend` 运行：
+
+```sh
+E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
+```
+
+此模式注入一次会话删除失败，验证改密仍成功、残留 Cookie 首次登录被清理、获取新令牌后手动登录成功。故障入口只在测试类路径存在，不进入生产 JAR。迁移及并发 HTTP 入口见[切片 2 验收矩阵](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md#验收数据与断言)。
 
 ### HTTP 禁用与重新启用复验
 
@@ -208,7 +233,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出、开户、用户列表及账号禁用和重新启用生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
-账号状态 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线提交 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`；可用 `git cat-file -e 98b1144a3e97f5a6cbcbee4b9699858bf3c8d361^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。该测试在临时目录构建旧应用，再用同一测试库验证新应用迁移。
+身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361` 和切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证 V4 迁移、原身份及期限保持、禁用与重置撤销会话。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。

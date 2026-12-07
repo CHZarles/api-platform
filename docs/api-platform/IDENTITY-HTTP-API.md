@@ -4,9 +4,7 @@
 
 本文包含 #3 切片 1 的账号列表与状态接口，以及相应的页面交互约定。HTTP、网页和部署的验收进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。业务行为见[账号管理规则](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，本地复验见 [README](../../README.md#http-禁用与重新启用复验)。
 
-[切片 2](#切片-2重置密码与强制改密)定义待实施的密码接口以及登录和当前身份响应的新增字段。
-
-登录、开户与切片 1 章节描述当前契约，切片 2 章节描述计划差异。当前程序的请求响应示例由 HTTP 测试生成并发布在应用 `/docs/`；计划示例仅用于实现和编写断言，实施时须由通过的测试生成对应示例。
+本文同时定义[切片 2](#切片-2重置密码与强制改密)的密码接口和待改密身份。请求响应示例由 HTTP 测试生成并发布在应用 `/docs/`，交付状态由 Issue 记录。
 
 ## 公共响应
 
@@ -18,7 +16,7 @@
 
 ## 第一步：登录、读取身份、退出
 
-当前身份响应由 [`CurrentUserResponse`](../../backend/src/main/java/platform/identity/auth/CurrentUserResponse.java) 定义；计划增加的待改密字段见[切片 2](#切片-2重置密码与强制改密)。
+当前身份响应由 [`CurrentUserResponse`](../../backend/src/main/java/platform/identity/auth/CurrentUserResponse.java) 定义；待改密访问范围见[切片 2](#切片-2重置密码与强制改密)。
 
 | 方法和路径 | 请求 | 成功响应 |
 | --- | --- | --- |
@@ -28,7 +26,7 @@
 | `POST /api/auth/logout` | 携带当前认证会话 Cookie 和 CSRF 头，无请求体 | `204 No Content`，响应体为空。服务端撤销当前会话，通过 `Set-Cookie` 按原名称、域范围及 `Path=/api` 清除会话 Cookie，其他独立会话继续有效。 |
 
 ```json
-{"user":{"id":"42","username":"alice","role":"ADMIN"},"expiresAt":"2026-12-04T00:00:00Z"}
+{"user":{"id":"42","username":"alice","role":"ADMIN"},"expiresAt":"2026-12-04T00:00:00Z","mustChangePassword":false}
 ```
 
 `id` 为字符串，`role` 取 `ADMIN` 或 `USER`。`expiresAt` 是登录时间加 12 小时的 UTC 时间。匿名和已认证会话 Cookie 均使用 `Path=/api` 和 `HttpOnly`，生产 HTTPS 环境同时设置 `Secure`。浏览器向 `/api/auth` 和 `/api/admin` 下的请求自动携带适用的 Cookie。
@@ -86,9 +84,9 @@
 
 ## 切片 2：重置密码与强制改密
 
-以下为计划契约。`POST /api/auth/login` 和 `GET /api/auth/me` 的成功响应都在顶层增加必填布尔值 `mustChangePassword`，与 `user`、`expiresAt` 并列。普通会话返回 `false`，待改密会话返回 `true`。真实角色仍在 `user.role` 中，截止时间仍从本次登录起算。开户、账号列表和启用状态接口沿用切片 1 的响应字段。
+`POST /api/auth/login` 和 `GET /api/auth/me` 的成功响应都在顶层包含必填布尔值 `mustChangePassword`，与 `user`、`expiresAt` 并列。普通会话返回 `false`，待改密会话返回 `true`。真实角色仍在 `user.role` 中，截止时间仍从本次登录起算。开户、账号列表和启用状态接口沿用切片 1 的响应字段。
 
-待改密身份的计划响应示例：
+待改密身份的响应结构示例：
 
 ```json
 {"user":{"id":"43","username":"bob","role":"USER"},"expiresAt":"2026-12-07T00:00:00Z","mustChangePassword":true}
@@ -109,6 +107,7 @@
 
 | 阶段 | 条件与结果 |
 | --- | --- |
+| 登录入口携带待改密身份 | `POST /api/auth/login` 先于 CSRF 和密码认证检查该身份的期限及主库版本。到期优先返回 `401 SESSION_EXPIRED`；未到期但账号消失、禁用或版本过时返回 `401 AUTHENTICATION_REQUIRED`。这两类响应清理原会话和 Cookie，不继续校验所提交的密码。仍有效的待改密身份先检查 CSRF，令牌通过后返回 `403 PASSWORD_CHANGE_REQUIRED`。匿名登录和普通会话登录沿用原入口。 |
 | 受保护请求恢复会话 | 读取故障 `503 SESSION_READ_FAILED`。无有效身份 `401 AUTHENTICATION_REQUIRED`。有效身份到期优先返回 `401 SESSION_EXPIRED`。账号读取故障 `503 ACCOUNT_STATUS_READ_FAILED`。账号消失、禁用或版本过时 `401 AUTHENTICATION_REQUIRED`。 |
 | CSRF 与权限 | 写请求先查令牌，失败 `403 CSRF_TOKEN_INVALID`。再判待改密访问范围或强制改密资格，最后判管理角色。正常普通用户提交重置返回 `403 ADMIN_REQUIRED`。 |
 | HTTP 输入 | 重置先检查路径 ID，沿用状态接口的 `400 INVALID_USER_ID`。两个 POST 随后检查媒体类型（`415 UNSUPPORTED_MEDIA_TYPE`）、查询串和 JSON 结构，最后检查密码长度。 |
@@ -123,6 +122,8 @@
 | --- | --- |
 | 管理员选择目标 | 在用户管理行打开重置表单，显示目标用户名，输入临时密码并确认。自己的重置按钮禁用。提交期间停用表单和列表写入。成功后清空临时值，提示目标用户用临时密码登录。 |
 | 临时密码登录或刷新 | 直接显示当前身份、设置新密码和退出。包括管理员在内，进入此页时不挂载控制台、开户或用户管理组件，也不请求管理列表。令牌失败时可单独重取。改密成功后清空输入和前端身份，显示登录页并重新获取匿名 CSRF，等待手动登录。 |
+| 登录返回 `PASSWORD_CHANGE_REQUIRED` | 清空登录密码，通过 `/api/auth/me` 恢复真实身份并获取当前 CSRF，按身份进入改密页；身份或令牌读取失败沿用对应的手动重试入口，不自动重发登录。 |
+| 改密成功后残留原待改密 Cookie | 当前会话清理失败不改变改密成功的 `204`。若随后直接提交登录得到上述 `401`，登录页清空密码、按错误码提示登录失效或到期，重新获取匿名 CSRF，等待用户重新输入并手动登录，不自动重发登录请求。 |
 | 明确失败 | 字段错误定位到密码输入。确认回滚后提示本次未完成，允许手动提交。令牌失效保留当前表单输入并按[令牌恢复](#错误及处理顺序)手动重提。会话失效或到期回登录页。 |
 | 管理员未收到结果或收到 `PASSWORD_RESET_OUTCOME_UNKNOWN` | 提示“暂时无法确认重置结果”，清空密码。只重读账号列表核对目标和启用状态，读取失败可重试，成功读取前停用列表写入。即使列表读取成功，也保留未知提示。目标用户可在独立会话手动使用预期临时密码登录并核对身份及待改密状态，确认该凭证此刻可用。禁用或其他操作可能使核对无法完成。需要重新指定凭证时，由管理员选择目标、输入新的临时值并确认一次新重置。 |
 | 用户未收到结果或收到 `PASSWORD_CHANGE_OUTCOME_UNKNOWN` | 清空密码，提示结果未知，只用原 Cookie 读 `/api/auth/me`。读取故障时保留待核对状态，只允许重试读取。仍返回本人的待改密身份，可手动重新输入、提交。`401` 回登录页，提示用户手动用预期新密码登录核对。只有新凭证成功登录并返回本人正常身份才能确认它此刻可用。单独一次 `401` 也可能由到期、禁用或另一笔重置产生。 |

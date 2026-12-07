@@ -30,6 +30,7 @@ import platform.identity.auth.web.AuthFailureHandler;
 import platform.identity.auth.web.AuthSuccessHandler;
 import platform.identity.auth.web.LoginAuthenticationFilter;
 import platform.identity.auth.web.SessionValidationFilter;
+import platform.identity.auth.web.PasswordChangeRequiredFilter;
 import tools.jackson.databind.ObjectMapper;
 
 // @Configuration：这个类定义交给 Spring 管理的安全配置。
@@ -79,6 +80,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .addFilterBefore(sessionValidation, CsrfFilter.class)
+                .addFilterAfter(new PasswordChangeRequiredFilter(objectMapper), CsrfFilter.class)
                 .addFilterAt(loginFilter, UsernamePasswordAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(entryPoint)

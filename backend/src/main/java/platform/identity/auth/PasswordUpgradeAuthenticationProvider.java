@@ -56,6 +56,7 @@ public final class PasswordUpgradeAuthenticationProvider extends DaoAuthenticati
             throw new CredentialReadException(exception);
         }
         if (!previous.getId().equals(current.getId()) || !current.isEnabled()
+                || previous.getAuthVersion() != current.getAuthVersion()
                 || !getPasswordEncoder().matches(password, current.getPassword())) {
             throw new BadCredentialsException("Bad credentials");
         }

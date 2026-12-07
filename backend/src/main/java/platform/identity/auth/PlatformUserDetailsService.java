@@ -37,7 +37,7 @@ public class PlatformUserDetailsService implements UserDetailsService {
             }
             PlatformUser user = users.get(0);
             return new PlatformUserPrincipal(user.getId(), user.getUsername(), user.getPasswordHash(), user.getRole(),
-                    user.isEnabled(), user.getAuthVersion());
+                    user.isEnabled(), user.getAuthVersion(), user.mustChangePassword());
         } catch (UsernameNotFoundException ex) {
             throw ex;                              // 用户名不存在：原样抛出，映射为 401。
         } catch (RuntimeException ex) {
@@ -46,10 +46,11 @@ public class PlatformUserDetailsService implements UserDetailsService {
     }
 
     @Transactional
+    // 只升级首次验证版本的摘要，不能覆盖重置后的凭证。
     public boolean replacePasswordHashIfUnchanged(PlatformUserPrincipal user, String newHash) {
         return jdbcTemplate.update("""
-                UPDATE platform_user SET password_hash = ? WHERE id = ? AND password_hash = ?
-                """, newHash, user.getId(), user.getPassword()) == 1;
+                UPDATE platform_user SET password_hash = ? WHERE id = ? AND password_hash = ? AND auth_version = ?
+                """, newHash, user.getId(), user.getPassword(), user.getAuthVersion()) == 1;
     }
 
     // 最终检查只比较原版本，不把并发变更后的新版本赋给旧凭证。

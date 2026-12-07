@@ -127,3 +127,37 @@ include::{snippets}/enable-user/http-response.adoc[]
 `ACCOUNT_STATUS_UPDATE_FAILED` 表示本次未完成，可稍后手动重试。
 `ACCOUNT_STATUS_OUTCOME_UNKNOWN` 或未收到响应时，先查询用户列表核对当前状态，禁止自动重发写请求。
 查询只反映读取时的状态，不能证明哪次请求产生该结果。
+
+== 重置其他账号的密码
+
+管理员输入与目标当前密码不同的临时密码。成功后全部旧会话失效，管理员不能重置自己。
+
+include::{snippets}/reset-password/http-request.adoc[]
+include::{snippets}/reset-password/http-response.adoc[]
+
+== 临时密码登录
+
+登录响应的 `mustChangePassword=true` 表示必须先设置新密码。该身份只可读取身份、获取令牌、改密及退出。
+
+include::{snippets}/restricted-login/http-request.adoc[]
+include::{snippets}/restricted-login/http-response.adoc[]
+
+=== 受限身份访问业务接口
+
+include::{snippets}/restricted-access/http-request.adoc[]
+include::{snippets}/restricted-access/http-response.adoc[]
+
+== 设置新密码
+
+使用待改密会话及 CSRF，提交与临时密码不同的新密码。成功后全部待改密会话失效，必须重新登录。
+结果未知时只读当前身份核对，不能将单独一次 `401` 视为改密成功，也不能自动重发写入。
+
+include::{snippets}/change-password/http-request.adoc[]
+include::{snippets}/change-password/http-response.adoc[]
+
+== 用新密码重新登录
+
+`mustChangePassword=false` 表示可以进入与角色对应的控制台。
+
+include::{snippets}/new-password-login/http-request.adoc[]
+include::{snippets}/new-password-login/http-response.adoc[]
