@@ -24,6 +24,7 @@
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 共享登录、会话和开户的当前组件接线与调用顺序 | 重复的业务规则、契约、测试执行结果 |
 | [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的当前组件接线、并发顺序和测试入口 | 切片验收状态、已实现的接口承诺 |
 | [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的当前组件接线、并发顺序和测试入口 | 切片验收状态、重复的业务和接口规则 |
+| [#3 切片 3 实施设计](docs/api-platform/ISSUE-3-SLICE-3-DESIGN.md) | 授予和撤销管理员角色的组件接线、事务时序与验收数据 | 切片验收状态、重复的业务和接口规则 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
 
@@ -86,6 +87,15 @@ npm run test:e2e
 4. 列表读取失败时点击「刷新用户列表」。状态操作结果未知时页面会先重新读取列表；若读取仍失败，成功核对前不能再次操作。CSRF 恢复后按提示手动重提，页面不会自动重复写请求。
 
 普通用户已经打开的页面在下一次受保护请求时发现会话失效，不通过轮询即时关闭。自动化入口为[账号状态浏览器测试](frontend/e2e/account-status.spec.ts)和[页面恢复测试](frontend/src/UserManagement.test.tsx)。GitHub Actions 在推送和 PR 时执行后端验证及前端锁定安装、组件测试、类型检查和生产构建；浏览器测试按上面的本地环境步骤运行。
+
+### 网页授予和撤销管理员角色
+
+1. 管理员在「用户管理」选择其他账号的「授予管理员」或「撤销管理员」。检查确认表单中的目标用户名、当前角色和拟设角色，再点击「确认修改角色」。取消不会发送角色写请求，自己的角色按钮不可操作。
+2. 目标用户的两个独立浏览器会话在下一次受保护请求或刷新时均回登录页。用原密码重新登录后，按新角色显示或隐藏开户和用户管理区域。操作人的管理能力保持可用。
+3. 禁用或待改密账号可以改变角色，但不会因此启用账号或完成改密。平级管理员可以撤销对方角色；系统保证至少保留一名有效管理员。
+4. 提交期间停用管理写入。结果未知时只读取列表，核对失败时也不能开户；读取成功后保留未知提示，重新选择目标并确认才能发起新操作，不自动重发。
+
+浏览器自动验收见[角色管理测试](frontend/e2e/account-role.spec.ts)，HTTP、数据库回滚和并发断言见[角色接口测试](backend/src/test/java/platform/identity/AccountRoleApiTests.java)。升级前备份数据库；启动时 Flyway 执行 V5 新建空的角色变更表，保留账号和原 Cookie，不回填历史角色事件。
 
 ### 网页重置密码与强制改密
 
@@ -231,9 +241,9 @@ export DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}
 export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 ```
 
-HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出、开户、用户列表及账号禁用和重新启用生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+HTTP 契约测试为登录、会话、开户、账号状态、密码和角色管理生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
-身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361` 和切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证 V4 迁移、原身份及期限保持、禁用与重置撤销会话。
+身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`、切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d` 和切片 2 基线 `6d8f589d699291ef44119beabdbbc7163892a798`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证升级到 V5、原身份及期限保持、禁用、角色变化与重置撤销会话。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。

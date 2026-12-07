@@ -1,7 +1,9 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
+import { UserManagement } from './UserManagement'
 
 const administrator = { id: '1', username: 'admin', role: 'ADMIN' as const, enabled: true }
 const colleague = { id: '2', username: 'alice', role: 'USER' as const, enabled: true }
@@ -43,6 +45,29 @@ test('管理员查看列表、禁用和重新启用其他用户，自身禁用�
   expect(target.getByText('已启用')).toBeTruthy()
 })
 
+test('角色修改显示目标和前后角色，确认后才写入，取消不写入', async () => {
+  const fetchMock = managementPage(async options => Response.json({ ...colleague, ...JSON.parse(options.body as string) }))
+  const user = userEvent.setup()
+  const target = within(await screen.findByRole('row', { name: /alice/ }))
+  const own = within(screen.getByRole('row', { name: /admin/ }))
+  expect(own.getByRole<HTMLButtonElement>('button', { name: '撤销管理员' }).disabled).toBe(true)
+  await user.click(target.getByRole('button', { name: '授予管理员' }))
+  const confirmation = within(screen.getByRole('form', { name: '修改 alice 的角色' }))
+  expect(confirmation.getByText('普通用户 → 管理员')).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(0)
+  await user.click(confirmation.getByRole('button', { name: '取消' }))
+  expect(screen.queryByRole('form', { name: '修改 alice 的角色' })).toBeNull()
+  await user.click(target.getByRole('button', { name: '授予管理员' }))
+  await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  await screen.findByText('已修改用户 alice 的角色为管理员，请该用户重新登录。')
+  expect(target.getByText('管理员')).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toEqual([
+    ['/api/admin/users/2/role', expect.objectContaining({ body: '{"role":"ADMIN"}', headers: {
+      'Content-Type': 'application/json', 'X-CSRF-TOKEN': token.token,
+    } })],
+  ])
+})
+
 test('列表读取失败可手动刷新，普通用户不显示管理区域', async () => {
   const fetchMock = managementPage(async () => Response.json(colleague))
   const user = userEvent.setup()
@@ -61,6 +86,61 @@ test('列表读取失败可手动刷新，普通用户不显示管理区域', as
     : { user: colleague, expiresAt: '2026-12-07T00:00:00Z' }))
   render(<App />)
   await screen.findByRole('heading', { name: '控制台' })
+  expect(screen.queryByRole('region', { name: '用户管理' })).toBeNull()
+})
+
+test.each(['unknown', 'network'])('角色结果 %s 只读核对，读取失败期间禁止开户和列表写入', async outcome => {
+  const fetchMock = managementPage(async () => Response.json(colleague))
+  const user = userEvent.setup()
+  const target = within(await screen.findByRole('row', { name: /alice/ }))
+  await user.click(target.getByRole('button', { name: '授予管理员' }))
+  if (outcome === 'network') fetchMock.mockRejectedValueOnce(new TypeError('network error'))
+  else fetchMock.mockResolvedValueOnce(Response.json({ code: 'ROLE_UPDATE_OUTCOME_UNKNOWN', message: '结果未知' }, { status: 503 }))
+  fetchMock.mockResolvedValueOnce(Response.json({ code: 'ACCOUNT_STATUS_READ_FAILED', message: '读取失败' }, { status: 503 }))
+  await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  await screen.findByText('读取失败')
+  expect(screen.queryByRole('form', { name: '修改 alice 的角色' })).toBeNull()
+  expect(target.getByRole<HTMLButtonElement>('button', { name: '授予管理员' }).disabled).toBe(true)
+  const creation = within(screen.getByRole('form', { name: '创建普通用户' }))
+  expect(creation.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(true)
+  fetchMock.mockResolvedValueOnce(Response.json({ users: [administrator, { ...colleague, role: 'ADMIN' }] }))
+  await user.click(screen.getByRole('button', { name: '刷新用户列表' }))
+  await target.findByRole('button', { name: '撤销管理员' })
+  expect(creation.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(false)
+  expect(screen.getByText(/暂时无法确认角色修改结果/)).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+  expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/admin/users')
+  expect(screen.queryByText(/已修改用户/)).toBeNull()
+})
+
+test('角色请求执行期间停用开户，明确失败后保留确认并允许手动重提', async () => {
+  let finish!: (response: Response) => void
+  const fetchMock = managementPage(() => new Promise(resolve => { finish = resolve }))
+  const user = userEvent.setup()
+  const target = within(await screen.findByRole('row', { name: /alice/ }))
+  await user.click(target.getByRole('button', { name: '授予管理员' }))
+  await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(true)
+  finish(Response.json({ code: 'ROLE_UPDATE_FAILED', message: '角色修改未完成' }, { status: 503 }))
+  await screen.findByText('角色修改未完成')
+  expect(target.getByText('普通用户')).toBeTruthy()
+  fetchMock.mockResolvedValueOnce(Response.json({ ...colleague, role: 'ADMIN' }))
+  await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  await screen.findByText('已修改用户 alice 的角色为管理员，请该用户重新登录。')
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(2)
+})
+
+test('角色请求令牌恢复不自动重发，失权时回登录页', async () => {
+  const fetchMock = managementPage(async () => Response.json({ code: 'CSRF_TOKEN_INVALID', message: '令牌失效' }, { status: 403 }))
+  const user = userEvent.setup()
+  const target = within(await screen.findByRole('row', { name: /alice/ }))
+  await user.click(target.getByRole('button', { name: '授予管理员' }))
+  await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  await screen.findByText('页面验证信息已更新，请重新提交')
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+  fetchMock.mockResolvedValueOnce(Response.json({ code: 'AUTHENTICATION_REQUIRED', message: '请先登录。' }, { status: 401 }))
+  await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  await screen.findByRole('heading', { name: '登录' })
   expect(screen.queryByRole('region', { name: '用户管理' })).toBeNull()
 })
 
@@ -127,4 +207,79 @@ test('管理请求发现会话失效时回到登录页并获取匿名令牌', as
   await screen.findByText('登录已失效，请重新登录')
   expect(screen.getByRole('heading', { name: '登录' })).toBeTruthy()
   expect(screen.queryByRole('region', { name: '用户管理' })).toBeNull()
+})
+
+test.each([
+  ['role', 'AUTHENTICATION_REQUIRED', 401],
+  ['role', 'CSRF_TOKEN_INVALID', 403],
+  ['role', 'ROLE_UPDATE_OUTCOME_UNKNOWN', 503],
+  ['role', 'SUCCESS', 200],
+  ['enabled', 'AUTHENTICATION_REQUIRED', 401],
+  ['reset-password', 'AUTHENTICATION_REQUIRED', 401],
+  ['list', 'AUTHENTICATION_REQUIRED', 401],
+])('重新登录后忽略旧 %s 请求的 %s 响应', async (operation, code, status) => {
+  let finish!: (response: Response) => void
+  let delayList = false
+  const identity = { user: administrator, mustChangePassword: false, expiresAt: '2026-12-07T00:00:00Z' }
+  const fetchMock = vi.fn(async (path: string, options?: RequestInit) => {
+    if (path === '/api/auth/me' || path === '/api/auth/login') return Response.json(identity)
+    if (path === '/api/auth/csrf') return Response.json(token)
+    if (path === '/api/auth/logout') return new Response(null, { status: 204 })
+    if (path === '/api/admin/users' && !options) {
+      if (delayList) {
+        delayList = false
+        return new Promise<Response>(resolve => { finish = resolve })
+      }
+      return Response.json({ users: [administrator, colleague] })
+    }
+    return new Promise<Response>(resolve => { finish = resolve })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  const user = userEvent.setup()
+  const target = within(await screen.findByRole('row', { name: /alice/ }))
+  if (operation === 'role') {
+    await user.click(target.getByRole('button', { name: '授予管理员' }))
+    await user.click(screen.getByRole('button', { name: '确认修改角色' }))
+  } else if (operation === 'enabled') {
+    await user.click(target.getByRole('button', { name: '禁用' }))
+  } else if (operation === 'reset-password') {
+    await user.click(target.getByRole('button', { name: '重置密码' }))
+    await user.type(screen.getByLabelText('临时密码'), 'temporary-password')
+    await user.click(screen.getByRole('button', { name: '确认重置密码' }))
+  } else {
+    delayList = true
+    await user.click(screen.getByRole('button', { name: '刷新用户列表' }))
+  }
+  await user.click(screen.getByRole('button', { name: '退出登录' }))
+  await screen.findByRole('heading', { name: '登录' })
+  await user.type(screen.getByLabelText('用户名'), 'admin')
+  await user.type(screen.getByLabelText('密码'), 'password')
+  await user.click(screen.getByRole('button', { name: '登录' }))
+  await screen.findByRole('row', { name: /alice/ })
+  const requestsBeforeOldResponse = fetchMock.mock.calls.length
+  await act(async () => {
+    finish(Response.json(code === 'SUCCESS' ? { ...colleague, role: 'ADMIN' } : { code, message: '旧请求错误' }, { status: Number(status) }))
+  })
+  expect(screen.queryByRole('heading', { name: '控制台' })).not.toBeNull()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(false)
+  expect(screen.queryByText('旧请求错误')).toBeNull()
+  expect(fetchMock.mock.calls).toHaveLength(requestsBeforeOldResponse)
+})
+
+test('StrictMode 重新运行挂载效果后忽略前一次列表读取的迟到错误', async () => {
+  let finish!: (response: Response) => void
+  const recoverSession = vi.fn(async () => false)
+  const fetchMock = vi.fn()
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    .mockResolvedValue(Response.json({ users: [administrator, colleague] }))
+  vi.stubGlobal('fetch', fetchMock)
+  render(<StrictMode><UserManagement currentUserId="1" csrf={token} externalBusy={false}
+    recoverSession={recoverSession} refreshToken={vi.fn()} clearNotice={vi.fn()} onWriteBlockedChange={vi.fn()} /></StrictMode>)
+  await screen.findByRole('row', { name: /alice/ })
+  await act(async () => {
+    finish(Response.json({ code: 'AUTHENTICATION_REQUIRED', message: '旧列表请求错误' }, { status: 401 }))
+  })
+  expect(recoverSession).not.toHaveBeenCalled()
+  expect(screen.queryByText('旧列表请求错误')).toBeNull()
 })

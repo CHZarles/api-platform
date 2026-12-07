@@ -19,6 +19,7 @@ export default function App() {
   const [csrf, setCsrf] = useState<Token | null>(null)
   const [needsResubmit, setNeedsResubmit] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [managementBlocked, setManagementBlocked] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -68,7 +69,7 @@ export default function App() {
 
   async function submitCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!csrf || busy) return
+    if (!csrf || busy || (admin && managementBlocked)) return
     setBusy(true)
     setError('')
     setNotice('')
@@ -252,7 +253,7 @@ export default function App() {
                 <div className="space-y-2">
                   <label className="text-sm font-medium" htmlFor="username">用户名</label>
                   <Input id="username" name="username" autoComplete={admin ? 'section-colleague username' : 'username'}
-                    value={username} required disabled={busy}
+                    value={username} required disabled={busy || (admin && managementBlocked)}
                     aria-invalid={!!fieldErrors.username} aria-describedby={fieldErrors.username ? 'username-error' : undefined}
                     onChange={event => setUsername(event.target.value)} />
                   {fieldErrors.username && <p id="username-error" className="text-sm text-destructive">{fieldErrors.username}</p>}
@@ -261,12 +262,12 @@ export default function App() {
                   <label className="text-sm font-medium" htmlFor="password">密码</label>
                   <Input id="password" name="password" type="password"
                     autoComplete={admin ? 'section-colleague new-password' : 'current-password'}
-                    value={password} required disabled={busy}
+                    value={password} required disabled={busy || (admin && managementBlocked)}
                     aria-invalid={!!fieldErrors.password} aria-describedby={fieldErrors.password ? 'password-error' : undefined}
                     onChange={event => setPassword(event.target.value)} />
                   {fieldErrors.password && <p id="password-error" className="text-sm text-destructive">{fieldErrors.password}</p>}
                 </div>
-                <Button type="submit" disabled={!csrf || busy}>{admin ? '创建账号' : '登录'}</Button>
+                <Button type="submit" disabled={!csrf || busy || (admin && managementBlocked)}>{admin ? '创建账号' : '登录'}</Button>
               </form>
             )}
             {restricted && (
@@ -286,6 +287,7 @@ export default function App() {
             )}
             {!csrf && !busy && <Button type="button" onClick={() => void retryToken()}>重试获取验证信息</Button>}
             {admin && <UserManagement currentUserId={identity.user.id} csrf={csrf}
+              externalBusy={busy} onWriteBlockedChange={setManagementBlocked}
               recoverSession={recoverSession} refreshToken={() => loadToken(true, true)} clearNotice={clearManagementNotice} />}
           </>
         )}

@@ -58,6 +58,15 @@ export function changeAccountStatus(id: string, enabled: boolean, csrf: Token) {
   })
 }
 
+// 发送已确认的目标角色；角色变化后目标用户必须重新登录。
+export function changeAccountRole(id: string, role: Account['role'], csrf: Token) {
+  return apiRequest<Account>(`/api/admin/users/${id}/role`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
+    body: JSON.stringify({ role }),
+  })
+}
+
 // 管理员指定临时密码，服务端同时撤销目标全部旧会话。
 export function resetPassword(id: string, temporaryPassword: string, csrf: Token) {
   return apiRequest<void>(`/api/admin/users/${id}/reset-password`, {
