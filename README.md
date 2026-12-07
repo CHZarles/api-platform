@@ -8,6 +8,27 @@
 - **接手具体任务**：打开原 Issue，确认验收项、工作分支、停止点和最近一次交接，再从“文档导航”进入相关权威页面。
 - **隔一段时间回来**：从[开发日志](CHANGELOG.md)了解变化，从 Issue 查看当前验收状态。旧版本使用 Git 历史或 Issue 中明确记录的固定提交。
 
+## 文档导航
+
+每个事实只在一个页面定义。其他页面通过链接引用，不在新位置重新解释。
+
+| 文档 | 只负责 | 不负责 |
+| --- | --- | --- |
+| [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
+| [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
+| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [账号管理规则](docs/api-platform/IDENTITY-DOMAIN-MODEL.md#账号管理规则) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
+| [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
+| [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
+| [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
+| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
+| [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 共享登录、会话和开户的当前组件接线与调用顺序 | 重复的业务规则、契约、测试执行结果 |
+| [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的当前组件接线、并发顺序和测试入口 | 切片验收状态、已实现的接口承诺 |
+| [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的计划变更、组件接线和验收数据 | 已实现功能的说明、测试执行结果 |
+| 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
+| [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
+
+实现前从原 Issue 进入实施设计，再沿链接核对领域、HTTP 和数据库规则。实施设计中的源码链接表示现有入口；标为“计划”的类、接口和迁移尚不存在。当前可运行的接口示例从应用 `/docs/` 查看，Markdown 中的计划示例用于指导后续实现。
+
 ## 从需求到交付
 
 每次从原 Issue 选择一个能单独验收的行为。先确定本步涉及的产品、领域、数据和接口规则，再开始实现。
@@ -68,7 +89,7 @@ npm run test:e2e
 
 ### HTTP 禁用与重新启用复验
 
-本步骤用独立 Cookie 文件验证账号状态接口，不需要前端。账号管理网页的交付进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。完整的并发和故障场景见[切片 1 验收矩阵](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md#验收矩阵)，请求响应参考见[接口契约](docs/api-platform/IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)和运行中的 `/docs/`。
+本步骤用独立 Cookie 文件验证账号状态接口，不需要前端。并发和故障测试入口见[切片 1 验收矩阵](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md#验收矩阵)，请求响应参考见[接口契约](docs/api-platform/IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)和运行中的 `/docs/`。
 
 沿用上面的独立测试库与后端启动方式。另开终端，准备 `curl`、`jq`，并设置该测试库中管理员的 `BOOTSTRAP_ADMIN_USERNAME` 和 `BOOTSTRAP_ADMIN_PASSWORD`。按顺序在同一终端执行；任一步未得到预期结果时先停止核对。
 
@@ -156,24 +177,6 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 
 此检查使用尚未执行开户步骤的独立测试库，避免将测试创建的普通账号误判为重复初始化。
 
-## 文档导航
-
-每个事实只在一个页面定义。其他页面通过链接引用，不在新位置重新解释。
-
-| 文档 | 只负责 | 不负责 |
-| --- | --- | --- |
-| [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
-| [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
-| [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [账号管理规则](docs/api-platform/IDENTITY-DOMAIN-MODEL.md#账号管理规则) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
-| [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
-| [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
-| [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
-| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
-| [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 组件职责、调用顺序、实现选择和未决接线 | 重复的业务规则、契约、测试执行结果 |
-| [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的组件职责、并发顺序和验收矩阵 | 切片验收状态、已实现的接口承诺 |
-| 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
-| [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
-
 ## 文档治理
 
 1. **一页只回答一个问题。** 新增内容若回答的是另一个问题，就更新对应权威页面，或只添加链接。
@@ -184,6 +187,7 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 6. **决策只登记结果。** 决策表保留结论、状态和权威链接。完整取舍进入 ADR，任务级实现选择留在实施设计，接口细节进入契约。
 7. **状态不复制。** Issue 持有验收状态；测试持有执行事实；开发日志记录时间线。设计文档只声明设计状态，不维护另一套验收勾选。
 8. **当前版本就地维护。** Git 保存历史；被取代的 ADR 添加指向新决定的链接；只有需要固定评审基线时才记录一次提交链接。
+9. **计划与当前实现分开写。** 尚未实现的字段、接口及调用顺序放在明确标注的计划章节。实现后将已落地内容并入原有权威章节，更新共享流程和测试入口，删除被取代的计划描述；实施设计保留该切片特有的接线与并发说明。
 
 评审文档时至少检查：是否重复了其他页面的定义，图和表是否承担不同信息，链接是否有效，状态是否与 Issue 一致，示例是否来自通过的测试，以及 Mermaid 是否实际渲染。
 
@@ -204,7 +208,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 HTTP 契约测试为获取 CSRF 令牌、登录、读取身份、退出、开户、用户列表及账号禁用和重新启用生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
-账号状态 HTTP 验收包含真实旧版本 Cookie 迁移测试，Git 检出须包含 #2 基线提交 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`；可用 `git cat-file -e 98b1144a3e97f5a6cbcbee4b9699858bf3c8d361^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。该测试在临时目录构建旧应用，再用同一测试库验证新应用迁移；入口见[切片 1 测试数据](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md#首条行为的测试数据)。
+账号状态 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线提交 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`；可用 `git cat-file -e 98b1144a3e97f5a6cbcbee4b9699858bf3c8d361^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。该测试在临时目录构建旧应用，再用同一测试库验证新应用迁移。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。

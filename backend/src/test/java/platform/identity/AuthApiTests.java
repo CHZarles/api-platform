@@ -1018,7 +1018,7 @@ class AuthApiTests {
         assertThat(response.statusCode()).isEqualTo(401);
         JsonNode body = objectMapper.readTree(response.body());
         assertThat(body.get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
-        assertThat(body.get("message").asText()).isEqualTo("用户名或密码错误");
+        assertThat(body.get("message").asText()).isEqualTo("无法登录，请检查用户名、密码或联系管理员");
         assertThat(body.has("errors")).isFalse();
     }
 

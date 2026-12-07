@@ -34,6 +34,7 @@ class AuthFailureHandlerTests {
         assertThat(response.getStatus()).isEqualTo(401);
         JsonNode body = mapper.readTree(response.getContentAsString());
         assertThat(body.get("code").asText()).isEqualTo("INVALID_CREDENTIALS");
+        assertThat(body.get("message").asText()).isEqualTo("无法登录，请检查用户名、密码或联系管理员");
         assertThat(body.get("request_id").asText()).isEqualTo("req-1");
         assertThat(body.has("errors")).isFalse();
     }

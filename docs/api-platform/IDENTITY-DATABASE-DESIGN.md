@@ -2,6 +2,8 @@
 
 本文定义数据表、约束、事务和持久化映射。表结构见 [V1 初始化迁移](../../backend/src/main/resources/db/migration/V1__create_platform_user_and_bootstrap_state.sql)、[V2 会话迁移](../../backend/src/main/resources/db/migration/V2__create_spring_session_tables.sql)和 [V3 账号状态迁移](../../backend/src/main/resources/db/migration/V3__add_account_status.sql)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 和 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
 
+数据字典和会话映射描述当前源码及 V1～V3。尚未实施的 V4 字段和事务变化集中在[切片 2 计划](#切片-2-迁移和事务设计)。迁移脚本是实际数据库变更的入口，设计中的 SQL 不会随应用自动执行。
+
 ## 用户表 platform_user
 
 每行表示一个内部用户账号，对应 JPA 实体 `PlatformUser`。管理员和普通用户共用此表。
@@ -35,7 +37,7 @@
 
 用户名查询和唯一约束必须使用同一套大小写敏感、精确字符串比较语义。V1 迁移继承数据库默认排序规则。部署时应核对数据库编码和排序规则，并用 `Alice`、`alice`、精确重复和 Unicode 用户名验证比较行为。
 
-用户名首尾空白及控制字符规则由应用执行，前后端使用同一明确的 Unicode 规则。数据库长度约束提供附加保护。密码摘要由编码器生成，登录时按该列保存的参数验证。
+用户名首尾空白及控制字符规则由后端执行，网页按原值提交并展示字段错误。数据库长度约束提供附加保护。密码摘要由编码器生成，登录时按该列保存的参数验证。
 
 ### 概念到存储的映射
 
@@ -66,18 +68,30 @@ V3 Flyway 迁移为已有账号设置 `enabled = true`、`auth_version = 0`，�
 
 升级部署须先停止所有旧应用实例和管理写入，完成迁移后再启动新版本；旧版本不能与新版本同时提供流量，因为旧版本不会校验版本或遵守管理写入锁。保留旧会话数据。新 `SessionPrincipal` 保持原 `serialVersionUID`，新增基本类型 `long authVersion`，旧序列化数据读取为 0，匹配迁移后的初始版本。回退到旧版本后不要求支持账号禁用：旧版本不检查启用状态，可能允许已禁用账号登录。新版本会话与旧版本的兼容性也不在本切片保证范围内。部署前备份并在演练环境验证迁移和旧 Cookie；本段不声称已完成部署。
 
-### 验证清单
+### 切片 2 迁移和事务设计
 
-- 空库迁移创建表及约束，JPA 校验通过，数据库生成的 ID 可由实体读取。
-- Alice 和 alice 可以分别创建和登录，精确重复被拒绝，原账号凭证及角色保持正确。
-- 两个并发同名创建只有一个成功提交，最终只有一行目标用户。
-- 1 与 64 个码点的合法用户名可用，0 与 65 个码点被拒绝，补充非 ASCII、表情及空白规则验证。
-- 生成的完整 Argon2id 编码可保存并验证，空角色及非法角色值受数据库约束保护。
-- 条件摘要更新不会覆盖并发写入的新摘要。
-- V3 为已有账号赋启用状态和零版本，旧程序写入的会话在迁移后保留原身份和期限；状态实际改变后旧 Cookie 失效。
-- 状态修改仅写入 enabled 和 auth_version，共用管理事务锁的开户和状态写入在锁内复核操作人及期限。
+本节为计划，尚无 V4 脚本或实体字段。实施时新增 Flyway `V4__add_must_change_password.sql`，执行 `ALTER TABLE platform_user ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE`，保留 V3 的版本及非负约束。
 
-这些场景用于检查持久化行为。账号状态的测试入口见[切片 1 验收矩阵](ISSUE-3-SLICE-1-DESIGN.md#验收矩阵)，已执行的验收见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 和 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
+| 计划字段 | SQL 类型 | Java 类型 | 可空 | 默认值 | 含义 |
+| --- | --- | --- | --- | --- | --- |
+| must_change_password | BOOLEAN | boolean | 否 | false | 当前凭证是否为要求用户更换的临时密码 |
+
+`PlatformUser` 增加同名列映射。启用状态、角色与此列独立，禁用后仍可保留待改密状态，无需组合约束或新索引。只有当前摘要占用 `password_hash` 一列。
+
+`SessionPrincipal` 保留 `serialVersionUID = 1L`，新增基本类型 `boolean mustChangePassword`。V4 前的序列化身份读为 `false`，匹配存量账号。原 `authVersion` 和固定截止时间直接沿用。V4 后的重置照常使这些旧身份版本过时。登录读取的账号、凭证、版本、待改密标志必须来自同一条主库记录。
+
+两种密码写入都使用[切片 1 的管理事务协议](#切片-1-迁移和事务设计)。先取得相同 advisory lock，再读主库。开户、禁用、启用及重置在锁内复核操作人时增加 `NOT must_change_password` 条件。有效管理员执行禁用或重置只能作用于其他人，自己的记录在本事务中始终满足有效管理员条件；因此每次成功提交都有这名管理员保底，无需扫描全表计数。对已禁用或待改密管理员的操作也适用这一证明。
+
+| 写入 | 锁内检查 | 同一条参数化 UPDATE 的结果 |
+| --- | --- | --- |
+| 管理员重置 | 锁内核对操作人和期限，再查目标 ID，拒绝自我重置。用编码器 `matches` 比较候选值和目标当前摘要。 | 按目标 ID 设置 `password_hash`、`must_change_password = TRUE`、`auth_version = auth_version + 1`。允许已禁用目标。 |
+| 受限会话设置新密码 | 先取同一锁并核对期限。按会话用户 ID、`enabled`、`must_change_password` 和原 `auth_version` 读取当前摘要。缺行即会话失效。用 `matches` 比对新密码与该摘要。 | 按同一组条件更新摘要，设置 `must_change_password = FALSE` 并递增版本，须恰好更新一行。待改密管理员自此重新计入有效管理员。 |
+
+两个操作均在校验长度后、取锁前用现有 `PasswordEncoder.encode` 生成新摘要，缩短持锁时间。在锁内比对发现同值时结束请求，不写任何列。写入前再次检查固定截止时间。版本溢出、SQL 错误或编码失败且尚未提交时按本次写入失败处理。每笔成功提交只递增一次版本；服务端在事务提交确认后响应。两次改密、改密与再次重置、改密与禁用都按同一把锁的取得顺序复核。先提交的新版本使旧会话提交的改密失败；管理员后取得锁且仍有权限时可以再次重置或禁用。逻辑撤销由版本保证，无需在凭证事务中删除 Spring Session 记录。
+
+登录期间的摘要升级沿用独立短事务。条件更新限定 `id = ? AND password_hash = ? AND auth_version = ?`，其中版本取自首次验证的凭证快照，只写摘要。升级先写成功，重置随后替换摘要并递增版本；重置先提交，旧升级写零行。冲突后重新读取账号时，若 ID 或**首次版本**变化、账号禁用或密码不匹配，拒绝登录。相同版本的并发升级才可沿用已有的一次重试。最终复核始终使用首次版本。摘要升级成功本身不改变待改密标志和版本。验收交错见[切片 2 验收数据](ISSUE-3-SLICE-2-DESIGN.md#验收数据与断言)。
+
+持久化回归入口见 [#2 验证索引](ISSUE-2-IMPLEMENTATION.md#验证索引)和[切片 1 验收矩阵](ISSUE-3-SLICE-1-DESIGN.md#验收矩阵)。
 
 ## 初始化记录表 bootstrap_state
 

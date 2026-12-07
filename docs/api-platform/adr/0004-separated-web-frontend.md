@@ -18,4 +18,4 @@
 
 ## 后续决定
 
-GitHub Actions 的 CI 平台、触发条件和检查范围已由 ADR-0019 确认；首版生产部署仍为人工执行。前端状态管理方案、生产域名/TLS 配置和服务器资源配额仍需在实现或部署设计时确定。Java、Spring Boot 和前端工具的具体版本及依赖，在实现时选用当时受支持的稳定版本。
+生产域名、TLS 配置和服务器资源配额在部署设计时确定。当前前端接线见 [#2 实施设计](../ISSUE-2-IMPLEMENTATION.md#组件与边界)，依赖与工具版本以 [Maven 配置](../../../backend/pom.xml)和[前端配置](../../../frontend/package.json)为准。CI 与人工部署边界见 [ADR-0019](0019-github-actions-ci.md)。

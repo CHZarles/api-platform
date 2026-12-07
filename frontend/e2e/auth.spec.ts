@@ -10,7 +10,7 @@ test('管理员登录后可刷新恢复身份并退出', async ({ page }) => {
   await page.getByLabel('用户名').fill(username)
   await page.getByLabel('密码', { exact: true }).fill(`${password}-wrong`)
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByRole('alert')).toHaveText('用户名或密码错误')
+  await expect(page.getByRole('alert')).toHaveText('无法登录，请检查用户名、密码或联系管理员')
 
   await page.getByLabel('密码', { exact: true }).fill(password)
   await page.getByRole('button', { name: '登录', exact: true }).click()

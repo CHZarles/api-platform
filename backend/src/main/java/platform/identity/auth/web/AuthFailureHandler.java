@@ -60,10 +60,10 @@ public class AuthFailureHandler implements AuthenticationFailureHandler {
                     "CREDENTIAL_UPDATE_FAILED", "暂时无法完成登录，请稍后重试。", requestId);
             return;
         }
-        // 用户名或密码错误（401）。
+        // 凭证错误和账号禁用统一提示，不向未登录用户透露账号状态（401）。
         if (exception instanceof BadCredentialsException || exception instanceof DisabledException) {
             ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_UNAUTHORIZED,
-                    "INVALID_CREDENTIALS", "用户名或密码错误", requestId(request));
+                    "INVALID_CREDENTIALS", "无法登录，请检查用户名、密码或联系管理员", requestId(request));
             return;
         }
         // 其它未预期的错误（500）。
