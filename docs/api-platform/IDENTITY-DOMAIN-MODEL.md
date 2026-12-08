@@ -1,6 +1,6 @@
 # 内部身份领域模型
 
-本文定义内部身份的概念、关系和业务规则。登录与开户的交付记录见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，账号管理的交付进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。表结构见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，传输行为见 [HTTP 契约](IDENTITY-HTTP-API.md)，架构选择见 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
+本文定义内部身份的概念、关系和业务规则。存储见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，接口和页面恢复见 [HTTP 契约](IDENTITY-HTTP-API.md)。相关决策见 [ADR-0001](adr/0001-independent-identity-and-internal-roles.md)、[ADR-0009](adr/0009-web-session-authentication.md) 和 [ADR-0012](adr/0012-password-hashing.md)。
 
 ## 概念及职责
 
@@ -41,6 +41,9 @@ classDiagram
 | 当前会话退出或到期 | 用户和密码凭证继续保留 | 当前会话失效 |
 | 管理员禁用其他账号 | 账号停用，用户和密码凭证保留 | 全部原会话失去访问资格，禁用期间不能登录 |
 | 管理员重新启用账号 | 账号恢复启用，密码凭证保留 | 原会话仍无效，用户须重新登录 |
+| [管理员重置密码](#管理员重置密码) | 临时密码替换原密码，账号进入待改密状态 | 目标账号原会话全部失效 |
+| [用户完成强制改密](#强制改密) | 新密码替换临时密码，账号退出待改密状态 | 待改密会话全部失效，用户须重新登录 |
+| [管理员更改其他账号的角色](#管理员角色变更) | 授予或撤销管理员角色 | 角色实际变化时，目标原会话全部失效 |
 | 成功登录后按需升级摘要 | 使用原密码生成当前策略下的新验证材料 | 遵循已确认的登录及并发更新设计 |
 | 保留数据库重复初始化 | 保留已有管理员和凭证 | 各已有会话继续受自己的期限和数据兼容规则约束 |
 
@@ -66,8 +69,6 @@ classDiagram
 初始化状态独立于账号数量保存。表结构、锁定、回滚和并发事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md#初始化事务)。
 
 ## 账号管理规则
-
-以下为 [Issue #3](https://github.com/CHZarles/api-platform/issues/3) 已确认的目标行为。切片 1 涉及禁用、重新启用及相应的会话失效与管理员保护；重置密码和强制改密属于切片 2，授予和撤销管理员角色属于切片 3。设计约定不代表已交付，实际验收进度见原 Issue。事务细节见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，对外行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。
 
 ### 禁用权限
 

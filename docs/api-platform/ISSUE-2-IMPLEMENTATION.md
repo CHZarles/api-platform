@@ -1,8 +1,6 @@
 # Issue #2 实施设计
 
-本页说明登录与开户的组件接线和当前调用顺序，包括 #3 切片 1、2 对共享认证流程的调整。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，表结构与事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，对外行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。#2 的交付记录见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，账号管理的进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
-
-[切片 2 接线](ISSUE-3-SLICE-2-DESIGN.md#组件接线)描述待改密身份、登录限制和密码写入组件。
+本页说明管理员初始化、登录、会话恢复与开户的组件接线。密码重置和角色变更也通过登录时保存的认证版本撤销旧身份。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，客户端行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。
 
 ## 组件与边界
 
@@ -69,7 +67,7 @@ sequenceDiagram
         S->>P: 按用户 ID、enabled 与会话 authVersion 检查当前账号
         P-->>S: 账号状态或读取异常
         alt 账号启用且版本匹配
-            S-->>B: 200 当前身份与 expiresAt
+            S-->>B: 200 当前身份、expiresAt 与 mustChangePassword
         else 账号不存在、禁用或版本不匹配
             S-->>B: 401 AUTHENTICATION_REQUIRED
         else 账号状态读取失败

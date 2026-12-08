@@ -1,12 +1,6 @@
 # 内部账号 HTTP 接口
 
-本文描述内部账号接口契约。#2 的验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，事务与持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)。网页和 HTTP 测试客户端使用同源路径，保存服务器签发的会话 Cookie。
-
-本文包含 #3 切片 1 的账号列表与状态接口，以及相应的页面交互约定。HTTP、网页和部署的验收进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。业务行为见[账号管理规则](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，本地复验见 [README](../../README.md#http-禁用与重新启用复验)。
-
-本文同时定义[切片 2](#切片-2重置密码与强制改密)的密码接口和待改密身份。请求响应示例由 HTTP 测试生成并发布在应用 `/docs/`，交付状态由 Issue 记录。
-
-[切片 3](#切片-3授予和撤销管理员角色)定义角色变更接口，脱敏请求响应示例由 HTTP 测试生成。
+网页和 HTTP 客户端通过同源 `/api` 使用会话 Cookie。本页定义[登录、身份与退出](#第一步登录读取身份退出)、[开户](#第二步创建同事账号)、[账号状态](#切片-1查看和改变账号状态)、[密码](#切片-2重置密码与强制改密)和[角色](#切片-3授予和撤销管理员角色)的请求、响应与恢复方式。运行中的应用在 `/docs/` 提供由契约测试生成的脱敏交互，见[构建说明](../../README.md#文档构建)。
 
 ## 公共响应
 
@@ -18,7 +12,7 @@
 
 ## 第一步：登录、读取身份、退出
 
-当前身份响应由 [`CurrentUserResponse`](../../backend/src/main/java/platform/identity/auth/CurrentUserResponse.java) 定义；待改密访问范围见[切片 2](#切片-2重置密码与强制改密)。
+登录与身份读取共用 [`CurrentUserResponse`](../../backend/src/main/java/platform/identity/auth/CurrentUserResponse.java)。顶层必填布尔字段 `mustChangePassword` 对正常会话为 `false`，对待改密会话为 `true`。两者均返回用户的真实角色，待改密会话只能进行[指定操作](#切片-2重置密码与强制改密)。
 
 | 方法和路径 | 请求 | 成功响应 |
 | --- | --- | --- |
@@ -86,13 +80,7 @@
 
 ## 切片 2：重置密码与强制改密
 
-`POST /api/auth/login` 和 `GET /api/auth/me` 的成功响应都在顶层包含必填布尔值 `mustChangePassword`，与 `user`、`expiresAt` 并列。普通会话返回 `false`，待改密会话返回 `true`。真实角色仍在 `user.role` 中，截止时间仍从本次登录起算。开户、账号列表和启用状态接口沿用切片 1 的响应字段。
-
-待改密身份的响应结构示例：
-
-```json
-{"user":{"id":"43","username":"bob","role":"USER"},"expiresAt":"2026-12-07T00:00:00Z","mustChangePassword":true}
-```
+临时密码登录后，客户端根据[身份响应](#第一步登录读取身份退出)中的 `mustChangePassword` 显示改密页。
 
 | 方法和路径 | 谁可以提交 | JSON 正文 | 提交确认后的响应 |
 | --- | --- | --- | --- |
@@ -172,7 +160,7 @@
 
 | 阶段 | 条件与结果 |
 | --- | --- |
-| 恢复并检查会话 | 沿用[密码请求的会话顺序](#密码请求的判断顺序)：读取故障 `503 SESSION_READ_FAILED`；无有效身份 `401 AUTHENTICATION_REQUIRED`；到期优先 `401 SESSION_EXPIRED`；账号读取故障 `503 ACCOUNT_STATUS_READ_FAILED`；账号消失、禁用或版本过时 `401 AUTHENTICATION_REQUIRED`。 |
+| 恢复并检查会话 | 按[受保护请求的会话顺序](#密码请求的判断顺序)检查会话、固定期限及主库账号版本。 |
 | CSRF 与权限 | 先检查 CSRF，失败 `403 CSRF_TOKEN_INVALID`。再限制待改密身份，返回 `403 PASSWORD_CHANGE_REQUIRED`；正常普通用户返回 `403 ADMIN_REQUIRED`。权限拒绝先于路径和正文校验。 |
 | HTTP 输入 | 依次检查路径 ID（`400 INVALID_USER_ID`）、媒体类型（`415 UNSUPPORTED_MEDIA_TYPE`）、查询串和完整 JSON（`400 INVALID_REQUEST`）。 |
 | 取得管理事务锁后 | 先复核截止时间，锁等待期间到期返回 `401 SESSION_EXPIRED`；再复核操作人，账号、正常管理员资格或认证版本已变化返回 `401 AUTHENTICATION_REQUIRED`。通过后检查目标存在、自我修改，再判断角色是否实际变化。 |
@@ -194,7 +182,7 @@
 
 收到 `ROLE_UPDATE_OUTCOME_UNKNOWN` 或请求已发出却未收到响应时，提示结果未知，只重读 `GET /api/admin/users`。核对读取失败时可重试读取，但继续停用管理写入；读取成功后展示当前角色，保留未知结果说明，由管理员核对后手动确认下一次操作。不得自动重发角色 PUT，也不能因列表角色恰好等于预期就断言某一次历史请求成功。若期间其他管理员再次改了角色，新提交仍按执行时状态处理。读取时失去身份或权限按对应错误处理，不能绕过权限进行核对。
 
-CSRF 恢复、会话失效及普通用户隐藏管理界面沿用[现有处理规则](#错误及处理顺序)。验收与交付记录归属 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
+CSRF 恢复和会话失效沿用[公共处理规则](#错误及处理顺序)。
 
 ## 错误及处理顺序
 
