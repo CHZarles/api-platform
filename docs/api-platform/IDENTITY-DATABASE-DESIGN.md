@@ -1,8 +1,6 @@
 # 内部身份数据库设计
 
-本文定义数据表、约束、事务和持久化映射。表结构见 [V1 初始化迁移](../../backend/src/main/resources/db/migration/V1__create_platform_user_and_bootstrap_state.sql)、[V2 会话迁移](../../backend/src/main/resources/db/migration/V2__create_spring_session_tables.sql)、[V3 账号状态迁移](../../backend/src/main/resources/db/migration/V3__add_account_status.sql)和 [V4 待改密迁移](../../backend/src/main/resources/db/migration/V4__add_must_change_password.sql)。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，HTTP 行为见[接口契约](IDENTITY-HTTP-API.md)，验收结果见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2) 和 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
-
-当前源码及迁移覆盖 V1～V5。密码写入事务见[切片 2](#切片-2-迁移和事务设计)，V5 和角色写入事务见[切片 3](#切片-3-角色变更记录与事务)。
+本文定义内部账号、初始化状态、会话及角色变更记录的存储与事务边界。表结构以 [Flyway V1～V5 迁移脚本](../../backend/src/main/resources/db/migration/)为准。业务含义见[领域模型](IDENTITY-DOMAIN-MODEL.md)，客户端可观察的结果见 [HTTP 契约](IDENTITY-HTTP-API.md)。
 
 ## 用户表 platform_user
 
@@ -53,6 +51,7 @@
 | 按需升级密码摘要 | 按 id、旧 password_hash 和首次 auth_version 条件 UPDATE | 避免覆盖并发凭证变更，条件不匹配时按认证流程重新核对 |
 | 管理员禁用或重新启用账号 | 按 id 更新 enabled 并递增 auth_version | 状态实际改变才写入；与开户共用下文的管理写入事务协议 |
 | 重置或强制改密 | 同时替换摘要、待改密标志并递增 auth_version | 与状态写入共用管理锁；提交后全部原会话失效 |
+| 授予或撤销管理员角色 | 更新 role、递增 auth_version 并追加角色变更记录 | 实际角色变化才写入，三项结果[同事务提交](#切片-3-角色变更记录与事务) |
 
 初始化与创建账号使用相同用户名和密码规则。开户遇到临时数据库故障时，持久化层必须区分已确认回滚和提交结果未知；HTTP 响应与用户恢复动作见[接口契约](IDENTITY-HTTP-API.md#错误及处理顺序)。提交时连接中断本身不足以证明回滚。摘要及密码输入均不出现在普通错误响应或日志中。
 
@@ -64,7 +63,7 @@ V3 Flyway 迁移为已有账号设置 `enabled = true`、`auth_version = 0`，�
 
 管理员写入使用 PostgreSQL `READ COMMITTED`，事务超时为 5 秒。在同一物理事务内用独立的第一条 SQL 获取固定的事务级 advisory lock，保留键 `(348345, 1)` 由 `ManagementAuthority` 集中使用。取得锁后先按当前时间复核会话期限，再用后续查询读取操作人和目标的已提交状态。查询使用主库投影，避免使用锁等待前读到的实体。开户也遵守相同协议，按操作人 ID 确认账号仍启用、角色为 `ADMIN` 且与会话版本相同。写入结果按[切片 1 HTTP 契约](IDENTITY-HTTP-API.md#切片-1查看和改变账号状态)映射。
 
-状态修改事务在锁内复核操作人并检查目标存在与自我禁用。操作人必须是已启用、无需改密的 `ADMIN`。只允许禁用其他账号，因此提交后至少还剩操作人一名有效管理员。实际状态变化时仅更新目标的 `enabled` 和 `auth_version` 两列，保留并发密码摘要升级写入的 `password_hash`。在同一事务内获取该次操作的目标账号响应字段，提交确认后才能返回成功。明确拒绝或回滚时，账号和版本保持原值。提交结果未知时，数据库可能已完成更新。锁在提交或回滚时自动释放。后续授撤权也须在同一锁内检查有效管理员下限。
+状态修改事务在锁内复核操作人并检查目标存在与自我禁用。操作人必须是已启用、无需改密的 `ADMIN`。只允许禁用其他账号，因此提交后至少还剩操作人一名有效管理员。实际状态变化时仅更新目标的 `enabled` 和 `auth_version` 两列，保留并发密码摘要升级写入的 `password_hash`。在同一事务内获取该次操作的目标账号响应字段，提交确认后才能返回成功。明确拒绝或回滚时，账号和版本保持原值。提交结果未知时，数据库可能已完成更新。锁在提交或回滚时自动释放。
 
 认证读取按用户 ID、`enabled` 和 `auth_version` 查询主库，使用凭证验证时的版本与当前记录比较，不按用户名或 Spring Session 的 principal 索引推断全部会话。受保护请求同样查询主库，不使用可能延迟的只读副本或状态缓存。登录最终复查、会话保存和过滤器的调用顺序见[登录流程](ISSUE-2-IMPLEMENTATION.md#登录流程)，与禁用交错时的处理见[切片 1 关键顺序](ISSUE-3-SLICE-1-DESIGN.md#关键顺序)。
 

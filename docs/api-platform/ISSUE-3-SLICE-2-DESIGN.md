@@ -1,6 +1,6 @@
 # Issue #3 切片 2 实施设计
 
-本页说明密码重置与强制改密的组件接线。管理员重置其他账号密码后，目标用户用临时密码进入改密页，设置新密码并重新登录。实现复用切片 1 的认证版本和管理事务锁。验收进度由 [Issue #3](https://github.com/CHZarles/api-platform/issues/3) 记录。
+密码重置与强制改密复用账号状态管理的认证版本和事务锁。本页说明从临时密码登录、限制访问到重新登录的组件接线和并发边界。
 
 | 查什么 | 权威入口 |
 | --- | --- |
@@ -8,8 +8,6 @@
 | 请求与响应、错误顺序、网页恢复 | [密码 HTTP 契约](IDENTITY-HTTP-API.md#切片-2重置密码与强制改密) |
 | V4 迁移、凭证替换及并发摘要升级 | [数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-2-迁移和事务设计) |
 | 已有登录、会话和管理写入 | [登录流程](ISSUE-2-IMPLEMENTATION.md#登录流程) · [状态管理组件](ISSUE-3-SLICE-1-DESIGN.md#组件职责) |
-
-下表链接指向当前组件；验收数据与测试入口集中在本文末尾。
 
 ## 组件接线
 
@@ -66,27 +64,14 @@ sequenceDiagram
 
 ## 验收数据与断言
 
-[PasswordApiTests](../../backend/src/test/java/platform/identity/PasswordApiTests.java) 在独立 PostgreSQL 16、真实应用端口和真实 Spring Session 上通过 HTTP 断言。用初始化管理员 A 创建目标普通用户 B 和对照普通用户 C。各用唯一测试用户名。B 的原密码、临时密码和新密码分别记作 P、T、N，各取不同的合规字符串。每次登录使用独立 Cookie 容器，取匿名 CSRF，登录后再取得该容器的 CSRF。保留 A、C 的身份和截止时间。
+[PasswordApiTests](../../backend/src/test/java/platform/identity/PasswordApiTests.java) 在真实 HTTP 端口与 PostgreSQL 16 上验证旧密码和多份会话撤销、受限登录、禁用账号重置、自我重置拒绝及 Unicode 密码边界。并发测试在[测试同步点](../../backend/src/test/java/platform/identity/AccountStatusTestFaults.java)安排请求顺序，并观察数据库中的锁等待。
 
-| 账户、会话或交错 | 操作与预期断言 |
+| 维护场景 | 回归入口 |
 | --- | --- |
-| A、两份原会话 B1/B2、对照 C | A 重置得到 `204`；B1/B2 首次读身份均 `401`，P 登录 `401 INVALID_CREDENTIALS`。A 仍可管理，C 的 `user` 和 `expiresAt` 不变。 |
-| B 用 T 登录两次，得到 R1/R2 | 两个登录与各自 `/me` 均为 `mustChangePassword=true`，同一会话固定截止时间一致。`/csrf` 可用；R1/R2 的列表、开户、启用、重置及再次登录均被拦截。带 CSRF 请求一个未获准的业务路径也应在进入处理器前 `403 PASSWORD_CHANGE_REQUIRED`。另开 R3 验证退出 `204` 且 R1/R2 继续可用。 |
-| R1 改密，保留 R2 的原 Cookie | 同 T 的新密码返回 `400`，两份会话仍有效。提交 N 后 `204`，R1/R2 原 Cookie 均 `401`，P/T 均不能登录。用 N 建立正常身份 `mustChangePassword=false`，同一正常会话再次调用改密为 `403`。 |
-| 禁用 B，A 为其重置 | 目标仍为禁用，P/T 均不能登录。A 重新启用后，P 无效，T 只得到待改密身份。 |
-| 重复重置 | A 提交 T 并建立 R1，再提交 T 得字段 `MUST_DIFFER`，R1 仍可用。用不同临时值再次重置成功，R1 和 T 均失效，只能使用新临时值。普通状态下候选临时值等于 P 同样失败。 |
-| 权限与输入 | 匿名重置/改密 `401`，有效会话缺令牌 `403 CSRF_TOKEN_INVALID`，普通用户带令牌重置 `403 ADMIN_REQUIRED`。A 在另有有效管理员时自我重置 `409`，原密码和会话仍可管理、候选密码无效。覆盖非法 ID、目标缺失、媒体类型、严格 JSON、查询串、11/12 个补充平面码点及保留首尾空格的密码。 |
-| 仅 A 和另一名有效管理员 D | 用测试夹具把 HTTP 创建的 D 设为 `ADMIN`，再登录 D。新库只保留 A/D 两名有效管理员。分别使 A/D 同时互相重置、A 重置 D 与 D 禁用 A 并发。观察锁等待，先提交者成功，后取得锁者因操作人失权 `401`。最终至少一人能用正常会话管理；待改密管理员不能管理，完成改密后用新密码重新登录可管理。每种顺序用独立初始数据。 |
-| 已通过过滤器的管理写入 | 暂停 D 的开户、禁用或重置，A 先重置 D 后恢复，各写入在锁内得到 `401`，再用 A 查询或目标凭证验证无副作用。等待锁时推进测试时钟至截止时刻，管理重置和本人改密都返回 `401 SESSION_EXPIRED`。 |
-| R1/R2 并发设置不同的 N1/N2 | 两请求均通过过滤器，确认一个在锁上等待，只有先提交者 `204`，另一方 `401`。只有胜出的新密码能建立普通会话。 |
-| R1 改密与 A 再次重置或禁用 | 各强制两种取锁顺序。管理操作先提交时，R1 `401`；改密先提交时正常完成，后续有效管理员操作按当时状态生效。经最终重置只能用最后一个临时密码进入改密页，经最终禁用则任何登录均被拒绝。 |
-| P 登录与重置交错 | 在最终复查前、复查后但保存前分别暂停并提交重置，断言前者 `401`，后者即使 `200`，其 Cookie 也取不到身份。对 T 登录与改密提交重跑同一边界。 |
-| 旧参数摘要与重置交错 | 沿用 [AuthApiTests](../../backend/src/test/java/platform/identity/AuthApiTests.java) 的旧参数摘要夹具，分别安排条件升级先写、重置先写。重置提交后 P 不能获得可用会话，T 可取得受限会话，最终摘要校验 T。安排两次重置使密码回到首次输入值，旧升级仍因首次版本已变化而被拒绝。 |
-| 读取、写入故障 | 用带标记请求注入会话读取、账号读取、登录最终读取、摘要升级、会话保存失败，断言各自既有 `503` 与 Cookie 恢复边界。分别令两种密码事务开始、锁内读取、更新或锁等待失败，确认回滚后旧凭证与全部旧会话按原状态可用。 |
-| 改密成功后清理失败与直接重登 | 仅在 R1 改密提交成功后注入一次当前会话清理失败，随后恢复存储。仍返回 `204`，保留浏览器残留的原 Cookie；不刷新页面、不先调用 `/me` 或其他会清理 Cookie 的请求。按页面流程取令牌后直接用 N 提交登录，断言先于 CSRF 和密码认证返回 `401 AUTHENTICATION_REQUIRED` 并清除原 Cookie。页面清空密码、重新获取匿名 CSRF，不自动重发登录；用户重新输入 N 并手动提交后成功，`mustChangePassword=false`。另以 R2 验证原会话已失效；HTTP 测试补充仍可读取的待改密身份已到期且版本过时时优先 `401 SESSION_EXPIRED`，同样清理 Cookie。 |
-| 两种写入的结果未知 | 各注入提交后确认丢失与客户端断连。另模拟请求未到达后端。按[页面恢复](IDENTITY-HTTP-API.md#密码页面与结果核对)验证只有只读核对、没有自动重提；核对失败可重读。用独立会话分别验证实际已提交和未提交两种状态，列表值或 `401` 均不被页面标作成功。 |
-| 迁移与回归 | 用切片 1 基线 `43220fe` 运行旧应用产生正常 Cookie（含非零版本账号），保留同库迁移 V4，登录前身份、截止时间相同且 `mustChangePassword=false`。首次重置后旧 Cookie 失效。保留 [#2 兼容、固定期限、开户与摘要测试](ISSUE-2-IMPLEMENTATION.md#验证索引)和[切片 1 回归](ISSUE-3-SLICE-1-DESIGN.md#验收矩阵)。 |
+| 两次改密，或改密与重置、禁用交错 | [两份受限会话竞争](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L273) · [改密与管理写入的两种顺序](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L350) |
+| 管理员互相重置或禁用，等待中的操作人失权或到期 | [有效管理员下限](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L305) · [锁内复核操作人](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L385) · [锁内复核期限](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L464) |
+| 凭证替换与登录、摘要升级交错 | [最终认证复查前后](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L415) · [摘要升级保留首次版本](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L438) |
+| 回滚、提交确认丢失、断线或残留 Cookie | [事务故障分类](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L228) · [客户端断线](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L552) · [清理失败后直接登录](../../backend/src/test/java/platform/identity/PasswordApiTests.java#L252) |
+| 旧版本 Cookie 升级，保留身份与期限 | [固定版本迁移测试](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) · [基线与构建命令](../../README.md#文档构建) |
 
-并发测试沿用[现有测试同步点和故障注入](../../backend/src/test/java/platform/identity/AccountStatusTestFaults.java)，用数据库锁等待确认请求实际重叠。临时暂停、时钟、第二管理员赋角、旧参数摘要及断线只用于测试。业务断言通过 HTTP，数据库断言补充摘要、版本、锁等待和迁移结果。
-
-[PasswordChange 组件测试](../../frontend/src/PasswordChange.test.tsx) 在模拟 HTTP 边界检查分流、刷新恢复、CSRF 手动重提、网络断开、未知结果只读核对、敏感输入清理，以及待改密管理员不请求管理列表。[浏览器测试](../../frontend/e2e/password-reset.spec.ts) 用独立上下文跑完整主路径；会话清理故障的测试启动方式见 [README](../../README.md#网页重置密码与强制改密)。[旧 Cookie 迁移测试](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 覆盖 #2 和切片 1 基线。[AuthDocumentation](../../backend/src/test/java/platform/identity/AuthDocumentation.java) 对三种密码字段脱敏，从通过断言的重置、受限登录、受限访问、改密和重新登录交互生成 REST Docs；[index.adoc](../../backend/src/docs/asciidoc/index.adoc) 引入对应必需片段。日志、片段及网页持久存储均不得保留密码、摘要或令牌值。
+[组件测试](../../frontend/src/PasswordChange.test.tsx)通过模拟 HTTP 验证待改密页面分流、CSRF 恢复、结果未知时只读核对及密码清理。[浏览器测试](../../frontend/e2e/password-reset.spec.ts)使用独立会话走通重置到重新登录的流程。残留 Cookie 故障的运行方式见 [README](../../README.md#网页重置密码与强制改密)。

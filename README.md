@@ -1,6 +1,8 @@
 # API Platform
 
-面向内部用户的独立 API 平台。首版规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)，登录与开户交付记录见 [Issue #2](https://github.com/CHZarles/api-platform/issues/2)，账号与角色管理进度见 [Issue #3](https://github.com/CHZarles/api-platform/issues/3)。
+面向内部用户的独立 API 平台。已交付内部登录、管理员开户、账号状态管理、密码重置与强制改密，以及管理员角色授予与撤销。首版产品规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)。
+
+从[本地启动与登录](#本地登录验证)开始。管理员操作见[开户](#网页开户与独立登录)、[禁用与重新启用](#网页禁用与重新启用)、[重置密码与强制改密](#网页重置密码与强制改密)、[授予与撤销管理员角色](#网页授予和撤销管理员角色)。
 
 ## 接手与回顾
 
@@ -24,11 +26,11 @@
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 共享登录、会话和开户的当前组件接线与调用顺序 | 重复的业务规则、契约、测试执行结果 |
 | [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的当前组件接线、并发顺序和测试入口 | 切片验收状态、已实现的接口承诺 |
 | [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的当前组件接线、并发顺序和测试入口 | 切片验收状态、重复的业务和接口规则 |
-| [#3 切片 3 实施设计](docs/api-platform/ISSUE-3-SLICE-3-DESIGN.md) | 授予和撤销管理员角色的组件接线、事务时序与验收数据 | 切片验收状态、重复的业务和接口规则 |
+| [#3 切片 3 实施设计](docs/api-platform/ISSUE-3-SLICE-3-DESIGN.md) | 授予和撤销管理员角色的组件接线、事务时序和测试入口 | 切片验收状态、重复的业务和接口规则 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
 
-实现前从原 Issue 进入实施设计，再沿链接核对领域、HTTP 和数据库规则。实施设计中的源码链接表示现有入口；标为“计划”的类、接口和迁移尚不存在。当前可运行的接口示例从应用 `/docs/` 查看，Markdown 中的计划示例用于指导后续实现。
+查看实际 HTTP 请求和响应，请打开运行中应用的 `/docs/`。示例由[契约测试生成并随 JAR 发布](#文档构建)。
 
 ## 从需求到交付
 
@@ -95,7 +97,7 @@ npm run test:e2e
 3. 禁用或待改密账号可以改变角色，但不会因此启用账号或完成改密。平级管理员可以撤销对方角色；系统保证至少保留一名有效管理员。
 4. 提交期间停用管理写入。结果未知时只读取列表，核对失败时也不能开户；读取成功后保留未知提示，重新选择目标并确认才能发起新操作，不自动重发。
 
-浏览器自动验收见[角色管理测试](frontend/e2e/account-role.spec.ts)，HTTP、数据库回滚和并发断言见[角色接口测试](backend/src/test/java/platform/identity/AccountRoleApiTests.java)。升级前备份数据库；启动时 Flyway 执行 V5 新建空的角色变更表，保留账号和原 Cookie，不回填历史角色事件。
+浏览器自动验收见[角色管理测试](frontend/e2e/account-role.spec.ts)。事务回滚和并发断言见[角色接口测试](backend/src/test/java/platform/identity/AccountRoleApiTests.java)，升级兼容性见 [V5 迁移](docs/api-platform/IDENTITY-DATABASE-DESIGN.md#切片-3-角色变更记录与事务)。
 
 ### 网页重置密码与强制改密
 
