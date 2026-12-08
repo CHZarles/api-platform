@@ -1,6 +1,8 @@
-# 首次保存和重新查阅 API 草稿的实施设计
+# API 草稿的实施设计
 
-本页记录当前首次保存与只读查阅的实现。实施起点是正常管理员已能登录，停止点是保存后刷新能按编号重新查阅。发布和调用闭环仍待实施。产品基线及验收编号见[草稿需求分析](PRODUCT_SCOPE.md#保存和重新查阅草稿的需求分析)和 [Issue #4](https://github.com/CHZarles/api-platform/issues/4)。
+本页记录首次保存、查阅与修改未发布草稿的实现。实施起点是正常管理员已能登录，停止点是保存后刷新能按原编号重新查阅。发布和调用闭环仍待实施。产品基线及验收编号见[草稿需求分析](PRODUCT_SCOPE.md#保存和重新查阅草稿的需求分析)和 [Issue #4](https://github.com/CHZarles/api-platform/issues/4)。
+
+首次创建的接线与恢复见下文，修改特有的修订、事务和页面恢复见[未发布草稿修改](#未发布草稿修改)。实际执行及交付状态由开发日志和 Issue 持有。
 
 ## 记录与编号选择
 
@@ -95,3 +97,96 @@ sequenceDiagram
 - 从 V5 库带旧用户和会话升到 V6，验证旧身份可读取空列表。再写入 51 条草稿，读两页并校验编号不重不漏、末页游标为空。数据库测试区分未填、空数组、空行及 JSON 文本 `null`。
 
 [AuthDocumentation](../../backend/src/test/java/platform/identity/AuthDocumentation.java) 的草稿专用入口接收同一次已断言 HTTP 交互和无敏感值的示例请求。Cookie、CSRF 和会话标识脱敏，成功响应保留 `Location`。创建、列表、详情、字段错误和未知结果的请求与响应已加入 [AsciiDoc 首页](../../backend/src/docs/asciidoc/index.adoc)。[Maven 构建](../../backend/pom.xml)清除旧片段，测试通过后编译 HTML，缺少引用时停止。复验命令见[文档构建](../../README.md#文档构建)和[本地登录验证](../../README.md#本地登录验证)。
+
+## 未发布草稿修改
+
+目标是“管理员修改未发布草稿并保存，刷新后仍能查看修改内容”。需求来自[ P-R9](PRODUCT_SCOPE.md#已确认的行为细则)，并发冲突遵守[用户已确认的 E-Q1](PRODUCT_SCOPE.md#未发布草稿修改的并发决定)。契约与迁移分别由 [HTTP 契约](API-HTTP-API.md#未发布草稿修改)及[数据库设计](API-DATABASE-DESIGN.md#未发布草稿修改)持有。
+
+### 方案选择与数据结构
+
+比较两种形式。局部 PATCH 要区分未提交成员与主动清除成员，页面还需维护每个字段的修改集合；整体 PUT 则直接提交编辑表单的当前配置，复用创建字段解析。选择整体 PUT，不引入通用 JSON Patch、草稿历史或保存任务框架。
+
+并发采用修订条件更新，落实 E-Q1 的拒绝旧修订覆盖规则。修订号采用数据库条件 UPDATE，不同时引入 JPA 自动版本递增，保证每次保存恰好加 1，包括相同内容。
+
+| 数据结构 | 成员与职责 |
+| --- | --- |
+| `DraftContent` | `name` 及现有全部可选配置，Java 中复用原字段类型。`CreateDraft(UUID id, DraftContent content)` 与 `UpdateDraft(long revision, DraftContent content)` 组合它；只是内部类型，创建 JSON 仍扁平，不改变 POST 输入。 |
+| `EditableDraftDetail` | `DraftDetail draft` 和 `long revision`，JSON 为 `{"draft":{…},"revision":0}`。修订不是发布版本，原扁平 `DraftDetail`、POST 回执及列表投影均不变，避免旧页面严格字段校验拒绝新响应。 |
+| `UpdateResult` | 成功为本次已提交 `EditableDraftDetail`；失败为 `NOT_FOUND`、`CONFLICT`、`REVISION_LIMIT`、`ROLLED_BACK` 或 `OUTCOME_UNKNOWN`。使用局部 sealed interface 及两个结果 record，避免新增可任意组合的成功/失败可空字段。创建结果暂不为此重构。 |
+| 前端 `UpdateDraft` | `Omit<CreateDraft,'id'> & { revision:number }`，只容纳已读取修订和表单配置。JSON 示例保持原始字符串；超时保留编辑字符串直到边界验证。 |
+| 页面编辑状态 | `id`、读取基线 `EditableDraftDetail`、编辑表单、提交阶段及字段错误。基线与输入分开，旧 GET 不得覆盖正在编辑的表单。未知核对仅在内存保留本次提交用于对照。 |
+
+### 类与方法责任
+
+| 位置 | 方法与责任 |
+| --- | --- |
+| `DraftValidation` | `validateContent(JsonNode,List<FieldError>)` 供 `validateCreate`、`validateUpdate` 使用；入口各自严格检查允许成员和编号或修订，内部复用字段格式解析。`revision` 的整数字面量检查与超时一致，JSON 词法约束仍在 HTTP 边界。 |
+| `ApiDraftController` | `editable(String id,HttpServletRequest request)` 处理编辑 GET，`update(String id,HttpServletRequest request,SessionPrincipal actor)` 处理 PUT。读取并验证正文，取会话期限，调用服务并映射结果。创建与修改沿用同一严格 JSON 校验器、媒体类型规则及字段错误响应。 |
+| `ApiDraftService` | `findEditable(UUID id)` 在只读事务中取得配置和修订；`update(SessionPrincipal actor,Instant expiresAt,UUID id,UpdateDraft command)` 的权限复核、读取修订及条件 UPDATE 在同一事务内。回调构造本次目标编辑详情，执行器提交确认后才返回成功。编码输入定义沿用现有 ObjectMapper。SQL 和事务归本服务，不暴露给前端或控制器。 |
+| `ApiDraft` | 只读映射修订，`revision()` 取出它，由服务与原 `detail(mapper)` 组合编辑详情；创建构造器从 `DraftContent` 赋值。修改不对受管实体作脏更新，避免 JDBC 条件更新与 JPA flush 相互覆盖。 |
+| `apiDrafts.ts` | `getEditableDraft(id)` 读取编辑详情，`updateDraft(id,payload,csrf)` 发 PUT 并要求 `200`，验证原编号、修订恰好加 1、详情形状及提交配置。配置比较使用与创建解析一致的空说明归一化，保持示例原文和字段行序，不比较 JSON 对象成员顺序。保留原 detail/list 校验及共享身份请求行为。 |
+| `ApiDraftManagement` | 管理编辑读取、修改表单、冲突对照和修改结果核对；新建与修改共用控件和配置序列化。沿用代次、请求序号和同步提交标记，清理旧全局提示。App 的身份及 CSRF 能力直接复用。 |
+
+### 页面交互与关键顺序
+
+详情提供“修改草稿”，链接为 `/#/drafts/{id}/edit`。冷启动先恢复身份再 GET 编辑详情端点；加载或读失败时不展示空白可编辑表单，读取成功后才以保存值初始化。只读及编辑加载不等待 CSRF，保存按钮仍需要令牌就绪。取消编辑回详情，不写入；未保存输入不写 localStorage、sessionStorage 或 URL。
+
+提交前将地址改成 `/#/drafts/{id}/check-update`，页面仍保留原表单等待结果。与创建的 `/#/drafts/check/{id}` 分开，防止已有草稿在修改失败时被误判为创建成功。若地址保留失败，不发 PUT。未知后只 GET；整页刷新按核对地址读当前内容，不重发。`replaceState` 后同时更新页内视图，不能依赖 hashchange。
+
+收到有效 `200` 后，`replaceState` 恢复为 `/#/drafts/{id}` 并同步切到普通详情视图，使用回执的 `draft` 展示；刷新再走原普通详情 GET，不出现未知提示。若成功回执后的地址替换失败，保留修改核对页而不宣称已经进入普通详情，不重发 PUT。
+
+```mermaid
+sequenceDiagram
+    actor Admin as 管理员
+    participant Page as 编辑页
+    participant API as 草稿服务
+    participant DB as PostgreSQL
+    Admin->>Page: 打开原编号的编辑页
+    Page->>API: GET 编辑详情
+    API-->>Page: 已保存配置与修订 r
+    Admin->>Page: 主动保存当前配置
+    Page->>Page: 保留修改核对地址
+    Page->>API: PUT 配置与读取时修订 r
+    API->>DB: 同一事务取得管理锁并复核权限
+    API->>DB: 按编号与修订条件更新
+    alt 修订过时
+        DB-->>API: 未更新
+        API-->>Page: 409 冲突
+        Page-->>Admin: 保留输入，要求重新读取
+    else 提交已确认且回执有效
+        DB-->>API: 提交成功
+        API-->>Page: 200 原编号及修订 r+1
+        Page->>Page: 地址替换为普通详情并切换视图
+        Page-->>Admin: 显示保存详情
+    else 提交或响应未知
+        Page->>API: 只 GET 原编号核对
+        API-->>Page: 当前保存内容或读取失败
+        Page-->>Admin: 不判定本次请求历史结果，不重发
+    end
+    Admin->>Page: 刷新详情
+    Page->>API: GET 原编号
+    API-->>Page: 当前已提交配置
+```
+
+字段、格式或确认未保存错误保留表单并恢复编辑地址；CSRF 先恢复令牌再等主动保存。冲突时停用保存，保留输入并显示“重新读取草稿”。该按钮读取并显示最新基线及本地输入供对照，不自动合并。管理员选择“按最新内容重新编辑”才以新基线初始化表单，明确提示会丢弃本地未保存输入。读取失败不清空对照输入，也不恢复旧修订保存。
+
+未知结果立即撤下可提交表单，只显示当前内容和核对提示；手动“重新核对”不会触发 PUT。管理员可从成功读到的当前内容重新进入编辑，但不得静默复用未知请求的旧表单。404 或读取失败仍只核对。切换草稿、退出、失权、受限身份及卸载使旧响应失效并清理输入；身份恢复后只读，不自动提交。
+
+### 验收数据与测试入口
+
+使用 HTTP、组件和真实浏览器入口验证外部行为。并发部分按已确认的 E-Q1 验证；下表列出断言责任，执行结果及 RED/GREEN 证据见开发日志和 Issue。
+
+| 编号 | 数据与可观察断言 |
+| --- | --- |
+| E-A1 | 从仅名称草稿修订 0 出发，PUT 修改名称和说明；编辑 GET 为原 ID、新配置、修订 1。普通详情 GET 同样读到新配置；成功地址为 `/#/drafts/{id}`，刷新后仍是普通详情、无未知提示。随后相同内容主动保存得到修订 2。 |
+| E-A2 | 全配置含有序字段、`required:false` 和 JSON 大数原文。修改并重排、清空配置，断言逐项保留或清除；缺项、空定义、空行和显式 JSON null 示例不同。仍允许部分配置，不进行发布检查。 |
+| E-A3 | 缺名称、错误 revision、格式错误、重复成员、未知 id/status、超限、错媒体类型、查询及路径错误，均零更新。400 位超时在页面保留并定位，不发 PUT。 |
+| E-A4 | 同名不同 ID 仅目标更新。不存在返回 404，不生成新记录。POST 已有 ID 仍冲突不覆盖，列表分页不受新增修订影响。 |
+| E-A5 | 两管理员或两标签同读修订 0；先保存成功，另一提交旧修订返回 409。并发也只成功一次，整份配置无混合。冲突重新读取不自动覆盖输入或重发。 |
+| E-A6 | HTTP 夹具在 UPDATE 后注入回滚、提交确认丢失和真实断连；分别断言旧内容或新内容及错误类别。浏览器只丢弃真实 200 后的回执，核对不增加 PUT；并发后续保存出现时只展示当前内容，不宣称原请求成功或失败。 |
+| E-A7 | 通过过滤器后暂停保存，另一管理员先撤权、禁用、重置或时钟到期，放行后锁内拒绝且旧草稿不变。普通用户和待改密不能读写，失权后清输入，旧错误不得退出新身份。 |
+| E-A8 | 真实 CSRF 拒绝后恢复令牌，等待用户再次点击，两个主动 PUT 使用同一基线修订；成功或回执丢失均清除旧提示。读取不依赖 CSRF 完成。 |
+| E-A9 | V6 含旧用户、旧 Cookie 及上述草稿的数据集升级 V7，原内容和身份保持，修订为 0。首次修改推进到 1。主库读取故障重试后仍可读回，更新和读取上游计数始终 0。 |
+| E-A10 | 回归创建、同名、分页、刷新、创建未知回执与原账号/会话流程。旧前端连接新后端实际创建、刷新和核对仍可用，GET/POST 响应没有额外修订字段；新前端连接旧后端时编辑不可用且不发送 PUT，不猜测修订。编辑读取、字段错误、修改成功、冲突及未知结果 REST Docs 由已断言交互生成；正式 JAR 文档含这些操作且脱敏。 |
+
+具体入口为 [ApiDraftApiTests](../../backend/src/test/java/platform/identity/ApiDraftApiTests.java)、[apiDrafts.test.tsx](../../frontend/src/apiDrafts.test.tsx)、[ApiDraftManagement.test.tsx](../../frontend/src/ApiDraftManagement.test.tsx)、[api-drafts.spec.ts](../../frontend/e2e/api-drafts.spec.ts) 和 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)。`AccountStatusTestFaults` 识别 `api-draft-update` 事务，并在真实 UPDATE 后注入回滚故障，夹具不进入生产 JAR。先定向验证新行为，再运行必要的原功能回归。执行结果写开发日志与 Issue，本节不维护通过状态。

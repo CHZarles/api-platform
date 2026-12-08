@@ -23,12 +23,17 @@ import static platform.api.draft.DraftModels.*;
 class ApiDraftService {
     enum Failure { ID_EXISTS, ROLLED_BACK, OUTCOME_UNKNOWN }
     record Result(DraftDetail detail, Failure failure) { }
+    enum UpdateFailure { NOT_FOUND, CONFLICT, REVISION_LIMIT, ROLLED_BACK, OUTCOME_UNKNOWN }
+    sealed interface UpdateResult permits Updated, UpdateRejected { }
+    record Updated(EditableDraftDetail detail) implements UpdateResult { }
+    record UpdateRejected(UpdateFailure failure) implements UpdateResult { }
     private final EntityManager entities;
     private final JdbcTemplate jdbc;
     private final ManagementAuthority authority;
     private final ObjectMapper mapper;
     private final TransactionTemplate writes;
     private final TransactionTemplate reads;
+    private final TransactionTemplate updates;
 
     // 主数据源上的 JDBC 权限检查与 JPA 插入共用同一物理事务。
     ApiDraftService(EntityManager entities, JdbcTemplate jdbc, ManagementAuthority authority,
@@ -44,6 +49,10 @@ class ApiDraftService {
         reads = new TransactionTemplate(manager);
         reads.setReadOnly(true);
         reads.setName("api-draft-read");
+        updates = new TransactionTemplate(manager);
+        updates.setName("api-draft-update");
+        updates.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        updates.setTimeout(5);
     }
 
     // 只执行插入，事务完成后才把详情作为成功结果返回。
@@ -87,6 +96,50 @@ class ApiDraftService {
             ApiDraft draft = entities.find(ApiDraft.class, id);
             return draft == null ? null : draft.detail(mapper);
         });
+    }
+
+    // 编辑基线在一次主库读取中取得内容和修订。
+    EditableDraftDetail findEditable(UUID id) {
+        return reads.execute(status -> {
+            ApiDraft draft = entities.find(ApiDraft.class, id);
+            return draft == null ? null : new EditableDraftDetail(draft.detail(mapper), draft.revision());
+        });
+    }
+
+    // 管理锁内复核权限并替换整份配置，提交确认之后才返回成功。
+    UpdateResult update(SessionPrincipal actor, Instant expiresAt, UUID id, UpdateDraft command) {
+        try {
+            return updates.execute(status -> {
+                try {
+                    authority.lockAndCheck(actor, expiresAt);
+                    ApiDraft current = entities.find(ApiDraft.class, id);
+                    if (current == null) return new UpdateRejected(UpdateFailure.NOT_FOUND);
+                    if (current.revision() != command.revision()) return new UpdateRejected(UpdateFailure.CONFLICT);
+                    if (current.revision() == 9007199254740991L) return new UpdateRejected(UpdateFailure.REVISION_LIMIT);
+                    var content = command.content();
+                    int changed = jdbc.update("UPDATE api_draft SET name=?, description=?, method=?, upstream_base_url=?, "
+                                    + "upstream_path=?, input_fields_json=?, upstream_auth=?, timeout_seconds=?, request_example=?, "
+                                    + "response_example=?, revision=revision+1 WHERE id=? AND revision=? AND revision<9007199254740991",
+                            content.name(), content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
+                            content.inputFields() == null ? null : mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(),
+                            content.timeoutSeconds(), content.requestExample(), content.responseExample(), id, command.revision());
+                    if (changed == 0) {
+                        var revisions = jdbc.query("SELECT revision FROM api_draft WHERE id=?",
+                                (row, index) -> row.getLong("revision"), id);
+                        return new UpdateRejected(revisions.isEmpty() ? UpdateFailure.NOT_FOUND
+                                : revisions.getFirst() != command.revision() ? UpdateFailure.CONFLICT : UpdateFailure.REVISION_LIMIT);
+                    }
+                    return new Updated(new EditableDraftDetail(content.detail(id), command.revision() + 1));
+                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                    status.setRollbackOnly();
+                    return new UpdateRejected(UpdateFailure.ROLLED_BACK);
+                }
+            });
+        } catch (CannotCreateTransactionException | UnexpectedRollbackException failure) {
+            return new UpdateRejected(UpdateFailure.ROLLED_BACK);
+        } catch (TransactionException | DataAccessException | PersistenceException failure) {
+            return new UpdateRejected(UpdateFailure.OUTCOME_UNKNOWN);
+        }
     }
 
     // 只把主键唯一约束视为编号冲突。

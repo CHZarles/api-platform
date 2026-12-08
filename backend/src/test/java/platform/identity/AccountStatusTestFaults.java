@@ -113,7 +113,8 @@ class AccountStatusTestFaults {
                         @Override
                         // 固定草稿尚未提交时的核对读取交错。
                         public void beforeCommit(TransactionExecution transaction) {
-                            if ("api-draft-create".equals(transaction.getTransactionName())
+                            if (("api-draft-create".equals(transaction.getTransactionName())
+                                    || "api-draft-update".equals(transaction.getTransactionName()))
                                     && marker().equals("draft-before-commit")) gate.pause();
                         }
                     });
@@ -129,7 +130,8 @@ class AccountStatusTestFaults {
                 || "account-creation".equals(transaction.getTransactionName())
                 || "password-change".equals(transaction.getTransactionName())
                 || "account-role".equals(transaction.getTransactionName())
-                || "api-draft-create".equals(transaction.getTransactionName());
+                || "api-draft-create".equals(transaction.getTransactionName())
+                || "api-draft-update".equals(transaction.getTransactionName());
     }
 
     // 从当前 HTTP 请求读取标记，不影响其他并发请求。
@@ -163,6 +165,10 @@ class AccountStatusTestFaults {
     // 只注入指定 SQL 阶段，其他数据库和会话操作继续使用真实 PostgreSQL。
     private static Object database(InvocationOnMock invocation) throws Throwable {
         if (invocation.getArguments().length > 0 && invocation.getArgument(0) instanceof String sql) {
+            if (marker().equals("draft-update-after-write") && sql.startsWith("UPDATE api_draft")) {
+                invocation.callRealMethod();
+                throw new DataAccessResourceFailureException("test failure after real draft update");
+            }
             if (marker().equals("hold-management-lock") && invocation.getMethod().getName().equals("queryForList")
                     && sql.contains("pg_advisory_xact_lock")) {
                 Object result = invocation.callRealMethod();

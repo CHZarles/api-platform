@@ -95,6 +95,30 @@ test('首次仅名称保存先保留核对地址，成功详情使用同一编�
   expect(drafts).toHaveBeenCalledTimes(1)
 })
 
+test('编辑先读取基线，原编号保存成功切普通详情，刷新继续读取普通详情', async () => {
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (path, options) => {
+    if (options?.method === 'PUT') {
+      expect(window.location.hash).toBe(`#/drafts/${id}/check-update`)
+      expect(JSON.parse(String(options.body))).toEqual({ name: '修改库存', description: '说明', revision: 0 })
+      return Response.json({ draft: { ...draft, name: '修改库存', description: '说明' }, revision: 1 })
+    }
+    return path.endsWith('/edit') ? Response.json({ draft, revision: 0 }) : Response.json({ ...draft, name: '修改库存', description: '说明' })
+  })
+  expect((await screen.findByLabelText<HTMLInputElement>('API 名称')).value).toBe('库存查询')
+  fill('API 名称', '修改库存')
+  fill('说明', '说明')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '草稿详情' })
+  expect(screen.getByText('修改库存')).toBeTruthy()
+  expect(window.location.hash).toBe(`#/drafts/${id}`)
+  expect(screen.queryByText(/暂时无法确认/)).toBeNull()
+  cleanup()
+  render(<App />)
+  await screen.findByText('修改库存')
+  expect(drafts.mock.calls.at(-1)).toEqual([`/api/admin/api-drafts/${id}`, undefined])
+  expect(screen.queryByRole('heading', { name: '核对修改结果' })).toBeNull()
+})
+
 test('全字段和部分定义按原值保存，详情以纯文本显示 false、大整数及 null 示例', async () => {
   const requestExample = 'null'
   const responseExample = '{\n "count":9007199254740993, "html":"<b>原文</b>"\n}'
@@ -440,4 +464,247 @@ test('hash 路由离开后旧成功详情不能覆盖新页面，返回新建不
   await screen.findByText('暂无草稿')
   await user.click(screen.getByRole('link', { name: '新建 API 草稿' }))
   expect((await screen.findByLabelText<HTMLInputElement>('API 名称')).value).toBe('')
+})
+
+test.each(['edit', 'check-update'])('刷新修改页面 %s 读取编辑基线不等待 CSRF，加载完成前无表单', async mode => {
+  const read = deferred()
+  window.history.replaceState(null, '', `/#/drafts/${id}/${mode}`)
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return Promise.resolve(Response.json(identity))
+    if (path === '/api/auth/csrf') return new Promise<Response>(() => {})
+    if (path === '/api/admin/users') return Promise.resolve(Response.json({ users: [] }))
+    return read.promise
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByText('正在读取草稿…')
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  await act(async () => read.resolve(Response.json({ draft, revision: 0 })))
+  if (mode === 'edit') {
+    expect((await screen.findByLabelText<HTMLInputElement>('API 名称')).value).toBe(draft.name)
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存草稿' }).disabled).toBe(true)
+  } else expect(await screen.findByText('当前保存内容')).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([path]) => path.includes('/api-drafts'))).toEqual([[`/api/admin/api-drafts/${id}/edit`, undefined]])
+})
+
+test.each([draft, { draft }, { draft, revision: '0' }])('旧后端或缺少修订不可编辑且不猜测修订：%j', async receipt => {
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async () => Response.json(receipt))
+  await screen.findByText('暂时无法读取草稿，请重试。')
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '重新读取草稿' }))
+  await screen.findByText('暂时无法读取草稿，请重试。')
+  expect(drafts.mock.calls.every(([path, options]) => path.endsWith('/edit') && !options)).toBe(true)
+})
+
+test('编辑共享全部控件和清除序列化，400 位超时保留输入且不发 PUT', async () => {
+  const complete = { ...draft, description: '原说明', method: 'GET', upstreamBaseUrl: 'http://localhost', upstreamPath: '/stock', inputFields: [{ name: 'count', required: false }, {}], upstreamAuth: 'NONE', timeoutSeconds: 5, requestExample: 'null', responseExample: '{"count":9007199254740993}' }
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => {
+    if (!options) return Response.json({ draft: complete, revision: 4 })
+    expect(JSON.parse(String(options.body))).toEqual({ name: draft.name, inputFields: [], revision: 4 })
+    return Response.json({ draft: { ...draft, inputFields: [] }, revision: 5 })
+  })
+  await screen.findByLabelText('API 名称')
+  expect(screen.getByLabelText<HTMLSelectElement>('必填', { selector: '#draft-required-0' }).value).toBe('false')
+  expect(screen.getByLabelText<HTMLTextAreaElement>('响应示例').value).toBe(complete.responseExample)
+  const huge = '9'.repeat(400)
+  fill('超时（秒）', huge)
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  expect((await screen.findByText('请输入 1 至 120 的整数。')).id).toBe(screen.getByLabelText('超时（秒）').getAttribute('aria-describedby'))
+  expect(screen.getByLabelText<HTMLInputElement>('超时（秒）').value).toBe(huge)
+  expect(drafts).toHaveBeenCalledTimes(1)
+  for (const field of ['说明', '上游地址', '上游路径', '超时（秒）', '请求示例', '响应示例']) fill(field, '')
+  await user.selectOptions(screen.getByLabelText('HTTP 方法'), '')
+  await user.selectOptions(screen.getByLabelText('上游认证'), '')
+  await user.click(screen.getByRole('button', { name: '移除字段 2' }))
+  await user.click(screen.getByRole('button', { name: '移除字段 1' }))
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '草稿详情' })
+  expect(screen.getByText('空定义（0 项）')).toBeTruthy()
+})
+
+test.each(['lost', 'DRAFT_UPDATE_OUTCOME_UNKNOWN', 'malformed'])('修改结果未知 %s 撤下表单，仅核对当前内容且刷新不重发', async outcome => {
+  let current = { ...draft, name: '稍后由别人保存', description: '不能判定本次结果' }
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => {
+    if (options?.method === 'PUT') {
+      if (outcome === 'lost') throw new TypeError('lost')
+      return outcome === 'malformed' ? Response.json({ draft: { ...draft, name: '本次输入' }, revision: 0 }) : problem(outcome)
+    }
+    return Response.json({ draft: drafts.mock.calls.length === 1 ? draft : current, revision: drafts.mock.calls.length === 1 ? 0 : 2 })
+  })
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '本次输入')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '核对修改结果' })
+  await screen.findByText(current.name)
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull()
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  expect(screen.getByText(/不能据此判定此次请求结果/)).toBeTruthy()
+  expect(window.location.hash).toBe(`#/drafts/${id}/check-update`)
+  current = { ...current, name: '又一次后续保存' }
+  await user.click(screen.getByRole('button', { name: '重新核对' }))
+  await screen.findByText(current.name)
+  cleanup()
+  render(<App />)
+  await screen.findByText(current.name)
+  expect(screen.queryByText('本次输入')).toBeNull()
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+  expect(drafts.mock.calls.filter(([, options]) => !options).every(([path]) => path === `/api/admin/api-drafts/${id}/edit`)).toBe(true)
+  await user.click(screen.getByRole('link', { name: '修改草稿' }))
+  expect((await screen.findByLabelText<HTMLInputElement>('API 名称')).value).toBe(current.name)
+})
+
+test.each(['DRAFT_READ_FAILED', 'DRAFT_NOT_FOUND'])('修改未知后的核对 %s 不推断未保存，只允许继续 GET', async code => {
+  const read = deferred()
+  let reads = 0
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => {
+    if (options) throw new TypeError('lost response')
+    if (++reads === 1) return Response.json({ draft, revision: 0 })
+    if (reads === 2) return read.promise
+    return Response.json({ draft: { ...draft, name: '当前内容' }, revision: 1 })
+  })
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '本次输入')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '核对修改结果' })
+  expect(screen.queryByRole('button', { name: '保存草稿' })).toBeNull()
+  await act(async () => read.resolve(problem(code, code === 'DRAFT_NOT_FOUND' ? 404 : 503)))
+  await screen.findByText(code === 'DRAFT_NOT_FOUND' ? '本次尚未查到此编号，请稍后重新核对。' : '暂时无法读取草稿，请重试。')
+  expect(screen.getByText(/不能据此判定此次请求结果/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '重新核对' }))
+  await screen.findByText('当前内容')
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+  expect(drafts.mock.calls.filter(([, options]) => !options).every(([path]) => path.endsWith('/edit'))).toBe(true)
+})
+
+test('修订冲突保留本地输入并停用保存，读取失败可重读，对照后显式采用最新基线', async () => {
+  let reads = 0
+  let writes = 0
+  const latest = { ...draft, name: '别人修改', description: '最新说明' }
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => {
+    if (options?.method === 'PUT') {
+      if (++writes === 1) return problem('DRAFT_REVISION_CONFLICT', 409)
+      expect(JSON.parse(String(options.body))).toEqual({ name: '重新编辑', description: '最新说明', revision: 1 })
+      return Response.json({ draft: { ...latest, name: '重新编辑' }, revision: 2 })
+    }
+    if (++reads === 2) return problem('DRAFT_READ_FAILED')
+    return Response.json({ draft: reads === 1 ? draft : latest, revision: reads === 1 ? 0 : 1 })
+  })
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '本地修改')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByText('草稿已被修改，请重新读取后再保存。')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存草稿' }).disabled).toBe(true)
+  expect(screen.getByLabelText<HTMLInputElement>('API 名称').value).toBe('本地修改')
+  await user.click(screen.getByRole('button', { name: '重新读取草稿' }))
+  await screen.findByText('暂时无法读取草稿，请重试。')
+  expect(screen.getByLabelText<HTMLInputElement>('API 名称').value).toBe('本地修改')
+  await user.click(screen.getByRole('button', { name: '重新读取草稿' }))
+  await screen.findByText('别人修改')
+  expect(screen.getByLabelText<HTMLInputElement>('API 名称').value).toBe('本地修改')
+  expect(writes).toBe(1)
+  expect(screen.getByText('按最新内容重新编辑会丢弃本地未保存输入。')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '按最新内容重新编辑' }))
+  expect(screen.getByLabelText<HTMLInputElement>('API 名称').value).toBe('别人修改')
+  fill('API 名称', '重新编辑')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '草稿详情' })
+  expect(writes).toBe(2)
+  expect(drafts).toHaveBeenCalledTimes(5)
+})
+
+test.each(['DRAFT_UPDATE_FAILED', 'VALIDATION_FAILED', 'CSRF_TOKEN_INVALID'])('确认未修改 %s 保留输入及修订，CSRF 恢复后仅手动重提', async code => {
+  let writes = 0
+  const { drafts, fetchMock, user } = setup(`#/drafts/${id}/edit`, async (_, options) => {
+    if (!options) return Response.json({ draft, revision: 3 })
+    if (++writes === 1) return code === 'VALIDATION_FAILED'
+      ? Response.json({ code, message: '请检查字段。', errors: [{ field: 'name', message: '名称错误。' }] }, { status: 400 }) : problem(code, code === 'CSRF_TOKEN_INVALID' ? 403 : 503)
+    return Response.json({ draft: { ...draft, name: '保留输入' }, revision: 4 })
+  })
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '保留输入')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByText(code === 'CSRF_TOKEN_INVALID' ? '页面验证信息已更新或待重试获取，请手动保存。' : code === 'VALIDATION_FAILED' ? '名称错误。' : '本次未保存。DRAFT_UPDATE_FAILED')
+  expect(screen.getByLabelText<HTMLInputElement>('API 名称').value).toBe('保留输入')
+  expect(window.location.hash).toBe(`#/drafts/${id}/edit`)
+  expect(writes).toBe(1)
+  if (code === 'CSRF_TOKEN_INVALID') expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/csrf')).toHaveLength(2)
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '草稿详情' })
+  expect(screen.queryByText('页面验证信息已更新，请重新提交')).toBeNull()
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'PUT').map(([, options]) => JSON.parse(String(options?.body)).revision)).toEqual([3, 3])
+})
+
+test.each(['DRAFT_NOT_FOUND', 'DRAFT_REVISION_LIMIT'])('修改拒绝 %s 保留输入且禁止继续保存', async code => {
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => options ? problem(code, code === 'DRAFT_NOT_FOUND' ? 404 : 409) : Response.json({ draft, revision: 0 }))
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '保留输入')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByText(code === 'DRAFT_NOT_FOUND' ? '未找到此编号的草稿，不能保存修改。' : '草稿修订已达上限，无法继续修改。')
+  expect(screen.getByLabelText<HTMLInputElement>('API 名称').value).toBe('保留输入')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存草稿' }).disabled).toBe(true)
+  expect(drafts).toHaveBeenCalledTimes(2)
+})
+
+test('修改前无法保留核对地址不发送 PUT，成功后地址恢复失败保留核对页', async () => {
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => options ? Response.json({ draft: { ...draft, name: '修改' }, revision: 1 }) : Response.json({ draft: { ...draft, name: '修改' }, revision: 0 }))
+  await screen.findByLabelText('API 名称')
+  const original = window.history.replaceState.bind(window.history)
+  const replace = vi.spyOn(window.history, 'replaceState').mockImplementation(() => {})
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByText('无法保留核对地址，本次未发送，请重试。')
+  expect(drafts).toHaveBeenCalledTimes(1)
+  replace.mockImplementation((state, unused, url) => {
+    if (url === `#/drafts/${id}`) throw new Error('cannot replace')
+    original(state, unused, url)
+  })
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '核对修改结果' })
+  await screen.findByText('修改')
+  expect(window.location.hash).toBe(`#/drafts/${id}/check-update`)
+  expect(screen.queryByRole('heading', { name: '草稿详情' })).toBeNull()
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+})
+
+test.each(['success', 'auth'])('切换草稿后旧修改 %s 不覆盖当前页及身份', async outcome => {
+  const old = deferred()
+  const { user } = setup(`#/drafts/${id}/edit`, async (path, options) => options ? old.promise : path.endsWith('/edit') ? Response.json({ draft, revision: 0 }) : Response.json({ ...draft, id: secondId, name: '当前草稿' }))
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '旧输入')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await act(async () => { window.location.hash = `#/drafts/${secondId}` })
+  await screen.findByText('当前草稿')
+  await act(async () => old.resolve(outcome === 'success' ? Response.json({ draft: { ...draft, name: '旧输入' }, revision: 1 }) : problem('AUTHENTICATION_REQUIRED', 401)))
+  expect(screen.getByText('当前草稿')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: '控制台' })).toBeTruthy()
+  expect(window.location.hash).toBe(`#/drafts/${secondId}`)
+  expect(screen.queryByText('旧输入')).toBeNull()
+})
+
+test('修改失权后撤下敏感输入，旧请求不影响重新登录身份', async () => {
+  const old = deferred()
+  const { fetchMock, drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => options ? old.promise : Response.json({ draft, revision: 0 }))
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '旧敏感配置')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  fetchMock.mockImplementation((path: string, options?: RequestInit) => {
+    if (path === '/api/auth/logout') return Promise.resolve(new Response(null, { status: 204 }))
+    if (path === '/api/auth/login') return Promise.resolve(Response.json({ ...identity, user: { ...identity.user, username: 'new-admin' } }))
+    if (path === '/api/auth/csrf') return Promise.resolve(Response.json(token))
+    if (path === '/api/admin/users') return Promise.resolve(Response.json({ users: [] }))
+    return drafts(path, options)
+  })
+  await user.click(screen.getByRole('button', { name: '退出登录' }))
+  expect(screen.queryByText('旧敏感配置')).toBeNull()
+  const login = within(await screen.findByRole('form', { name: '登录' }))
+  await user.type(login.getByLabelText('用户名'), 'new-admin')
+  await user.type(login.getByLabelText('密码'), 'example-password')
+  await user.click(login.getByRole('button', { name: '登录' }))
+  await screen.findByText('new-admin')
+  await screen.findByText('当前保存内容')
+  await act(async () => old.resolve(problem('AUTHENTICATION_REQUIRED', 401)))
+  expect(screen.getByText('new-admin')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: '控制台' })).toBeTruthy()
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
 })

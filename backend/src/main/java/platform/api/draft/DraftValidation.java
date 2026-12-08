@@ -23,6 +23,8 @@ final class DraftValidation {
     private static final Pattern WHITE_SPACE = Pattern.compile("\\p{IsWhite_Space}*");
     private static final Set<String> FIELDS = Set.of("id", "name", "description", "method", "upstreamBaseUrl",
             "upstreamPath", "inputFields", "upstreamAuth", "timeoutSeconds", "requestExample", "responseExample");
+    private static final Set<String> UPDATE_FIELDS = Set.of("revision", "name", "description", "method", "upstreamBaseUrl",
+            "upstreamPath", "inputFields", "upstreamAuth", "timeoutSeconds", "requestExample", "responseExample");
     private static final Set<String> INPUT_FIELDS = Set.of("location", "name", "type", "required");
     private static final JsonMapper STRICT_JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -44,10 +46,28 @@ final class DraftValidation {
     }
 
     // 汇总所有能够独立判断的字段问题，保留缺项和显式空集合。
-    static CreateDraft validate(JsonNode body, List<FieldError> errors) {
+    static CreateDraft validateCreate(JsonNode body, List<FieldError> errors) {
         unexpected(body, FIELDS, "$", errors);
         String id = string(body, "id", "id", true, errors);
         if (id != null && !isId(id)) add(errors, "id", "INVALID_FORMAT");
+        var content = validateContent(body, errors);
+        return errors.isEmpty() ? new CreateDraft(UUID.fromString(id), content) : null;
+    }
+
+    // 修订必须是安全范围内的整数字面量，不能由客户端指定新修订。
+    static UpdateDraft validateUpdate(JsonNode body, List<FieldError> errors) {
+        unexpected(body, UPDATE_FIELDS, "$", errors);
+        JsonNode revision = body.get("revision");
+        if (revision == null) add(errors, "revision", "REQUIRED");
+        else if (!revision.isIntegralNumber()) add(errors, "revision", "INVALID_TYPE");
+        else if (!revision.canConvertToLong() || revision.longValue() < 0 || revision.longValue() > 9007199254740991L)
+            add(errors, "revision", "OUT_OF_RANGE");
+        var content = validateContent(body, errors);
+        return errors.isEmpty() ? new UpdateDraft(revision.longValue(), content) : null;
+    }
+
+    // 创建和修改共享配置规则，缺项保持为空且允许部分配置。
+    private static DraftContent validateContent(JsonNode body, List<FieldError> errors) {
         String name = name(body, "name", "name", true, errors);
         String description = string(body, "description", "description", false, errors);
         if (description != null && description.codePointCount(0, description.length()) > 4096) add(errors, "description", "OUT_OF_RANGE");
@@ -68,7 +88,7 @@ final class DraftValidation {
         String request = example(body, "requestExample", errors);
         String response = example(body, "responseExample", errors);
         List<InputField> fields = inputs(body.get("inputFields"), errors);
-        return errors.isEmpty() ? new CreateDraft(UUID.fromString(id), name, description, method, base, path,
+        return errors.isEmpty() ? new DraftContent(name, description, method, base, path,
                 fields, auth, timeout, request, response) : null;
     }
 

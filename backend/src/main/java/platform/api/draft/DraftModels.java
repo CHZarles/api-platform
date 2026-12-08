@@ -12,9 +12,19 @@ final class DraftModels {
     record InputField(String location, String name, String type, Boolean required) { }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record CreateDraft(UUID id, String name, String description, String method, String upstreamBaseUrl,
+    record DraftContent(String name, String description, String method, String upstreamBaseUrl,
                        String upstreamPath, List<InputField> inputFields, String upstreamAuth,
-                       Integer timeoutSeconds, String requestExample, String responseExample) { }
+                       Integer timeoutSeconds, String requestExample, String responseExample) {
+        // 用同一配置构造回执，避免提交后另读产生竞争结果。
+        DraftDetail detail(UUID id) {
+            return new DraftDetail(id, name, "DRAFT", description, method, upstreamBaseUrl, upstreamPath,
+                    inputFields, upstreamAuth, timeoutSeconds, requestExample, responseExample);
+        }
+    }
+
+    record CreateDraft(UUID id, DraftContent content) { }
+    record UpdateDraft(long revision, DraftContent content) { }
+    record EditableDraftDetail(DraftDetail draft, long revision) { }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record DraftDetail(UUID id, String name, String status, String description, String method,

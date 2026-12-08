@@ -22,13 +22,15 @@ class ApiDraft {
     @Column(name = "timeout_seconds") private Integer timeoutSeconds;
     @Column(name = "request_example", columnDefinition = "text") private String requestExample;
     @Column(name = "response_example", columnDefinition = "text") private String responseExample;
+    @Column(nullable = false, insertable = false, updatable = false) private long revision;
 
     // 供 JPA 装载已保存的草稿。
     protected ApiDraft() { }
 
     // 示例原文直接存储，字段定义保留顺序及可空成员。
-    ApiDraft(CreateDraft draft, ObjectMapper mapper) {
-        id = draft.id();
+    ApiDraft(CreateDraft command, ObjectMapper mapper) {
+        id = command.id();
+        var draft = command.content();
         name = draft.name();
         description = draft.description();
         method = draft.method();
@@ -39,6 +41,11 @@ class ApiDraft {
         timeoutSeconds = draft.timeoutSeconds();
         requestExample = draft.requestExample();
         responseExample = draft.responseExample();
+    }
+
+    // 修订只由数据库默认值和条件更新管理。
+    long revision() {
+        return revision;
     }
 
     // 详情只从已保存的配置构造，不生成发布状态或调用地址。
