@@ -109,6 +109,13 @@ class AccountStatusTestFaults {
                                 gate.pause();
                             }
                         }
+
+                        @Override
+                        // 固定草稿尚未提交时的核对读取交错。
+                        public void beforeCommit(TransactionExecution transaction) {
+                            if ("api-draft-create".equals(transaction.getTransactionName())
+                                    && marker().equals("draft-before-commit")) gate.pause();
+                        }
                     });
                 }
                 return bean;
@@ -121,11 +128,12 @@ class AccountStatusTestFaults {
         return "account-status".equals(transaction.getTransactionName())
                 || "account-creation".equals(transaction.getTransactionName())
                 || "password-change".equals(transaction.getTransactionName())
-                || "account-role".equals(transaction.getTransactionName());
+                || "account-role".equals(transaction.getTransactionName())
+                || "api-draft-create".equals(transaction.getTransactionName());
     }
 
     // 从当前 HTTP 请求读取标记，不影响其他并发请求。
-    private static String marker() {
+    static String marker() {
         return RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes
                 ? java.util.Objects.toString(attributes.getRequest().getHeader(HEADER), "") : "";
     }
@@ -166,6 +174,7 @@ class AccountStatusTestFaults {
                     || sql.contains("UPDATE platform_user SET role"))
                     || marker().equals("state-read") && sql.contains("SELECT EXISTS (SELECT FROM platform_user")
                     || marker().equals("list-read") && sql.contains("FROM platform_user ORDER BY id")
+                    || marker().equals("draft-list-read") && sql.contains("FROM api_draft")
                     || marker().equals("locked-read") && (sql.contains("role = 'ADMIN'")
                     || sql.contains("SELECT password_hash FROM platform_user"))) {
                 throw new DataAccessResourceFailureException("test account database failure");

@@ -8,7 +8,7 @@ import platform.identity.auth.SessionPrincipal;
 
 // 所有管理写入共用一把事务锁，在锁内复核操作人，避免使用过时的管理员权限。
 @Component
-class ManagementAuthority {
+public class ManagementAuthority {
 
     private final JdbcTemplate jdbc;
     private final Clock clock;
@@ -20,7 +20,7 @@ class ManagementAuthority {
     }
 
     // 必须在写入的同一物理事务中调用；事务结束时 PostgreSQL 自动释放锁。
-    void lockAndCheck(SessionPrincipal actor, Instant expiresAt) {
+    public void lockAndCheck(SessionPrincipal actor, Instant expiresAt) {
         lockAndCheckExpiry(expiresAt);
         if (!Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS (SELECT FROM platform_user

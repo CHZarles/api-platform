@@ -24,7 +24,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-// 用三个已交付基线的真实旧程序写入会话，再用当前程序迁移、恢复和撤销。
+// 用已交付基线的真实旧程序写入会话，再用当前程序迁移、恢复和撤销。
 @Testcontainers
 class LegacySessionCompatibilityTests {
 
@@ -36,8 +36,8 @@ class LegacySessionCompatibilityTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
-            "6d8f589d699291ef44119beabdbbc7163892a798"})
-    // #2、切片1和切片2的旧 Cookie 保持原身份和期限，状态、角色及密码变化均撤销旧版本。
+            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353"})
+    // #2 至 V5 的旧 Cookie 保持身份和期限，状态、角色及密码变化均撤销旧版本。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {
@@ -101,6 +101,9 @@ class LegacySessionCompatibilityTests {
                 assertThat(mapper.readTree(get(raw, port, "/api/auth/me", targetCookie).body())).isEqualTo(targetIdentity);
                 assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
                         .queryForObject("SELECT count(*) FROM account_role_change", Long.class)).isZero();
+                var drafts = get(raw, port, "/api/admin/api-drafts", adminCookie);
+                assertThat(drafts.statusCode()).isEqualTo(200);
+                assertThat(mapper.readTree(drafts.body())).isEqualTo(mapper.readTree("{\"items\":[],\"nextAfter\":null}"));
                 assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
                         "{\"enabled\":false}").statusCode()).isEqualTo(200);
                 var rejected = get(raw, port, "/api/auth/me", targetCookie);
