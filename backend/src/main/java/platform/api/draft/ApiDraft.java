@@ -1,0 +1,51 @@
+package platform.api.draft;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.util.UUID;
+import tools.jackson.databind.ObjectMapper;
+import static platform.api.draft.DraftModels.*;
+
+@Entity
+@Table(name = "api_draft")
+class ApiDraft {
+    @Id private UUID id;
+    @Column(nullable = false, length = 128) private String name;
+    @Column(length = 4096) private String description;
+    @Column(length = 8) private String method;
+    @Column(name = "upstream_base_url", columnDefinition = "text") private String upstreamBaseUrl;
+    @Column(name = "upstream_path", columnDefinition = "text") private String upstreamPath;
+    @Column(name = "input_fields_json", columnDefinition = "text") private String inputFieldsJson;
+    @Column(name = "upstream_auth", length = 8) private String upstreamAuth;
+    @Column(name = "timeout_seconds") private Integer timeoutSeconds;
+    @Column(name = "request_example", columnDefinition = "text") private String requestExample;
+    @Column(name = "response_example", columnDefinition = "text") private String responseExample;
+
+    // 供 JPA 装载已保存的草稿。
+    protected ApiDraft() { }
+
+    // 示例原文直接存储，字段定义保留顺序及可空成员。
+    ApiDraft(CreateDraft draft, ObjectMapper mapper) {
+        id = draft.id();
+        name = draft.name();
+        description = draft.description();
+        method = draft.method();
+        upstreamBaseUrl = draft.upstreamBaseUrl();
+        upstreamPath = draft.upstreamPath();
+        inputFieldsJson = draft.inputFields() == null ? null : mapper.writeValueAsString(draft.inputFields());
+        upstreamAuth = draft.upstreamAuth();
+        timeoutSeconds = draft.timeoutSeconds();
+        requestExample = draft.requestExample();
+        responseExample = draft.responseExample();
+    }
+
+    // 详情只从已保存的配置构造，不生成发布状态或调用地址。
+    DraftDetail detail(ObjectMapper mapper) {
+        java.util.List<InputField> fields = inputFieldsJson == null ? null : mapper.readValue(inputFieldsJson,
+                mapper.getTypeFactory().constructCollectionType(java.util.List.class, InputField.class));
+        return new DraftDetail(id, name, "DRAFT", description, method, upstreamBaseUrl, upstreamPath, fields,
+                upstreamAuth, timeoutSeconds, requestExample, responseExample);
+    }
+}

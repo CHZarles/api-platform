@@ -70,6 +70,12 @@ final class AuthDocumentation {
         write(name, exchange, session, "{\"role\":\"" + role + "\"}", null, mapper);
     }
 
+    // 草稿示例仅使用测试构造的无敏感配置，沿用 Cookie 和令牌脱敏。
+    static void documentDraft(String name, HttpResponse<String> exchange, String session, String requestBody,
+                              ObjectMapper mapper) throws Exception {
+        write(name, exchange, session, requestBody, null, mapper);
+    }
+
     private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
                               String password, ObjectMapper mapper) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();
@@ -87,6 +93,7 @@ final class AuthDocumentation {
         exchange.headers().firstValue("Content-Type").ifPresent(value -> responseHeaders.set("Content-Type", value));
         exchange.headers().firstValue("Cache-Control").ifPresent(value -> responseHeaders.set("Cache-Control", value));
         exchange.headers().firstValue("X-Request-ID").ifPresent(value -> responseHeaders.set("X-Request-ID", value));
+        exchange.headers().firstValue("Location").ifPresent(value -> responseHeaders.set("Location", value));
         for (String cookie : exchange.headers().allValues("Set-Cookie")) {
             assertThat(cookie).startsWith("SESSION=").contains(";");
             responseHeaders.add(HttpHeaders.SET_COOKIE, cookie.replaceFirst("^SESSION=[^;]+", "SESSION=REDACTED_SESSION_ID"));
@@ -118,7 +125,8 @@ final class AuthDocumentation {
         }
 
         OperationRequest request = new OperationRequestFactory().create(
-                URI.create("https://api.example.invalid" + exchange.request().uri().getRawPath()),
+                URI.create("https://api.example.invalid" + exchange.request().uri().getRawPath()
+                        + (exchange.request().uri().getRawQuery() == null ? "" : "?" + exchange.request().uri().getRawQuery())),
                 HttpMethod.valueOf(exchange.request().method()), requestBody.getBytes(StandardCharsets.UTF_8),
                 requestHeaders, List.of());
         OperationResponse response = new OperationResponseFactory().create(HttpStatusCode.valueOf(exchange.statusCode()),

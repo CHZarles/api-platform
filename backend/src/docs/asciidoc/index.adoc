@@ -1,4 +1,4 @@
-= 内部账号接口
+= 平台管理接口
 :lang: zh
 :toc:
 
@@ -180,3 +180,42 @@ include::{snippets}/revoke-admin/http-response.adoc[]
 
 `ROLE_UPDATE_FAILED` 表示本次未完成，可手动重试。
 `ROLE_UPDATE_OUTCOME_UNKNOWN` 或响应丢失时只读取用户列表，不自动重发；当前角色不能证明某次历史请求成功。
+
+== 首次保存 API 草稿
+
+正常管理员使用浏览器生成的 UUID v4 提交草稿。只填写名称即可保存，字段缺项不执行发布前的完整性检查。
+提交确认后返回 `201`、`Location` 和已保存的详情。相同编号不能覆盖已有草稿，名称可以重复。
+
+include::{snippets}/create-draft/http-request.adoc[]
+include::{snippets}/create-draft/http-response.adoc[]
+
+=== 字段格式错误
+
+按 `errors` 的字段路径修正后手动保存。错误响应不回显配置值。
+
+include::{snippets}/draft-invalid/http-request.adoc[]
+include::{snippets}/draft-invalid/http-response.adoc[]
+
+=== 保存结果未知
+
+`DRAFT_CREATE_OUTCOME_UNKNOWN` 或回执丢失时，保留原编号，只读取该编号核对，不自动重复创建。
+一次 `404` 仅表示当时未读到记录，可继续读取。`DRAFT_CREATE_FAILED` 表示本次未保存，可手动重提。
+
+include::{snippets}/draft-outcome-unknown/http-request.adoc[]
+include::{snippets}/draft-outcome-unknown/http-response.adoc[]
+
+== 读取草稿列表
+
+列表按 UUID 升序，每页最多 50 项。若 `nextAfter` 非空，用 `after` 查询下一页。
+列表只包含编号、名称和草稿状态，详情按编号独立读取。
+
+include::{snippets}/list-drafts/http-request.adoc[]
+include::{snippets}/list-drafts/http-response.adoc[]
+
+== 重新查阅草稿详情
+
+读取无需 CSRF。所有正常管理员共享草稿管理视图，普通用户不能查阅。
+示例 JSON 以源文本返回，保存和读取均不向上游发送请求。
+
+include::{snippets}/draft-detail/http-request.adoc[]
+include::{snippets}/draft-detail/http-response.adoc[]

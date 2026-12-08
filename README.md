@@ -1,6 +1,6 @@
 # API Platform
 
-面向内部用户的独立 API 平台。已交付内部登录、管理员开户、账号状态管理、密码重置与强制改密，以及管理员角色授予与撤销。首版产品规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)。
+面向内部用户的独立 API 平台。已交付内部登录、管理员开户、账号状态管理、密码重置与强制改密、管理员角色授予与撤销，以及 API 草稿的首次保存和重新查阅。首版产品规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)。
 
 从[本地启动与登录](#本地登录验证)开始。管理员操作见[开户](#网页开户与独立登录)、[禁用与重新启用](#网页禁用与重新启用)、[重置密码与强制改密](#网页重置密码与强制改密)、[授予与撤销管理员角色](#网页授予和撤销管理员角色)。
 
@@ -19,14 +19,18 @@
 | [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
 | [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
 | [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [账号管理规则](docs/api-platform/IDENTITY-DOMAIN-MODEL.md#账号管理规则) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
+| [API 配置领域模型](docs/api-platform/API-DOMAIN-MODEL.md) | 草稿身份、可缺配置及其与配置版本的关系 | 存储类型和传输格式 |
 | [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
 | [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
+| [API 配置数据库设计](docs/api-platform/API-DATABASE-DESIGN.md) | 草稿的迁移、映射、查询和事务 | HTTP 契约和组件接线 |
 | [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
-| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
+| [API 配置管理 HTTP 接口](docs/api-platform/API-HTTP-API.md) | 草稿的创建、列表、详情及错误响应 | 数据库事务和组件接线 |
+| [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) · [Issue #4](https://github.com/CHZarles/api-platform/issues/4) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 共享登录、会话和开户的当前组件接线与调用顺序 | 重复的业务规则、契约、测试执行结果 |
 | [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的当前组件接线、并发顺序和测试入口 | 切片验收状态、已实现的接口承诺 |
 | [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的当前组件接线、并发顺序和测试入口 | 切片验收状态、重复的业务和接口规则 |
 | [#3 切片 3 实施设计](docs/api-platform/ISSUE-3-SLICE-3-DESIGN.md) | 授予和撤销管理员角色的组件接线、事务时序和测试入口 | 切片验收状态、重复的业务和接口规则 |
+| [#4 草稿实施设计](docs/api-platform/ISSUE-4-DRAFT-DESIGN.md) | 首次保存、刷新与结果核对的组件接线和验收入口 | 切片验收状态、重复的业务和接口规则 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
 
@@ -38,9 +42,9 @@
 
 设计交付物由本次变更触达的层次决定，更新对应权威页面，不另建一份重复设计：
 
-- 新概念、实体关系或业务不变量：更新[领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md)。只有职责表讲不清成员和关联时才加类图。
-- 表、字段、约束、索引或事务：更新[数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md)，写明数据字典和事务边界。
-- 外部路径、请求响应、错误码或页面恢复：更新 [HTTP 契约](docs/api-platform/IDENTITY-HTTP-API.md)。
+- 新概念、实体关系或业务不变量：更新相关领域模型（[身份](docs/api-platform/IDENTITY-DOMAIN-MODEL.md)、[API 配置](docs/api-platform/API-DOMAIN-MODEL.md)）。只有职责表讲不清成员和关联时才加类图。
+- 表、字段、约束、索引或事务：在对应数据库设计（[身份](docs/api-platform/IDENTITY-DATABASE-DESIGN.md)、[API 配置](docs/api-platform/API-DATABASE-DESIGN.md)）写明数据字典和事务边界。
+- 外部路径、请求响应、错误码或页面恢复：更新对应 HTTP 契约（[身份](docs/api-platform/IDENTITY-HTTP-API.md)、[API 配置](docs/api-platform/API-HTTP-API.md)）。
 - 多组件调用顺序、事务或失败恢复是审查重点：在实施设计加时序图；否则用组件职责表即可。
 - 跨任务且难以撤销的选择：写 ADR；任务级实现选择留在实施设计。
 
@@ -80,6 +84,16 @@ npm run test:e2e
 ### 网页开户与独立登录
 
 管理员登录控制台后，在「创建普通用户」表单填写用户名和密码。成功时页面显示新用户名并清空密码。用无痕窗口或另一个浏览器登录新账号，确认控制台显示「普通用户」。回到管理员窗口刷新，确认仍为管理员。端到端测试会在上述独立测试库创建一个随机用户名的普通用户，请使用测试库运行。
+
+### 首次保存与重新查阅 API 草稿
+
+1. 正常管理员登录后，点击「API 草稿管理」，再点击「新建 API 草稿」。只填写「API 名称」并点击「保存草稿」。成功后页面显示完整编号、已保存内容和「草稿」。
+2. 刷新详情页，确认编号和内容一致。再次新建时可填写说明、GET、上游原点和固定路径、输入字段、无认证、超时及两个 JSON 示例。留空的配置不会被默认值替代。
+3. 创建另一份同名草稿，在「草稿列表」按完整编号分别打开。名称可以重复。列表超过 50 项时，点击「下一页草稿」。
+4. 已填写字段有格式错误时，按字段提示修正后手动保存。CSRF 恢复后仍需手动保存。保存结果未知时保留核对链接，只点击「重新核对」，不会自动重发创建。一次未查到不表示以后不会出现该记录。
+5. 详情读取失败时点击「重新读取草稿」。普通用户、待改密和失效身份不能查阅草稿。输入只保留在当前表单内存，未保存输入在刷新或退出后丢弃。
+
+此切片只完成首次保存与只读查阅。保存和读取不访问上游，不提供发布、调用、凭证、编辑、删除或自动保存。[HTTP 契约](docs/api-platform/API-HTTP-API.md) · [浏览器验收](frontend/e2e/api-drafts.spec.ts)。Issue #4 的发布和调用闭环仍待实施。
 
 ### 网页禁用与重新启用
 
@@ -243,9 +257,9 @@ export DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}
 export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 ```
 
-HTTP 契约测试为登录、会话、开户、账号状态、密码和角色管理生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
+HTTP 契约测试为登录、会话、开户、账号状态、密码、角色管理和 API 草稿生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
-身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`、切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d` 和切片 2 基线 `6d8f589d699291ef44119beabdbbc7163892a798`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证升级到 V5、原身份及期限保持、禁用、角色变化与重置撤销会话。
+身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`、切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d`、切片 2 基线 `6d8f589d699291ef44119beabdbbc7163892a798` 和 V5 基线 `52c6e8664284e260b5e857c8eb9827acb8de5353`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证升级到 V6、原身份及期限保持、旧管理员读取空草稿列表，以及禁用、角色变化与重置撤销会话。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。
