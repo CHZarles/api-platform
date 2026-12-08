@@ -51,7 +51,7 @@ class ApiDraftApiTests {
         registry.add("bootstrap.admin.password", () -> PASSWORD);
     }
 
-    // 每次请求使用固定应用时钟。
+    // 每个测试开始前重置应用时钟，测试内可按需推进时间。
     @BeforeEach
     void resetClock() {
         clock.setInstant(AuthApiTests.TEST_NOW);
@@ -406,7 +406,7 @@ class ApiDraftApiTests {
         }
     }
 
-    // 未提交时读取可为 404，提交后重读可见；反向失权不回滚已提交草稿。
+    // 未提交时读取可为 404，提交后按同一编号重读可见。
     @Test
     void readBeforeCommitMayMissThenFindsCommittedDraft() throws Exception {
         try (var admin = new Browser(); var reader = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
@@ -534,7 +534,7 @@ class ApiDraftApiTests {
             return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
         }
 
-        // 仅文档生成读取 Cookie，输出前会脱敏。
+        // 读取会话 Cookie，供断连请求和文档生成使用；文档输出前会脱敏。
         String cookie() {
             return ((CookieManager) client.cookieHandler().orElseThrow()).getCookieStore().getCookies().stream()
                     .filter(cookie -> cookie.getName().equals("SESSION")).findFirst().orElseThrow().getValue();
