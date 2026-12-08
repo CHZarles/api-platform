@@ -51,10 +51,327 @@ class ApiDraftApiTests {
         registry.add("bootstrap.admin.password", () -> PASSWORD);
     }
 
-    // 每个测试开始前重置应用时钟，测试内可按需推进时间。
+    // 每个测试重置时钟及草稿，避免其他用例的数据挤出首屏分页。
     @BeforeEach
     void resetClock() {
         clock.setInstant(AuthApiTests.TEST_NOW);
+        jdbc.update("DELETE FROM api_draft");
+    }
+
+    // 修改沿用原编号，独立读取及重复保存分别确认内容和修订。
+    @Test
+    void updatesOriginalDraftAndReadsCommittedContent() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            assertThat(admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"原名称\"}").statusCode()).isEqualTo(201);
+            var initial = admin.get(PATH + "/" + id + "/edit");
+            assertThat(initial.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(initial.body()).path("revision").longValue()).isZero();
+            String body = "{\"revision\":0,\"name\":\"修改名称\",\"description\":\"修改说明\"}";
+            var updated = admin.write(PATH + "/" + id, "PUT", body);
+            assertThat(updated.statusCode()).isEqualTo(200);
+            JsonNode expected = mapper.readTree("{\"id\":\"" + id + "\",\"status\":\"DRAFT\",\"name\":\"修改名称\",\"description\":\"修改说明\"}");
+            assertThat(mapper.readTree(updated.body()).path("draft")).isEqualTo(expected);
+            assertThat(mapper.readTree(updated.body()).path("revision").longValue()).isEqualTo(1);
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id).body())).isEqualTo(expected);
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id + "/edit").body())).isEqualTo(mapper.readTree(updated.body()));
+            assertThat(mapper.readTree(admin.write(PATH + "/" + id, "PUT", body.replace("\"revision\":0", "\"revision\":1")).body()).path("revision").longValue()).isEqualTo(2);
+            AuthDocumentation.documentDraft("draft-edit-detail", initial, admin.cookie(), "", mapper);
+            AuthDocumentation.documentDraft("update-draft", updated, admin.cookie(), body, mapper);
+        }
+    }
+
+    // UPDATE 后回滚与提交确认丢失分别通过独立读取证明旧值或新值。
+    @ParameterizedTest
+    @ValueSource(strings = {"begin", "locked-read", "draft-update-after-write", "commit"})
+    void distinguishesUpdateRollbackAndUnknownCommit(String fault) throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            assertThat(admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"原内容\"}").statusCode()).isEqualTo(201);
+            String body = "{\"revision\":0,\"name\":\"修改内容\"}";
+            var response = admin.send(admin.json(PATH + "/" + id, "PUT", body, admin.csrf())
+                    .header(AccountStatusTestFaults.HEADER, fault));
+            boolean committed = fault.equals("commit");
+            assertProblem(response, 503, committed ? "DRAFT_UPDATE_OUTCOME_UNKNOWN" : "DRAFT_UPDATE_FAILED");
+            JsonNode current = mapper.readTree(admin.get(PATH + "/" + id + "/edit").body());
+            assertThat(current.path("draft").path("name").asText()).isEqualTo(committed ? "修改内容" : "原内容");
+            assertThat(current.path("revision").longValue()).isEqualTo(committed ? 1 : 0);
+            if (committed) AuthDocumentation.documentDraft("draft-update-outcome-unknown", response, admin.cookie(), body, mapper);
+        }
+    }
+
+    // 整份替换保留示例原文和字段行序，省略或 null 可清空旧配置。
+    @Test
+    void replacesCompleteConfigurationWithoutChangingOtherDrafts() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            String other = UUID.randomUUID().toString();
+            String original = "{\"name\":\"同名\",\"description\":\"旧说明\",\"method\":\"GET\",\"upstreamBaseUrl\":\"http://127.0.0.1:1\","
+                    + "\"upstreamPath\":\"/old\",\"inputFields\":[{}, {\"required\":false}],\"upstreamAuth\":\"NONE\","
+                    + "\"timeoutSeconds\":120,\"requestExample\":\"null\",\"responseExample\":\"{}\"}";
+            assertThat(admin.write(PATH, "POST", "{\"id\":\"" + id + "\"," + original.substring(1)).statusCode()).isEqualTo(201);
+            assertThat(admin.write(PATH, "POST", "{\"id\":\"" + other + "\"," + original.substring(1)).statusCode()).isEqualTo(201);
+            JsonNode otherBefore = mapper.readTree(admin.get(PATH + "/" + other).body());
+            String body = "{\"revision\":0,\"name\":\"同名\",\"description\":\"新说明\",\"method\":\"GET\","
+                    + "\"upstreamBaseUrl\":\"http://169.254.169.254\",\"upstreamPath\":\"/new\",\"upstreamAuth\":\"NONE\","
+                    + "\"timeoutSeconds\":1,\"inputFields\":[{\"name\":\"第二行\",\"required\":false},{}, {\"location\":\"BODY\",\"type\":\"ARRAY\"}],"
+                    + "\"requestExample\":\" { \\\"count\\\":9007199254740993, \\\"scale\\\":1e9999 } \",\"responseExample\":\"null\"}";
+            assertThat(admin.write(PATH + "/" + id, "PUT", body).statusCode()).isEqualTo(200);
+            var expected = (tools.jackson.databind.node.ObjectNode) mapper.readTree(body);
+            expected.remove("revision");
+            expected.put("id", id).put("status", "DRAFT");
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id).body())).isEqualTo(expected);
+            assertThat(mapper.readTree(admin.get(PATH + "/" + other).body())).isEqualTo(otherBefore);
+            long revision = 1;
+            for (String extras : java.util.List.of(",\"description\":\"\",\"method\":null,\"inputFields\":null",
+                    ",\"inputFields\":[]", ",\"inputFields\":[{}]", ",\"inputFields\":[{\"required\":false}]", ",\"requestExample\":\"null\"", "")) {
+                String replacement = "{\"revision\":" + revision + ",\"name\":\"仅名称\"" + extras + "}";
+                assertThat(admin.write(PATH + "/" + id, "PUT", replacement).statusCode()).isEqualTo(200);
+                var stored = mapper.readTree(admin.get(PATH + "/" + id + "/edit").body());
+                var exact = (tools.jackson.databind.node.ObjectNode) mapper.readTree(replacement);
+                exact.remove("revision");
+                exact.remove("description");
+                exact.remove("method");
+                if (exact.path("inputFields").isNull()) exact.remove("inputFields");
+                exact.put("id", id).put("status", "DRAFT");
+                assertThat(stored.path("draft")).isEqualTo(exact);
+                assertThat(stored.path("revision").longValue()).isEqualTo(++revision);
+            }
+        }
+    }
+
+    // 更新边界拒绝非法修订、未知成员和格式错误，逐次读取证明零写入。
+    @Test
+    void rejectsInvalidUpdatesWithoutChangingBaseline() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"原内容\"}");
+            JsonNode baseline = mapper.readTree(admin.get(PATH + "/" + id + "/edit").body());
+            String[][] cases = {
+                    {"{\"name\":\"更新\"}", "revision", "REQUIRED"},
+                    {"{\"revision\":0}", "name", "REQUIRED"},
+                    {"{\"revision\":null,\"name\":\"更新\"}", "revision", "INVALID_TYPE"},
+                    {"{\"revision\":0.0,\"name\":\"更新\"}", "revision", "INVALID_TYPE"},
+                    {"{\"revision\":0e0,\"name\":\"更新\"}", "revision", "INVALID_TYPE"},
+                    {"{\"revision\":\"0\",\"name\":\"更新\"}", "revision", "INVALID_TYPE"},
+                    {"{\"revision\":false,\"name\":\"更新\"}", "revision", "INVALID_TYPE"},
+                    {"{\"revision\":-1,\"name\":\"更新\"}", "revision", "OUT_OF_RANGE"},
+                    {"{\"revision\":9007199254740992,\"name\":\"更新\"}", "revision", "OUT_OF_RANGE"},
+                    {"{\"revision\":999999999999999999999999,\"name\":\"更新\"}", "revision", "OUT_OF_RANGE"},
+                    {"{\"revision\":0,\"name\":\"更新\",\"id\":\"" + id + "\"}", "$", "UNEXPECTED_FIELD"},
+                    {"{\"revision\":0,\"name\":\"更新\",\"status\":\"DRAFT\"}", "$", "UNEXPECTED_FIELD"},
+                    {"{\"revision\":0,\"name\":\"更新\",\"timeoutSeconds\":121,\"requestExample\":\"{bad}\"}", "timeoutSeconds", "OUT_OF_RANGE"}
+            };
+            for (String[] entry : cases) {
+                var response = admin.write(PATH + "/" + id, "PUT", entry[0]);
+                assertProblem(response, 400, "VALIDATION_FAILED");
+                assertThat(mapper.readTree(response.body()).path("errors").toString()).contains("\"field\":\"" + entry[1] + "\"", "\"code\":\"" + entry[2] + "\"");
+                assertThat(mapper.readTree(admin.get(PATH + "/" + id + "/edit").body())).isEqualTo(baseline);
+                if (entry[1].equals("timeoutSeconds")) AuthDocumentation.documentDraft("draft-update-invalid", response, admin.cookie(), entry[0], mapper);
+            }
+            for (String body : java.util.List.of("{\"revision\":0,\"revision\":0,\"name\":\"更新\"}", "[]", "{} {}", "{bad}")) {
+                assertProblem(admin.write(PATH + "/" + id, "PUT", body), 400, "INVALID_REQUEST");
+            }
+            assertProblem(admin.send(admin.request(PATH + "/" + id).header("Content-Type", "text/plain")
+                    .header("X-CSRF-TOKEN", admin.csrf()).PUT(HttpRequest.BodyPublishers.ofString("{}"))), 415, "UNSUPPORTED_MEDIA_TYPE");
+            assertProblem(admin.write(PATH + "/" + id + "?unknown=true", "PUT", "{}"), 400, "INVALID_REQUEST");
+            assertProblem(admin.write(PATH + "/invalid", "PUT", "{}"), 400, "INVALID_REQUEST");
+            assertProblem(admin.get(PATH + "/" + id + "/edit?unknown=true"), 400, "INVALID_REQUEST");
+            assertProblem(admin.write(PATH + "/" + id, "PUT", " ".repeat(256 * 1024 + 1)), 413, "DRAFT_BODY_TOO_LARGE");
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id + "/edit").body())).isEqualTo(baseline);
+            String missing = UUID.randomUUID().toString();
+            assertProblem(admin.write(PATH + "/" + missing, "PUT", "{\"revision\":0,\"name\":\"不存在\"}"), 404, "DRAFT_NOT_FOUND");
+            assertProblem(admin.get(PATH + "/" + missing + "/edit"), 404, "DRAFT_NOT_FOUND");
+        }
+    }
+
+    // 同一修订的两个实际请求只有一个提交，配置不得混合。
+    @Test
+    void concurrentUpdatesRejectStaleRevisionAndPreserveWinningConfiguration() throws Exception {
+        try (var first = new Browser(); var second = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            first.login("admin");
+            second.login("admin");
+            String id = UUID.randomUUID().toString();
+            first.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"原内容\"}");
+            assertThat(mapper.readTree(first.get(PATH + "/" + id + "/edit").body()).path("revision").longValue()).isZero();
+            assertThat(mapper.readTree(second.get(PATH + "/" + id + "/edit").body()).path("revision").longValue()).isZero();
+            String oneBody = "{\"revision\":0,\"name\":\"first\",\"description\":\"first description\",\"inputFields\":[{\"name\":\"first field\"}]}";
+            String twoBody = "{\"revision\":0,\"name\":\"second\",\"description\":\"second description\",\"inputFields\":[{\"name\":\"second field\"}]}";
+            var oneRequest = first.json(PATH + "/" + id, "PUT", oneBody, first.csrf());
+            var twoRequest = second.json(PATH + "/" + id, "PUT", twoBody, second.csrf());
+            var one = executor.submit(() -> first.send(oneRequest));
+            var two = executor.submit(() -> second.send(twoRequest));
+            var firstResponse = one.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            var secondResponse = two.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(java.util.List.of(firstResponse.statusCode(), secondResponse.statusCode())).containsExactlyInAnyOrder(200, 409);
+            var rejected = firstResponse.statusCode() == 409 ? firstResponse : secondResponse;
+            assertProblem(rejected, 409, "DRAFT_REVISION_CONFLICT");
+            JsonNode winner = mapper.readTree(firstResponse.statusCode() == 200 ? firstResponse.body() : secondResponse.body());
+            assertThat(winner.path("revision").longValue()).isEqualTo(1);
+            assertThat(mapper.readTree(first.get(PATH + "/" + id + "/edit").body())).isEqualTo(winner);
+            String prefix = firstResponse.statusCode() == 200 ? "first" : "second";
+            assertThat(winner.path("draft").path("name").asText()).isEqualTo(prefix);
+            assertThat(winner.path("draft").path("description").asText()).isEqualTo(prefix + " description");
+            assertThat(winner.path("draft").path("inputFields").get(0).path("name").asText()).isEqualTo(prefix + " field");
+            AuthDocumentation.documentDraft("draft-update-conflict", rejected,
+                    firstResponse.statusCode() == 409 ? first.cookie() : second.cookie(),
+                    firstResponse.statusCode() == 409 ? oneBody : twoBody, mapper);
+            assertProblem(first.write(PATH + "/" + id, "PUT", oneBody), 409, "DRAFT_REVISION_CONFLICT");
+            assertThat(mapper.readTree(first.get(PATH + "/" + id + "/edit").body())).isEqualTo(winner);
+            assertThat(first.write(PATH + "/" + id, "PUT", oneBody.replace("\"revision\":0", "\"revision\":1")).statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(first.get(PATH + "/" + id + "/edit").body()).path("revision").longValue()).isEqualTo(2);
+        }
+    }
+
+    // 安全整数边界可以读取，达到上限后拒绝保存且不回绕。
+    @Test
+    void refusesRevisionOverflowWithoutChangingContent() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"边界\"}");
+            jdbc.update("UPDATE api_draft SET revision=9007199254740990 WHERE id=?", UUID.fromString(id));
+            var saved = admin.write(PATH + "/" + id, "PUT", "{\"revision\":9007199254740990,\"name\":\"最后保存\"}");
+            assertThat(saved.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(saved.body()).path("revision").longValue()).isEqualTo(9007199254740991L);
+            assertProblem(admin.write(PATH + "/" + id, "PUT", "{\"revision\":9007199254740991,\"name\":\"不应保存\"}"), 409, "DRAFT_REVISION_LIMIT");
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id + "/edit").body())).isEqualTo(mapper.readTree(saved.body()));
+        }
+    }
+
+    // 编辑读取不依赖令牌；CSRF 拒绝后只有主动重提才修改同一基线。
+    @Test
+    void editReadNeedsNoCsrfAndRejectedUpdateCanBeManuallyRetried() throws Exception {
+        try (var admin = new Browser(); var anonymous = new Browser(); var ordinary = new Browser(); var restricted = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"原内容\"}");
+            String editPath = PATH + "/" + id + "/edit";
+            String updatePath = PATH + "/" + id;
+            String body = "{\"revision\":0,\"name\":\"主动修改\"}";
+            assertProblem(anonymous.get(editPath), 401, "AUTHENTICATION_REQUIRED");
+            assertProblem(anonymous.write(updatePath, "PUT", "{}"), 401, "AUTHENTICATION_REQUIRED");
+            String username = "edit-user-" + UUID.randomUUID();
+            long user = createUser(admin, username);
+            ordinary.login(username);
+            assertProblem(ordinary.get(editPath), 403, "ADMIN_REQUIRED");
+            assertProblem(ordinary.write(updatePath, "PUT", "{}"), 403, "ADMIN_REQUIRED");
+            jdbc.update("UPDATE platform_user SET role='ADMIN', must_change_password=true WHERE id=?", user);
+            restricted.login(username);
+            assertProblem(restricted.get(editPath), 403, "PASSWORD_CHANGE_REQUIRED");
+            assertProblem(restricted.write(updatePath, "PUT", "{}"), 403, "PASSWORD_CHANGE_REQUIRED");
+            assertProblem(admin.send(admin.json(updatePath, "PUT", body, "invalid")), 403, "CSRF_TOKEN_INVALID");
+            var baseline = admin.get(editPath);
+            assertThat(baseline.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(baseline.body()).path("revision").longValue()).isZero();
+            admin.csrf();
+            assertThat(mapper.readTree(admin.get(editPath).body())).isEqualTo(mapper.readTree(baseline.body()));
+            assertThat(admin.write(updatePath, "PUT", body).statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(admin.get(editPath).body()).path("revision").longValue()).isEqualTo(1);
+        }
+    }
+
+    // 过滤器通过后先撤权、禁用、重置或到期，锁内复核拒绝更新。
+    @ParameterizedTest
+    @ValueSource(strings = {"role", "enabled", "reset-password", "expiry"})
+    void rechecksAuthorityInsideUpdatingTransaction(String change) throws Exception {
+        try (var control = new Browser(); var actor = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            control.login("admin");
+            String name = "edit-actor-" + UUID.randomUUID();
+            long user = createUser(control, name);
+            jdbc.update("UPDATE platform_user SET role='ADMIN' WHERE id=?", user);
+            JsonNode identity = mapper.readTree(actor.login(name).body());
+            String id = UUID.randomUUID().toString();
+            control.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"原内容\"}");
+            JsonNode original = mapper.readTree(control.get(PATH + "/" + id + "/edit").body());
+            var request = actor.json(PATH + "/" + id, "PUT", "{\"revision\":0,\"name\":\"禁止修改\"}", actor.csrf())
+                    .header(AccountStatusTestFaults.HEADER, "before-management");
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            var pending = executor.submit(() -> actor.send(request));
+            try {
+                gate.awaitReached();
+                if (change.equals("expiry")) clock.setInstant(java.time.Instant.parse(identity.path("expiresAt").asText()));
+                else {
+                    String body = switch (change) {
+                        case "role" -> "{\"role\":\"USER\"}";
+                        case "enabled" -> "{\"enabled\":false}";
+                        default -> "{\"temporaryPassword\":\"edit-temporary-password\"}";
+                    };
+                    assertThat(control.write("/api/admin/users/" + user + "/" + change, change.equals("reset-password") ? "POST" : "PUT", body).statusCode())
+                            .isEqualTo(change.equals("reset-password") ? 204 : 200);
+                }
+            } finally {
+                gate.resume.countDown();
+            }
+            assertProblem(pending.get(15, java.util.concurrent.TimeUnit.SECONDS), 401,
+                    change.equals("expiry") ? "SESSION_EXPIRED" : "AUTHENTICATION_REQUIRED");
+            clock.setInstant(AuthApiTests.TEST_NOW);
+            assertThat(mapper.readTree(control.get(PATH + "/" + id + "/edit").body())).isEqualTo(original);
+        }
+    }
+
+    // 修改未提交时只读到旧内容，提交后同一编号返回完整新内容。
+    @Test
+    void editReadsSeeCommittedConfigurationAndRecoverFromReadFailure() throws Exception {
+        try (var admin = new Browser(); var reader = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            admin.login("admin");
+            reader.login("admin");
+            String id = UUID.randomUUID().toString();
+            admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"旧内容\"}");
+            JsonNode original = mapper.readTree(reader.get(PATH + "/" + id + "/edit").body());
+            var request = admin.json(PATH + "/" + id, "PUT", "{\"revision\":0,\"name\":\"新内容\"}", admin.csrf())
+                    .header(AccountStatusTestFaults.HEADER, "draft-before-commit");
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            var pending = executor.submit(() -> admin.send(request));
+            try {
+                gate.awaitReached();
+                assertThat(mapper.readTree(reader.get(PATH + "/" + id + "/edit").body())).isEqualTo(original);
+            } finally {
+                gate.resume.countDown();
+            }
+            var saved = pending.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(saved.statusCode()).isEqualTo(200);
+            assertProblem(reader.send(reader.request(PATH + "/" + id + "/edit")
+                    .header(AccountStatusTestFaults.HEADER, "draft-detail-read").GET()), 503, "DRAFT_READ_FAILED");
+            assertThat(mapper.readTree(reader.get(PATH + "/" + id + "/edit").body())).isEqualTo(mapper.readTree(saved.body()));
+        }
+    }
+
+    // 客户端真实断连丢失修改回执，核对只读取当前内容和修订。
+    @Test
+    void lostUpdateResponseCanBeCheckedWithoutRepeatingPut() throws Exception {
+        try (var admin = new Browser(); var socket = new java.net.Socket("localhost", port)) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"original\"}");
+            String body = "{\"revision\":0,\"name\":\"response lost\"}";
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            String request = "PUT " + PATH + "/" + id + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + body.length() + "\r\nCookie: SESSION=" + admin.cookie()
+                    + "\r\nX-CSRF-TOKEN: " + admin.csrf() + "\r\n" + AccountStatusTestFaults.HEADER + ": response-lost\r\nConnection: close\r\n\r\n" + body;
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            socket.getOutputStream().flush();
+            try {
+                gate.awaitReached();
+                socket.close();
+            } finally {
+                gate.resume.countDown();
+            }
+            JsonNode current = mapper.readTree(admin.get(PATH + "/" + id + "/edit").body());
+            assertThat(current.path("revision").longValue()).isEqualTo(1);
+            assertThat(current.path("draft").path("name").asText()).isEqualTo("response lost");
+            assertThat(admin.write(PATH + "/" + id, "PUT", "{\"revision\":1,\"name\":\"later save\"}").statusCode()).isEqualTo(200);
+            JsonNode later = mapper.readTree(admin.get(PATH + "/" + id + "/edit").body());
+            assertThat(later.path("revision").longValue()).isEqualTo(2);
+            assertThat(later.path("draft").path("name").asText()).isEqualTo("later save");
+        }
     }
 
     // 仅名称即可创建，独立读取返回同一编号和草稿状态。
@@ -210,6 +527,10 @@ class ApiDraftApiTests {
             String id = UUID.randomUUID().toString();
             assertThat(admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"上游不调用\",\"upstreamBaseUrl\":\"" + origin + "\",\"upstreamPath\":\"/stock\"}").statusCode()).isEqualTo(201);
             assertThat(admin.get(PATH + "/" + id).statusCode()).isEqualTo(200);
+            assertThat(admin.get(PATH + "/" + id + "/edit").statusCode()).isEqualTo(200);
+            assertThat(admin.write(PATH + "/" + id, "PUT", "{\"revision\":0,\"name\":\"修改不调用\",\"upstreamBaseUrl\":\"" + origin
+                    + "\",\"upstreamPath\":\"/stock\"}").statusCode()).isEqualTo(200);
+            assertThat(admin.get(PATH + "/" + id + "/edit").statusCode()).isEqualTo(200);
             for (String base : java.util.List.of("https://example.invalid/", "http://10.0.0.1:1", "http://169.254.169.254", "http://[::1]:65535")) {
                 assertThat(admin.write(PATH, "POST", "{\"id\":\"" + UUID.randomUUID() + "\",\"name\":\"原点\",\"upstreamBaseUrl\":\"" + base + "\"}").statusCode()).as(base).isEqualTo(201);
             }

@@ -24,6 +24,12 @@ async function save(page: Page) {
   return id
 }
 
+// 从当前已保存详情进入编辑，等待独立修订基线就绪。
+async function editDraft(page: Page) {
+  await page.getByRole('link', { name: '修改草稿', exact: true }).click()
+  await expect(page.getByRole('form', { name: '修改 API 草稿', exact: true })).toBeVisible()
+}
+
 test('仅名称和全部配置首次保存后刷新，仍按同一编号显示全部原文', async ({ page }) => {
   await login(page)
   const name = `库存-${randomUUID()}`
@@ -290,3 +296,217 @@ for (const outcome of ['收到回执', '回执丢失'] as const) {
     expect(ids).toEqual([id, id])
   })
 }
+
+test('原编号修改全部配置、相同内容再次保存及清除后刷新，另一同名草稿不变', async ({ page }) => {
+  await login(page)
+  const name = `修改-${randomUUID()}`
+  await newDraft(page, name)
+  const otherId = await save(page)
+  await newDraft(page, name)
+  const id = await save(page)
+  const endpoint = `/api/admin/api-drafts/${id}`
+  const initial = await page.request.get(`${endpoint}/edit`)
+  expect(await initial.json()).toEqual({ draft: { id, name, status: 'DRAFT' }, revision: 0 })
+  let putCount = 0
+  page.on('request', request => { if (request.url().endsWith(endpoint) && request.method() === 'PUT') putCount += 1 })
+  await editDraft(page)
+  const updatedName = `${name}-修改`
+  await page.getByLabel('API 名称', { exact: true }).fill(updatedName)
+  await page.getByLabel('说明', { exact: true }).fill('完整配置\n保留原文')
+  await page.getByLabel('HTTP 方法', { exact: true }).selectOption('GET')
+  await page.getByLabel('上游地址', { exact: true }).fill('http://127.0.0.1:18082')
+  await page.getByLabel('上游路径', { exact: true }).fill('/stock')
+  await page.getByRole('button', { name: '添加输入字段', exact: true }).click()
+  await page.getByLabel('位置', { exact: true }).selectOption('QUERY')
+  await page.getByLabel('字段名称', { exact: true }).fill('warehouse')
+  await page.getByLabel('类型', { exact: true }).selectOption('STRING')
+  await page.getByLabel('必填', { exact: true }).selectOption('false')
+  await page.getByRole('button', { name: '添加输入字段', exact: true }).click()
+  await page.getByLabel('上游认证', { exact: true }).selectOption('NONE')
+  await page.getByLabel('请求示例', { exact: true }).fill('null')
+  const response = '{\n "count":9007199254740993, "html":"<b>库存</b>"\n}'
+  await page.getByLabel('响应示例', { exact: true }).fill(response)
+  const timeout = page.getByLabel('超时（秒）', { exact: true })
+  await timeout.fill('9'.repeat(400))
+  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect(timeout).toHaveAttribute('aria-invalid', 'true')
+  await expect(timeout).toHaveValue('9'.repeat(400))
+  expect(putCount).toBe(0)
+  await timeout.fill('120')
+  expect(await save(page)).toBe(id)
+  expect(putCount).toBe(1)
+  const complete = { id, name: updatedName, status: 'DRAFT', description: '完整配置\n保留原文', method: 'GET', upstreamBaseUrl: 'http://127.0.0.1:18082', upstreamPath: '/stock', inputFields: [{ location: 'QUERY', name: 'warehouse', type: 'STRING', required: false }, {}], upstreamAuth: 'NONE', timeoutSeconds: 120, requestExample: 'null', responseExample: response }
+  expect(await (await page.request.get(`${endpoint}/edit`)).json()).toEqual({ draft: complete, revision: 1 })
+  expect(await (await page.request.get(endpoint)).json()).toEqual(complete)
+  await page.reload()
+  await expect(page.getByRole('heading', { name: '草稿详情', exact: true })).toBeVisible()
+  await expect(page.getByText(/9007199254740993/)).toHaveText(response)
+  await expect(page.getByText(/暂时无法确认此次修改/)).toHaveCount(0)
+  expect(new URL(page.url()).hash).toBe(`#/drafts/${id}`)
+  await editDraft(page)
+  await expect(page.getByLabel('响应示例', { exact: true })).toHaveValue(response)
+  expect(await save(page)).toBe(id)
+  expect(await (await page.request.get(`${endpoint}/edit`)).json()).toEqual({ draft: complete, revision: 2 })
+  await editDraft(page)
+  for (const field of ['说明', '上游地址', '上游路径', '超时（秒）', '请求示例', '响应示例']) await page.getByLabel(field, { exact: true }).fill('')
+  await page.getByLabel('HTTP 方法', { exact: true }).selectOption('')
+  await page.getByLabel('上游认证', { exact: true }).selectOption('')
+  await page.getByRole('button', { name: '移除字段 2', exact: true }).click()
+  await page.getByRole('button', { name: '移除字段 1', exact: true }).click()
+  expect(await save(page)).toBe(id)
+  await page.reload()
+  await expect(page.getByText('空定义（0 项）', { exact: true })).toBeVisible()
+  expect(await (await page.request.get(`${endpoint}/edit`)).json()).toEqual({ draft: { id, name: updatedName, status: 'DRAFT', inputFields: [] }, revision: 3 })
+  expect(await (await page.request.get(`/api/admin/api-drafts/${otherId}/edit`)).json()).toEqual({ draft: { id: otherId, name, status: 'DRAFT' }, revision: 0 })
+  expect(putCount).toBe(3)
+})
+
+test('两个标签读取同一修订，旧修订冲突后必须对照并显式采用最新内容', async ({ page }) => {
+  await login(page)
+  await newDraft(page, `并发-${randomUUID()}`, '初始说明')
+  const id = await save(page)
+  const colleague = await page.context().newPage()
+  try {
+    await colleague.goto(`/#/drafts/${id}/edit`)
+    await expect(colleague.getByLabel('API 名称', { exact: true })).toBeVisible()
+    await editDraft(page)
+    await page.getByLabel('API 名称', { exact: true }).fill('先保存的内容')
+    await colleague.getByLabel('API 名称', { exact: true }).fill('冲突的本地输入')
+    expect(await save(page)).toBe(id)
+    let writes = 0
+    colleague.on('request', request => { if (request.url().endsWith(`/api/admin/api-drafts/${id}`) && request.method() === 'PUT') writes += 1 })
+    const rejected = colleague.waitForResponse(response => response.url().endsWith(`/api/admin/api-drafts/${id}`) && response.request().method() === 'PUT')
+    await colleague.getByRole('button', { name: '保存草稿', exact: true }).click()
+    expect((await rejected).status()).toBe(409)
+    expect((await (await rejected).json()).code).toBe('DRAFT_REVISION_CONFLICT')
+    await expect(colleague.getByText('草稿已被修改，请重新读取后再保存。', { exact: true })).toBeVisible()
+    await expect(colleague.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled()
+    await expect(colleague.getByLabel('API 名称', { exact: true })).toHaveValue('冲突的本地输入')
+    await colleague.getByRole('button', { name: '重新读取草稿', exact: true }).click()
+    await expect(colleague.getByText('先保存的内容', { exact: true })).toBeVisible()
+    await expect(colleague.getByLabel('API 名称', { exact: true })).toHaveValue('冲突的本地输入')
+    expect(writes).toBe(1)
+    await colleague.getByRole('button', { name: '按最新内容重新编辑', exact: true }).click()
+    await expect(colleague.getByLabel('API 名称', { exact: true })).toHaveValue('先保存的内容')
+    await colleague.getByLabel('API 名称', { exact: true }).fill('对照后重新编辑')
+    expect(await save(colleague)).toBe(id)
+    expect(writes).toBe(2)
+    expect(await (await page.request.get(`/api/admin/api-drafts/${id}/edit`)).json()).toEqual({ draft: { id, name: '对照后重新编辑', description: '初始说明', status: 'DRAFT' }, revision: 2 })
+  } finally { await colleague.close() }
+})
+
+test('真实修改 200 回执丢失且之后又被修改，核对只展示当前内容并且刷新不重发', async ({ page }) => {
+  await login(page)
+  await newDraft(page, `未知修改-${randomUUID()}`)
+  const id = await save(page)
+  await editDraft(page)
+  await page.getByLabel('API 名称', { exact: true }).fill('本次原始输入')
+  const csrf = await (await page.request.get('/api/auth/csrf')).json()
+  let writes = 0
+  await page.route(`**/api/admin/api-drafts/${id}`, async route => {
+    if (route.request().method() !== 'PUT') return route.continue()
+    writes += 1
+    const receipt = await route.fetch()
+    expect(receipt.status()).toBe(200)
+    expect(await receipt.json()).toMatchObject({ draft: { id, name: '本次原始输入' }, revision: 1 })
+    const later = await page.request.put(`/api/admin/api-drafts/${id}`, { headers: { [csrf.headerName]: csrf.token }, data: { revision: 1, name: '之后另一管理员的保存', description: '当前内容不证明原请求结果' } })
+    expect(later.status()).toBe(200)
+    expect((await later.json()).revision).toBe(2)
+    await route.abort('failed')
+  })
+  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '核对修改结果', exact: true })).toBeVisible()
+  await expect(page.getByText('之后另一管理员的保存', { exact: true })).toBeVisible()
+  await expect(page.getByText(/不能据此判定此次请求结果/)).toBeVisible()
+  await expect(page.getByLabel('API 名称', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toHaveCount(0)
+  expect(new URL(page.url()).hash).toBe(`#/drafts/${id}/check-update`)
+  await page.reload()
+  await expect(page.getByText('之后另一管理员的保存', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '重新核对', exact: true }).click()
+  await expect(page.getByText('之后另一管理员的保存', { exact: true })).toBeVisible()
+  expect(writes).toBe(1)
+  await page.unroute(`**/api/admin/api-drafts/${id}`)
+  await editDraft(page)
+  await expect(page.getByLabel('API 名称', { exact: true })).toHaveValue('之后另一管理员的保存')
+})
+
+for (const outcome of ['收到回执', '回执丢失'] as const) {
+  test(`真实修改 CSRF 拒绝后等待手动保存，${outcome}都清除旧提示并沿用修订`, async ({ page }) => {
+    await login(page)
+    await newDraft(page, `修改验证恢复-${randomUUID()}`)
+    const id = await save(page)
+    await editDraft(page)
+    const name = `修订恢复-${randomUUID()}`
+    await page.getByLabel('API 名称', { exact: true }).fill(name)
+    const revisions: number[] = []
+    const oldNotice = page.getByText('页面验证信息已更新，请重新提交', { exact: true })
+    await page.route(`**/api/admin/api-drafts/${id}`, async route => {
+      if (route.request().method() !== 'PUT') return route.continue()
+      revisions.push(route.request().postDataJSON().revision)
+      if (revisions.length === 1) {
+        const headers = { ...route.request().headers() }
+        delete headers['x-csrf-token']
+        const rejected = await route.fetch({ headers: { ...headers, 'X-CSRF-TOKEN': 'invalid' } })
+        expect(rejected.status()).toBe(403)
+        expect((await rejected.json()).code).toBe('CSRF_TOKEN_INVALID')
+        return route.fulfill({ response: rejected })
+      }
+      await expect(oldNotice).toHaveCount(0)
+      const receipt = await route.fetch()
+      expect(receipt.status()).toBe(200)
+      expect(await receipt.json()).toEqual({ draft: { id, name, status: 'DRAFT' }, revision: 1 })
+      if (outcome === '回执丢失') return route.abort('failed')
+      await route.fulfill({ response: receipt })
+    })
+    await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+    await expect(page.getByText('页面验证信息已更新或待重试获取，请手动保存。', { exact: true })).toBeVisible()
+    await expect(oldNotice).toBeVisible()
+    await expect(page.getByLabel('API 名称', { exact: true })).toHaveValue(name)
+    expect(revisions).toEqual([0])
+    expect((await (await page.request.get(`/api/admin/api-drafts/${id}/edit`)).json()).revision).toBe(0)
+    await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+    await expect(page.getByRole('heading', { name: outcome === '收到回执' ? '草稿详情' : '核对修改结果', exact: true })).toBeVisible()
+    await expect(page.getByText(name, { exact: true })).toBeVisible()
+    await expect(oldNotice).toHaveCount(0)
+    expect(revisions).toEqual([0, 0])
+    expect(new URL(page.url()).hash).toBe(`#/drafts/${id}${outcome === '回执丢失' ? '/check-update' : ''}`)
+    await page.reload()
+    await expect(page.getByText(name, { exact: true })).toBeVisible()
+    await expect(oldNotice).toHaveCount(0)
+    expect(revisions).toEqual([0, 0])
+  })
+}
+
+test('编辑期间管理员撤权，真实 PUT 拒绝并清除输入，已保存原内容和修订不变', async ({ page, browser }) => {
+  await login(page)
+  const csrf = await (await page.request.get('/api/auth/csrf')).json()
+  const headers = { [csrf.headerName]: csrf.token }
+  const username = `edit-admin-${randomUUID()}`
+  const password = randomUUID()
+  const account = await (await page.request.post('/api/admin/users', { headers, data: { username, password } })).json()
+  expect((await page.request.put(`/api/admin/users/${account.id}/role`, { headers, data: { role: 'ADMIN' } })).status()).toBe(200)
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin })
+  try {
+    const administrator = await context.newPage()
+    await login(administrator, username, password)
+    const name = `撤权前-${randomUUID()}`
+    await newDraft(administrator, name, '撤权前内容')
+    const id = await save(administrator)
+    await editDraft(administrator)
+    await administrator.getByLabel('API 名称', { exact: true }).fill('撤权后不得保存的输入')
+    expect((await page.request.put(`/api/admin/users/${account.id}/role`, { headers, data: { role: 'USER' } })).status()).toBe(200)
+    const rejected = administrator.waitForResponse(response => response.url().endsWith(`/api/admin/api-drafts/${id}`) && response.request().method() === 'PUT')
+    await administrator.getByRole('button', { name: '保存草稿', exact: true }).click()
+    expect((await rejected).status()).toBe(401)
+    await expect(administrator.getByRole('heading', { name: '登录', exact: true })).toBeVisible()
+    await expect(administrator.getByLabel('API 名称', { exact: true })).toHaveCount(0)
+    await expect(administrator.getByText('撤权后不得保存的输入', { exact: true })).toHaveCount(0)
+    expect(await (await page.request.get(`/api/admin/api-drafts/${id}/edit`)).json()).toEqual({ draft: { id, name, description: '撤权前内容', status: 'DRAFT' }, revision: 0 })
+    await login(administrator, username, password)
+    await administrator.goto(`/#/drafts/${id}/edit`)
+    await expect(administrator.getByText('普通用户', { exact: true })).toBeVisible()
+    await expect(administrator.getByRole('heading', { name: 'API 草稿', exact: true })).toHaveCount(0)
+    expect((await context.request.get(`/api/admin/api-drafts/${id}/edit`)).status()).toBe(403)
+  } finally { await context.close() }
+})

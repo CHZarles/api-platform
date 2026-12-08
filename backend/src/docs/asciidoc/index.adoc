@@ -219,3 +219,42 @@ include::{snippets}/list-drafts/http-response.adoc[]
 
 include::{snippets}/draft-detail/http-request.adoc[]
 include::{snippets}/draft-detail/http-response.adoc[]
+
+== 读取草稿编辑基线
+
+使用原编号读取当前完整配置和修订。读取无需 CSRF，旧详情接口仍保留原扁平结构。
+
+include::{snippets}/draft-edit-detail/http-request.adoc[]
+include::{snippets}/draft-edit-detail/http-response.adoc[]
+
+== 修改未发布草稿
+
+使用原编号及读取的 `revision` 提交完整配置。省略或 `null` 的可选字段清除旧值。
+成功回执只在提交确认后返回，修订恰好增加一。示例原文和输入字段行序保持不变。
+
+include::{snippets}/update-draft/http-request.adoc[]
+include::{snippets}/update-draft/http-response.adoc[]
+
+=== 修改字段错误
+
+字段错误时保留输入，修正后主动保存。正文不接受 `id` 或 `status`。
+
+include::{snippets}/draft-update-invalid/http-request.adoc[]
+include::{snippets}/draft-update-invalid/http-response.adoc[]
+
+=== 修订冲突
+
+`DRAFT_REVISION_CONFLICT` 表示草稿已被修改。保留本地输入供对照，重新读取后主动编辑，不自动合并或覆盖。
+`DRAFT_REVISION_LIMIT` 表示修订已达到安全整数上限，不能继续修改。
+
+include::{snippets}/draft-update-conflict/http-request.adoc[]
+include::{snippets}/draft-update-conflict/http-response.adoc[]
+
+=== 修改结果未知
+
+`DRAFT_UPDATE_FAILED` 表示本次修改未保存，可以手动重提。
+`DRAFT_UPDATE_OUTCOME_UNKNOWN` 或回执丢失时只读取原编号的编辑基线，不自动重发 PUT。
+核对只展示当前内容，不能证明某次历史请求成功或失败。
+
+include::{snippets}/draft-update-outcome-unknown/http-request.adoc[]
+include::{snippets}/draft-update-outcome-unknown/http-response.adoc[]

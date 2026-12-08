@@ -21,6 +21,8 @@ export type CreateDraft = {
   responseExample?: string
 }
 export type DraftDetail = CreateDraft & { status: 'DRAFT' }
+export type UpdateDraft = Omit<CreateDraft, 'id'> & { revision: number }
+export type EditableDraftDetail = { draft: DraftDetail; revision: number }
 export type DraftSummary = Pick<DraftDetail, 'id' | 'name' | 'status'>
 export type DraftPage = { items: DraftSummary[]; nextAfter: string | null }
 
@@ -72,6 +74,43 @@ export async function createDraft(payload: CreateDraft, csrf: Token): Promise<Dr
 // 按稳定编号读取已保存内容，供详情刷新和未知结果核对。
 export async function getDraft(id: string): Promise<DraftDetail> {
   return detail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}`, undefined, 200), id)
+}
+
+// 编辑与核对只接受独立端点的完整基线，不从旧详情推测修订。
+function editableDetail(value: unknown, id: string): EditableDraftDetail {
+  if (!isObject(value) || Object.keys(value).length !== 2 || !isDetail(value.draft) || value.draft.id !== id
+    || typeof value.revision !== 'number' || !Number.isSafeInteger(value.revision) || value.revision < 0) throw new Error('Invalid editable draft receipt')
+  return { draft: value.draft, revision: value.revision }
+}
+
+// 读取已保存配置与修订，读取不依赖 CSRF 令牌。
+export async function getEditableDraft(id: string): Promise<EditableDraftDetail> {
+  return editableDetail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}/edit`, undefined, 200), id)
+}
+
+// 比较配置时忽略对象成员顺序及未填写成员，保留数组顺序和示例原文。
+function sameContent(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) return left.length === right.length && left.every((value, index) => sameContent(value, right[index]))
+  if (isObject(left) && isObject(right)) {
+    const leftKeys = Object.keys(left).filter(key => left[key] !== undefined)
+    const rightKeys = Object.keys(right).filter(key => right[key] !== undefined)
+    return leftKeys.length === rightKeys.length && leftKeys.every(key => rightKeys.includes(key) && sameContent(left[key], right[key]))
+  }
+  return left === right
+}
+
+// 整体替换原编号配置；只有完全匹配本次提交且修订加一的回执才确认成功。
+export async function updateDraft(id: string, payload: UpdateDraft, csrf: Token): Promise<EditableDraftDetail> {
+  const value = editableDetail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
+    body: JSON.stringify(payload),
+  }, 200), id)
+  const { revision, ...content } = payload
+  const { id: savedId, status, ...saved } = value.draft
+  const expected = Object.fromEntries(Object.entries(content).filter(([key, item]) => item !== null && !(key === 'description' && item === '')))
+  if (revision >= Number.MAX_SAFE_INTEGER || value.revision !== revision + 1 || !sameContent(saved, expected)) throw new Error('Draft update receipt does not match submission')
+  return value
 }
 
 // 按服务端游标读取最多五十项草稿，不把读取失败解释为空列表。

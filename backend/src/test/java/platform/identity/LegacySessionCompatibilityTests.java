@@ -36,8 +36,8 @@ class LegacySessionCompatibilityTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
-            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353"})
-    // #2 至 V5 的旧 Cookie 保持身份和期限，状态、角色及密码变化均撤销旧版本。
+            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50"})
+    // #2 至 V6 的旧 Cookie 和草稿迁移至 V7，状态、角色及密码变化均撤销旧版本。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {
@@ -65,6 +65,7 @@ class LegacySessionCompatibilityTests {
             String adminCookie;
             String targetCookie;
             String targetId;
+            var draftDetails = new java.util.ArrayList<JsonNode>();
             try {
                 int port = waitForPort(old, oldLog);
                 var login = login(admin, port, "admin");
@@ -87,6 +88,19 @@ class LegacySessionCompatibilityTests {
                 targetIdentity = mapper.readTree(signedIn.body());
                 ((tools.jackson.databind.node.ObjectNode) targetIdentity).put("mustChangePassword", false);
                 targetCookie = cookie(target);
+                if (baseline.equals("4642b50")) {
+                    for (String content : List.of("\"name\":\"仅名称\"", "\"name\":\"空定义\",\"inputFields\":[]",
+                            "\"name\":\"空行\",\"inputFields\":[{}, {\"required\":false}]",
+                            "\"name\":\"全部配置\",\"description\":\"旧说明\",\"method\":\"GET\",\"upstreamBaseUrl\":\"http://127.0.0.1:1\","
+                                    + "\"upstreamPath\":\"/stock\",\"upstreamAuth\":\"NONE\",\"timeoutSeconds\":120,"
+                                    + "\"inputFields\":[{\"name\":\"first\",\"required\":false},{}],"
+                                    + "\"requestExample\":\" { \\\"count\\\":9007199254740993, \\\"scale\\\":1e9999 } \",\"responseExample\":\"null\"")) {
+                        var createdDraft = post(admin, port, "/api/admin/api-drafts", "POST", "application/json",
+                                "{\"id\":\"" + java.util.UUID.randomUUID() + "\"," + content + "}");
+                        assertThat(createdDraft.statusCode()).isEqualTo(201);
+                        draftDetails.add(mapper.readTree(createdDraft.body()));
+                    }
+                }
             } finally {
                 old.destroy();
                 if (!old.waitFor(10, TimeUnit.SECONDS)) {
@@ -103,7 +117,26 @@ class LegacySessionCompatibilityTests {
                         .queryForObject("SELECT count(*) FROM account_role_change", Long.class)).isZero();
                 var drafts = get(raw, port, "/api/admin/api-drafts", adminCookie);
                 assertThat(drafts.statusCode()).isEqualTo(200);
-                assertThat(mapper.readTree(drafts.body())).isEqualTo(mapper.readTree("{\"items\":[],\"nextAfter\":null}"));
+                if (draftDetails.isEmpty()) {
+                    assertThat(mapper.readTree(drafts.body())).isEqualTo(mapper.readTree("{\"items\":[],\"nextAfter\":null}"));
+                } else {
+                    assertThat(mapper.readTree(drafts.body()).path("items").size()).isEqualTo(4);
+                    for (JsonNode original : draftDetails) {
+                        String draftPath = "/api/admin/api-drafts/" + original.path("id").asText();
+                        assertThat(mapper.readTree(get(raw, port, draftPath, adminCookie).body())).isEqualTo(original);
+                        JsonNode editable = mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body());
+                        assertThat(editable.path("draft")).isEqualTo(original);
+                        assertThat(editable.path("revision").longValue()).isZero();
+                        var changed = (tools.jackson.databind.node.ObjectNode) original.deepCopy();
+                        changed.remove("id");
+                        changed.remove("status");
+                        changed.put("revision", 0).put("name", "升级后修改");
+                        var update = post(admin, port, draftPath, "PUT", "application/json", changed.toString());
+                        assertThat(update.statusCode()).isEqualTo(200);
+                        assertThat(mapper.readTree(update.body()).path("revision").longValue()).isEqualTo(1);
+                        assertThat(mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body())).isEqualTo(mapper.readTree(update.body()));
+                    }
+                }
                 assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",
                         "{\"enabled\":false}").statusCode()).isEqualTo(200);
                 var rejected = get(raw, port, "/api/auth/me", targetCookie);
