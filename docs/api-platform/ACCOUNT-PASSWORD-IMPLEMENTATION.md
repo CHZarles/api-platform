@@ -1,6 +1,8 @@
 <a id="issue-3-切片-2-实施设计"></a>
 
-# 密码重置与强制改密设计
+<a id="密码重置与强制改密设计"></a>
+
+# 密码重置与强制改密实施设计
 
 密码重置与强制改密共用账号状态管理的认证版本和事务锁。本页说明临时密码登录、受限访问和重新登录的组件边界及并发顺序。
 
@@ -9,7 +11,7 @@
 | 目标用户、待改密会话、有效管理员 | [账号管理规则](IDENTITY-DOMAIN-MODEL.md#账号管理规则) |
 | 请求与响应、错误顺序、网页恢复 | [密码 HTTP 契约](IDENTITY-HTTP-API.md#重置密码与强制改密) |
 | V4 迁移、凭证替换及并发摘要升级 | [数据库设计](IDENTITY-DATABASE-DESIGN.md#密码写入事务与待改密迁移) |
-| 已有登录、会话和管理写入 | [登录流程](ISSUE-2-IMPLEMENTATION.md#登录流程) · [状态管理组件](ISSUE-3-SLICE-1-DESIGN.md#组件职责) |
+| 已有登录、会话和管理写入 | [登录流程](IDENTITY-IMPLEMENTATION.md#登录流程) · [状态管理组件](ACCOUNT-STATUS-IMPLEMENTATION.md#组件职责) |
 
 ## 组件接线
 
@@ -17,7 +19,7 @@
 
 | 入口 | 当前职责与接线 |
 | --- | --- |
-| [认证与会话](ISSUE-2-IMPLEMENTATION.md#登录流程) | 从同一账号记录读取凭证、角色、版本及 `mustChangePassword`，将精简身份供安全上下文、会话和响应共用。[PlatformUserPrincipal](../../backend/src/main/java/platform/identity/auth/PlatformUserPrincipal.java) 对待改密身份返回空权限集合，身份响应仍保留真实角色。 |
+| [认证与会话](IDENTITY-IMPLEMENTATION.md#登录流程) | 从同一账号记录读取凭证、角色、版本及 `mustChangePassword`，将精简身份供安全上下文、会话和响应共用。[PlatformUserPrincipal](../../backend/src/main/java/platform/identity/auth/PlatformUserPrincipal.java) 对待改密身份返回空权限集合，身份响应仍保留真实角色。 |
 | [SessionValidationFilter](../../backend/src/main/java/platform/identity/auth/web/SessionValidationFilter.java)、[PasswordChangeRequiredFilter](../../backend/src/main/java/platform/identity/auth/web/PasswordChangeRequiredFilter.java) | CSRF 前检查会话、期限及主库版本。受限过滤器位于 CSRF 后、登录和角色授权前，按方法和完整路径匹配[待改密许可范围](IDENTITY-HTTP-API.md#重置密码与强制改密)，不能用 `permitAll` 绕过。仅限制 API，不影响公共文档。 |
 | [PasswordController](../../backend/src/main/java/platform/identity/user/PasswordController.java) | 从安全上下文和请求属性取身份与期限，校验路径、完整 JSON 及原值密码后传入服务。流式读取会检查对象与输入均已结束。日志只记录请求 ID、操作人与目标 ID、结果和耗时。 |
 | [PasswordChangeService](../../backend/src/main/java/platform/identity/user/PasswordChangeService.java)、[ManagementAuthority](../../backend/src/main/java/platform/identity/user/ManagementAuthority.java) | 共用管理事务锁。重置复核有效管理员，强制改密复核本人的受限身份。凭证替换使用参数化 JDBC，只有事务提交确认后才返回成功。事务及故障分类见[数据库设计](IDENTITY-DATABASE-DESIGN.md#密码写入事务与待改密迁移)。 |

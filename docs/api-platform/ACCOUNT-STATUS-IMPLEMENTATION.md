@@ -1,16 +1,18 @@
 <a id="issue-3-切片-1-实施设计"></a>
 
-# 账号状态与会话撤销设计
+<a id="账号状态与会话撤销设计"></a>
+
+# 账号状态与会话撤销实施设计
 
 本页说明账号列表、禁用和重新启用的组件边界及并发顺序。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，请求与响应见 [HTTP 契约](IDENTITY-HTTP-API.md#查看和改变账号状态)，迁移和事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)。本地复验见[开发指南](DEVELOPMENT.md)。
 
-[密码写入](ISSUE-3-SLICE-2-DESIGN.md#组件接线)和[角色变更](ISSUE-3-SLICE-3-DESIGN.md#组件接线)复用账号状态管理的事务锁、身份校验和 `UserManagement` 组件。
+[密码写入](ACCOUNT-PASSWORD-IMPLEMENTATION.md#组件接线)和[角色变更](ACCOUNT-ROLE-IMPLEMENTATION.md#组件接线)复用账号状态管理的事务锁、身份校验和 `UserManagement` 组件。
 
 ## 组件职责
 
 | 类或组件 | 输入、职责和输出 |
 | --- | --- |
-| [认证组件](ISSUE-2-IMPLEMENTATION.md#登录流程) | 从主库加载启用状态和认证版本，验证凭证后最终复查，将同一版本写入会话。受保护请求先核对期限，再核对主库状态及版本。账号禁用或版本不符时拒绝访问。 |
+| [认证组件](IDENTITY-IMPLEMENTATION.md#登录流程) | 从主库加载启用状态和认证版本，验证凭证后最终复查，将同一版本写入会话。受保护请求先核对期限，再核对主库状态及版本。账号禁用或版本不符时拒绝访问。 |
 | [`AccountStatusController`](../../backend/src/main/java/platform/identity/user/AccountStatusController.java)、[`AccountStatusService`](../../backend/src/main/java/platform/identity/user/AccountStatusService.java) | 控制器校验输入并包装列表响应。服务使用 JDBC 投影查询与状态更新。状态写入从服务端已验证的会话取操作人 ID、会话版本和截止时间，与目标 ID、请求值一起传给服务。服务在锁内复核并写入，只在提交确认后返回目标账号字段。 |
 | [`ManagementAuthority`](../../backend/src/main/java/platform/identity/user/ManagementAuthority.java) | 在当前管理事务中取得共用 PostgreSQL 事务锁，再按主库当前状态复核操作人和期限。开户、状态、密码及角色写入共用此锁。`ManagementFailureHandler` 转换锁内拒绝响应。 |
 | [`App`](../../frontend/src/App.tsx)、[`UserManagement`](../../frontend/src/UserManagement.tsx) | `App` 保持身份与 CSRF 的现有恢复逻辑，只为管理员挂载管理区域。`UserManagement` 持有列表、加载、写入、待核对、错误及提示状态，成功写入后按返回 ID 更新当前行。新建账号后由用户手动刷新列表。 |
@@ -77,7 +79,7 @@ HTTP 测试使用 Testcontainers PostgreSQL 16、真实应用端口和独立 Coo
 | 列表、状态、权限、输入、并发与故障 | [AccountStatusApiTests](../../backend/src/test/java/platform/identity/AccountStatusApiTests.java)；交错与故障控制集中在仅供测试的 [AccountStatusTestFaults](../../backend/src/test/java/platform/identity/AccountStatusTestFaults.java) |
 | 登录与禁用的最终检查边界 | [`concurrentDisableRejectsLoginOrItsLateSession`](../../backend/src/test/java/platform/identity/AccountStatusApiTests.java#L254) · [`finalAuthenticationReadFailureNeverPersistsNewIdentity`](../../backend/src/test/java/platform/identity/AccountStatusApiTests.java#L227) |
 | 管理锁、失权和等待期间到期 | [`concurrentAdministratorsCannotDisableEachOtherSuccessfully`](../../backend/src/test/java/platform/identity/AccountStatusApiTests.java#L278) · [`managementWritesRecheckActorAfterFilter`](../../backend/src/test/java/platform/identity/AccountStatusApiTests.java#L316) · [`waitingManagementRequestExpiresBeforeItCanWrite`](../../backend/src/test/java/platform/identity/AccountStatusApiTests.java#L377) |
-| 旧 Cookie 迁移与共享认证回归 | [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) · [认证测试入口](ISSUE-2-IMPLEMENTATION.md#测试入口) |
+| 旧 Cookie 迁移与共享认证回归 | [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) · [认证测试入口](IDENTITY-IMPLEMENTATION.md#测试入口) |
 
 <a id="网页与部署验收"></a>
 

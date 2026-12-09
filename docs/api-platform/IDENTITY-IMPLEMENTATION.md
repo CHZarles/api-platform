@@ -1,6 +1,8 @@
 <a id="issue-2-实施设计"></a>
 
-# 初始化、登录与会话设计
+<a id="初始化登录与会话设计"></a>
+
+# 初始化、登录与会话实施设计
 
 本页说明管理员初始化、登录、会话恢复与开户的组件接线。密码重置和角色变更也通过登录时保存的认证版本撤销旧身份。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，客户端行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。
 
@@ -12,7 +14,7 @@
 | Spring Security 过滤器链 | `SecurityConfig` 注册登录过滤器和失败处理器，配置匿名入口、CSRF 和受保护路径。 | 请求顺序与错误映射见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 | `platform.identity.auth` | `PlatformUserDetailsService` 加载账号供 Spring Security 校验密码，`SessionService` 轮换会话 ID 并保存认证状态。 | 会话持久化见[会话表与属性表](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)。 |
 | `platform.identity.auth.web` | `LoginAuthenticationFilter` 校验原始表单。`AuthSuccessHandler` 写入精简身份并等待保存结果。`AuthController` 处理令牌、当前身份与退出。 | `WebConfig` 添加公共响应头，认证与授权处理器负责错误响应。 |
-| 账号创建 | `AccountCreationController` 校验 JSON，并传入操作人身份和固定期限。`AccountCreationService` 在事务锁内复核操作人，通过 JPA 写入并检查用户名唯一约束，确认提交后才返回成功。 | 共用锁和权限复核见[账号状态组件](ISSUE-3-SLICE-1-DESIGN.md#组件职责)，事务协议见[数据库设计](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)。 |
+| 账号创建 | `AccountCreationController` 校验 JSON，并传入操作人身份和固定期限。`AccountCreationService` 在事务锁内复核操作人，通过 JPA 写入并检查用户名唯一约束，确认提交后才返回成功。 | 共用锁和权限复核见[账号状态组件](ACCOUNT-STATUS-IMPLEMENTATION.md#组件职责)，事务协议见[数据库设计](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)。 |
 | [React 页面](../../frontend/src/App.tsx) | 恢复身份，向管理员显示开户表单，在内存中保存令牌、未提交表单和结果未知的用户名。 | [认证客户端](../../frontend/src/auth.ts)通过同源 `/api` 调用接口。页面恢复规则见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 
 ## 登录流程
@@ -80,7 +82,7 @@ sequenceDiagram
 
 `SessionService` 通过反射取得当前 Spring Session 对象，以便在发送登录响应前保存。保存失败时丢弃当前请求的会话，避免 Spring Session 在写响应时重试。升级 Spring Session 后须复验登录成功及会话保存失败两条路径。
 
-最终认证复查由 `PasswordUpgradeAuthenticationProvider` 在返回认证成功前执行。失败不会进入 Spring Security 的成功会话策略或写入本次身份。摘要更新冲突时，重读路径先拒绝首次版本变化，再重新校验密码；最终复查始终保留首次版本。图中展示匿名或正常会话的登录。残留待改密 Cookie 在 CSRF 前的检查及恢复见[密码请求顺序](IDENTITY-HTTP-API.md#密码请求的判断顺序)。`PasswordChangeRequiredFilter` 在 CSRF 后、登录及授权前限制待改密身份。禁用交错边界见[禁用与登录交错](ISSUE-3-SLICE-1-DESIGN.md#禁用与登录交错)。
+最终认证复查由 `PasswordUpgradeAuthenticationProvider` 在返回认证成功前执行。失败不会进入 Spring Security 的成功会话策略或写入本次身份。摘要更新冲突时，重读路径先拒绝首次版本变化，再重新校验密码；最终复查始终保留首次版本。图中展示匿名或正常会话的登录。残留待改密 Cookie 在 CSRF 前的检查及恢复见[密码请求顺序](IDENTITY-HTTP-API.md#密码请求的判断顺序)。`PasswordChangeRequiredFilter` 在 CSRF 后、登录及授权前限制待改密身份。禁用交错边界见[禁用与登录交错](ACCOUNT-STATUS-IMPLEMENTATION.md#禁用与登录交错)。
 
 <a id="已确认的实现选择"></a>
 

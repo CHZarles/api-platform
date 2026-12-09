@@ -43,7 +43,7 @@
 
 配置不完整时保留草稿，不形成版本。管理员在原编号补齐并手动保存后，才能再次主动发布。发布不要求目标在线，不解析 DNS，也不检查上游响应。结果未知时只按来源读取核对，不自动重发。
 
-这些能力对应 [Issue #4](https://github.com/CHZarles/api-platform/issues/4) 的草稿准备与管理侧首次发布。整个 Issue 的目录、Key 与调用闭环仍需后续交付。[接口与恢复](API-HTTP-API.md#首次发布) · [组件与测试入口](ISSUE-4-DRAFT-DESIGN.md)
+这些能力对应 [Issue #4](https://github.com/CHZarles/api-platform/issues/4) 的草稿准备与管理侧首次发布。整个 Issue 的目录、Key 与调用闭环仍需后续交付。[接口与恢复](API-HTTP-API.md#首次发布) · [组件与测试入口](API-CONFIGURATION-IMPLEMENTATION.md)
 
 <a id="未发布草稿修改的并发决定"></a>
 ### 修改时的并发确认
@@ -109,7 +109,7 @@ P-Q1 已获用户确认。管理员读取草稿准备发布后，若另一人先
 
 完整首版须用至少两个示例 API 验证配置、检查、发布、修改、重新发布、下架和归档。普通用户须能浏览文档、创建 Key、调用成功与失败场景并查询自己的记录。管理员须能管理账号、角色和全部调用记录。
 
-当前草稿与首次发布的测试入口见[实施设计](ISSUE-4-DRAFT-DESIGN.md#测试入口)。实际验证与未完成验收项由原 Issue 和[开发日志](../../CHANGELOG.md)记录。
+当前草稿与首次发布的测试入口见[实施设计](API-CONFIGURATION-IMPLEMENTATION.md#测试入口)。实际验证与未完成验收项由原 Issue 和[开发日志](../../CHANGELOG.md)记录。
 
 ## 尚未决定
 

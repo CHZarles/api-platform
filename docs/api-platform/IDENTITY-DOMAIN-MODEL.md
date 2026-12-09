@@ -108,4 +108,4 @@ classDiagram
 
 如果禁用、撤权或重置会使有效管理员归零，平台拒绝操作，保留原有账号状态、凭证和权限。管理写入前须复核操作人仍有权限，且并发操作的每次成功提交都必须满足管理员数量下限。
 
-测试入口见[账号状态](ISSUE-3-SLICE-1-DESIGN.md#测试入口)、[密码重置与强制改密](ISSUE-3-SLICE-2-DESIGN.md#测试入口)和[管理员角色](ISSUE-3-SLICE-3-DESIGN.md#测试入口)。
+测试入口见[账号状态](ACCOUNT-STATUS-IMPLEMENTATION.md#测试入口)、[密码重置与强制改密](ACCOUNT-PASSWORD-IMPLEMENTATION.md#测试入口)和[管理员角色](ACCOUNT-ROLE-IMPLEMENTATION.md#测试入口)。

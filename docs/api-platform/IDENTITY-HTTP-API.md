@@ -141,7 +141,7 @@
 
 ## 授予和撤销管理员角色
 
-业务规则见[管理员角色变更](IDENTITY-DOMAIN-MODEL.md#管理员角色变更)和[有效管理员](IDENTITY-DOMAIN-MODEL.md#有效管理员)。组件、调用顺序及测试入口见[管理员角色变更设计](ISSUE-3-SLICE-3-DESIGN.md)。
+业务规则见[管理员角色变更](IDENTITY-DOMAIN-MODEL.md#管理员角色变更)和[有效管理员](IDENTITY-DOMAIN-MODEL.md#有效管理员)。组件、调用顺序及测试入口见[管理员角色变更设计](ACCOUNT-ROLE-IMPLEMENTATION.md)。
 
 ### 角色请求与响应
 

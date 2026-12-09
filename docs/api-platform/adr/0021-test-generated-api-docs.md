@@ -12,7 +12,7 @@ JUnit HTTP 契约测试按已确认的行为断言状态码、必要字段和响
 
 ## 选择理由
 
-项目已有 Maven、JUnit 和 HTTP 验收约定。让测试和示例使用同一次交互，可在接口行为偏离已确认契约时发现差异。例如，#2 的测试在会话截止时携带原 Cookie 请求 `/api/auth/me`，先断言 `401 SESSION_EXPIRED`，再将该响应作为过期示例。单独的匿名请求生成 `401 AUTHENTICATION_REQUIRED` 示例。静态 HTML 可以与应用按同一版本归档和交付。[测试技术栈](0018-testing-stack.md) · [#2 验证索引](../ISSUE-2-IMPLEMENTATION.md#验证索引)
+项目已有 Maven、JUnit 和 HTTP 验收约定。让测试和示例使用同一次交互，可在接口行为偏离已确认契约时发现差异。例如，#2 的测试在会话截止时携带原 Cookie 请求 `/api/auth/me`，先断言 `401 SESSION_EXPIRED`，再将该响应作为过期示例。单独的匿名请求生成 `401 AUTHENTICATION_REQUIRED` 示例。静态 HTML 可以与应用按同一版本归档和交付。[测试技术栈](0018-testing-stack.md) · [#2 验证索引](../IDENTITY-IMPLEMENTATION.md#验证索引)
 
 ## 实施与验收
 

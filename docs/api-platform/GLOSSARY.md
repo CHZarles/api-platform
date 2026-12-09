@@ -1,7 +1,7 @@
 <a id="独立-api-平台"></a>
 # 独立 API 平台词汇表
 
-本词汇表定义平台术语，与 Developer Center 分开维护。标为“计划”的术语用于描述[首版目标](PRODUCT_SCOPE.md#首版计划)，不表示能力已经提供。
+本词汇表定义平台术语，与 Developer Center 分开维护。标为“计划”的术语用于描述[首版目标](PRODUCT-SCOPE.md#首版计划)，不表示能力已经提供。
 
 ## 语言
 

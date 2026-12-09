@@ -1,4 +1,6 @@
-# API 草稿的实施设计
+<a id="api-草稿的实施设计"></a>
+
+# API 草稿与发布实施设计
 
 本页说明草稿创建、查阅、修改和首次发布的组件职责、调用顺序与测试入口。业务规则见[领域模型](API-DOMAIN-MODEL.md)，字段及恢复见 [HTTP 契约](API-HTTP-API.md)，数据字典与提交边界见[数据库设计](API-DATABASE-DESIGN.md)。操作步骤见[使用指南](USER-GUIDE.md)。
 
