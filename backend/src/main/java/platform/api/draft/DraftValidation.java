@@ -3,6 +3,7 @@ package platform.api.draft;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -64,6 +65,46 @@ final class DraftValidation {
             add(errors, "revision", "OUT_OF_RANGE");
         var content = validateContent(body, errors);
         return errors.isEmpty() ? new UpdateDraft(revision.longValue(), content) : null;
+    }
+
+    // 发布命令仅接受安全整数修订，不能携带配置或版本身份。
+    static PublishCommand validatePublish(JsonNode body, List<FieldError> errors) {
+        unexpected(body, Set.of("revision"), "$", errors);
+        JsonNode revision = body.get("revision");
+        if (revision == null) add(errors, "revision", "REQUIRED");
+        else if (!revision.isIntegralNumber()) add(errors, "revision", "INVALID_TYPE");
+        else if (!revision.canConvertToLong() || revision.longValue() < 0 || revision.longValue() > 9007199254740991L)
+            add(errors, "revision", "OUT_OF_RANGE");
+        return errors.isEmpty() ? new PublishCommand(revision.longValue()) : null;
+    }
+
+    // 已保存内容先复用格式规则，再检查发布完整性并计算一次生效超时。
+    static PublishableContent forPublication(DraftContent saved, List<FieldError> errors) {
+        JsonNode body = STRICT_JSON.valueToTree(saved);
+        validateContent(body, errors);
+        for (String field : List.of("method", "upstreamBaseUrl", "upstreamPath", "inputFields", "upstreamAuth")) {
+            if (!present(body.get(field))) add(errors, field, "REQUIRED");
+        }
+        if (saved.inputFields() != null) {
+            Set<List<String>> names = new HashSet<>();
+            for (int index = 0; index < saved.inputFields().size(); index++) {
+                var row = saved.inputFields().get(index);
+                String prefix = "inputFields[" + index + "]";
+                if (row.location() == null) add(errors, prefix + ".location", "REQUIRED");
+                else if (!row.location().equals("QUERY")) add(errors, prefix + ".location", "UNSUPPORTED_LOCATION");
+                if (row.name() == null) add(errors, prefix + ".name", "REQUIRED");
+                if (row.type() == null) add(errors, prefix + ".type", "REQUIRED");
+                if (row.required() == null) add(errors, prefix + ".required", "REQUIRED");
+                if (row.location() != null && row.name() != null && !names.add(List.of(row.location(), row.name())))
+                    add(errors, prefix + ".name", "DUPLICATE_NAME");
+            }
+        }
+        if (!errors.isEmpty()) return null;
+        return new PublishableContent(saved.name(), saved.description(), saved.method(), saved.upstreamBaseUrl(),
+                saved.upstreamPath(), saved.inputFields().stream().map(row ->
+                new PublishedInputField(row.location(), row.name(), row.type(), row.required())).toList(),
+                saved.upstreamAuth(), saved.timeoutSeconds() == null ? 30 : saved.timeoutSeconds(),
+                saved.timeoutSeconds() == null, saved.requestExample(), saved.responseExample());
     }
 
     // 创建和修改共享配置规则，缺项保持为空且允许部分配置。
@@ -230,6 +271,8 @@ final class DraftValidation {
             case "INVALID_TYPE" -> "此字段的类型有误。";
             case "OUT_OF_RANGE" -> "此字段超出允许范围。";
             case "UNEXPECTED_FIELD" -> "请移除此对象中未定义的字段。";
+            case "UNSUPPORTED_LOCATION" -> "此版本仅支持查询字段。";
+            case "DUPLICATE_NAME" -> "请使用同一位置内不重复的字段名称。";
             default -> "此字段的格式有误。";
         };
         errors.add(new FieldError(field, code, message));

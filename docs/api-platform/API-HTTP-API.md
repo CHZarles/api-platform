@@ -1,6 +1,6 @@
 # API 配置管理 HTTP 接口
 
-本页定义首次创建、查阅和[修改](#未发布草稿修改)契约。内部修订只通过编辑端点返回，原创建与详情响应保持不变。
+本页定义首次创建、查阅、[修改](#未发布草稿修改)和[首次发布](#首次发布)的后端契约。内部编辑修订及发布来源修订由各自端点返回，原创建与详情响应保持不变。
 
 ## 首次创建与查阅
 
@@ -127,3 +127,61 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 收到真实 `200` 之前页面不能报告保存成功。`200` 正文无效、响应丢失、未知错误均按结果未知。只有明确的格式、字段、身份、CSRF、未找到、冲突及确认未保存错误按对应类别处理。CSRF 刷新成功后仍等用户主动保存；读取不依赖 CSRF 就绪。
 
 结果核对只对编辑读取端点发 GET，并报告“当前保存内容”，即使读取修订和本地输入相同，也不证明某一次请求的历史结果。核对后管理员可以重新进入编辑，新编辑以刚读取的修订为基线。重新取得权限只允许读取，不恢复旧输入或写请求。新前端不能以旧 GET 详情缺失的修订推测为 0；后端编辑端点不可用时提示读取失败并禁止保存。
+
+## 首次发布
+
+以下端点使用现有同源管理员会话、`application/json` 及 `Cache-Control: no-store`。路径中的 `id` 为来源草稿的规范 UUID v4。两个操作均拒绝查询参数。涉及旧页面发布的契约按[已确认规则 P-Q1](PRODUCT_SCOPE.md#首次发布的并发确认)给出。网页入口和客户端恢复见下方说明。
+
+| 操作 | 请求与成功结果 |
+| --- | --- |
+| `POST /api/admin/api-drafts/{id}/publication` | 需 CSRF。请求仅为 `{"revision":2}`，值为管理员查看的已保存修订，采用 PUT 相同的整数字面量和范围。拒绝客户端配置、API 编号或版本号。首次提交确认和重复请求均返回 `200` 和同一版本对象。 |
+| `GET /api/admin/api-drafts/{id}/publication` | 无须 CSRF。按来源编号查询本次可见的已提交版本。命中返回 `200` 和与 POST 相同的对象，供结果页刷新、失去回执后核对和管理页判断来源是否已发布。 |
+
+下例为修订 2、无输入、未填超时的来源。`apiId` 是服务端分配的规范 UUID v4，`versionNumber` 恒为 1，`sourceRevision` 来自实际形成版本的修订。`configuration` 必含下例所有成员，有值时另返回 `description`、`requestExample`、`responseExample`。示例是原始字符串。无调用地址、凭证或可公开访问的标记。
+
+```json
+{
+  "apiId": "7f86a16c-4598-48bc-9762-28ec7fbd80e8",
+  "versionNumber": 1,
+  "sourceDraftId": "c7553ff1-950a-4649-88f9-c6ca58352157",
+  "sourceRevision": 2,
+  "configuration": {
+    "name": "库存查询",
+    "method": "GET",
+    "upstreamBaseUrl": "http://127.0.0.1:18082",
+    "upstreamPath": "/stock",
+    "inputFields": [],
+    "upstreamAuth": "NONE",
+    "timeoutSeconds": 30,
+    "timeoutDefaulted": true
+  }
+}
+```
+
+### 发布拒绝顺序与字段错误
+
+1. 按[公共身份顺序](IDENTITY-HTTP-API.md#错误及处理顺序)处理会话、写请求 CSRF、待改密和管理员角色。再检查路径与查询。POST 依次检查 JSON 媒体类型与 UTF-8、256 KiB 上限、严格 JSON 对象及唯一允许成员 `revision`。沿用 `415 UNSUPPORTED_MEDIA_TYPE`、`413 DRAFT_BODY_TOO_LARGE`、`400 INVALID_REQUEST` 和 `400 VALIDATION_FAILED`。缺少 `revision` 为 `REQUIRED`，显式 `null` 或非整数为 `INVALID_TYPE`。含未知成员即使来源已发布也拒绝。
+2. 发布事务复核权限后，优先返回已有版本，包括 `revision` 合法但过时的重复请求。没有版本才判断来源存在、修订匹配和已保存配置的完整性。
+3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并加上[发布门槛](PRODUCT_SCOPE.md#已确认的行为细则)。校验失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失，定位对应顶层成员，报 `REQUIRED`。`inputFields:[]` 合法。每行缺少任何成员，定位 `inputFields[i].location/name/type/required` 对应的单个成员并报 `REQUIRED`。`false` 已填写。非 QUERY 位置报 `UNSUPPORTED_LOCATION`。同位置按已保存名称精确比较，区分大小写，保留空白；从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。路径只接受固定绝对路径，禁止模板、查询、片段及网络路径引用；原点沿用 HTTP/HTTPS 语法检查。已填的说明、示例和超时按现有格式检查，示例不与字段定义比对。合法私网地址无需 DNS 或探测。
+
+```json
+{"code":"DRAFT_NOT_PUBLISHABLE","message":"请补齐草稿并保存后再发布。","request_id":"example-request","errors":[{"field":"inputFields[0].required","code":"REQUIRED","message":"请选择此查询字段是否必填。"}]}
+```
+
+| 条件 | HTTP 结果与恢复 |
+| --- | --- |
+| 来源不存在 | POST 或 GET `404 DRAFT_NOT_FOUND`。核对原编号或返回来源列表。 |
+| 来源存在，本次读取尚未见版本 | 仅 GET `404 DRAFT_NOT_PUBLISHED`。未知结果核对页提示“本次尚未查到配置版本”，可再次读取。 |
+| 尚无版本且来源已由别人更新 | `409 DRAFT_REVISION_CONFLICT`。提示“草稿已修改，请重新查看已保存内容后再发布”。页面清除旧发布依据，等待查看新修订和主动发布。 |
+| 确认未开启事务或已回滚 | POST `503 DRAFT_PUBLISH_FAILED`。只说明本次未完成；可由管理员主动再次发布。 |
+| 提交结果无法确认 | POST `503 DRAFT_PUBLISH_OUTCOME_UNKNOWN`。仅 GET 原来源对应的结果。中断或不合法的成功回执也按未知处理。 |
+| 读取结果失败 | GET `503 DRAFT_PUBLICATION_READ_FAILED`。保留编号，手动重读。未知错误码、非契约 404 不能当作尚未发布。 |
+| 修改已发布来源 | 合法 PUT 请求经锁内权限和存在性检查后返回 `409 DRAFT_ALREADY_PUBLISHED`，优先于旧修订及修订上限。新页面停止编辑，提供查阅来源的发布结果入口。 |
+
+### 客户端恢复
+
+前端同时核对 HTTP 状态、错误码与正文结构，不能只凭正文中的 `code` 判断上述结果。仅结果 GET 的 `404` 与 `DRAFT_NOT_PUBLISHED` 组合表示本次未见版本。状态缺失、状态与错误码不匹配、正文无效或未知错误，GET 均按读取失败处理并禁止写入，POST 均按结果未知处理并只读取核对。例如 `503 DRAFT_NOT_PUBLISHED` 不能开放发布，`500 CSRF_TOKEN_INVALID` 不能作为确认未发布或自动进入重提流程。身份、CSRF 及字段拒绝也须匹配本页或公共身份契约规定的状态与错误码。
+
+已发布来源仍出现在原列表。原 POST 回执、列表、普通详情和编辑 GET 继续表示保存的来源，`status:DRAFT` 及原有 JSON 形状均保留。`/edit` 可用于查阅冻结的来源修订。该状态值不能判定是否还可修改，也不能当作发布结果。管理页由结果 GET 展示发布状态。[页面与并发恢复](ISSUE-4-DRAFT-DESIGN.md#首次发布)
+
+错误均沿用 `code`、`message`、`request_id` 和 `X-Request-ID`。配置问题只返回字段路径与修正提示。日志只记请求号、路由模板、操作者及来源编号、结果与耗时，省略上游地址、示例、Cookie、令牌和配置正文。身份恢复或 CSRF 刷新不触发任何写入。

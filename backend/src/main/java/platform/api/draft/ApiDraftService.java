@@ -3,6 +3,10 @@ package platform.api.draft;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceException;
 import java.time.Instant;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataAccessException;
@@ -16,6 +20,7 @@ import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.support.TransactionTemplate;
 import platform.identity.auth.SessionPrincipal;
 import platform.identity.user.ManagementAuthority;
+import platform.identity.auth.web.ErrorResponses.FieldError;
 import tools.jackson.databind.ObjectMapper;
 import static platform.api.draft.DraftModels.*;
 
@@ -23,10 +28,16 @@ import static platform.api.draft.DraftModels.*;
 class ApiDraftService {
     enum Failure { ID_EXISTS, ROLLED_BACK, OUTCOME_UNKNOWN }
     record Result(DraftDetail detail, Failure failure) { }
-    enum UpdateFailure { NOT_FOUND, CONFLICT, REVISION_LIMIT, ROLLED_BACK, OUTCOME_UNKNOWN }
+    enum UpdateFailure { NOT_FOUND, ALREADY_PUBLISHED, CONFLICT, REVISION_LIMIT, ROLLED_BACK, OUTCOME_UNKNOWN }
     sealed interface UpdateResult permits Updated, UpdateRejected { }
     record Updated(EditableDraftDetail detail) implements UpdateResult { }
     record UpdateRejected(UpdateFailure failure) implements UpdateResult { }
+    enum PublishFailure { NOT_FOUND, CONFLICT, ROLLED_BACK, OUTCOME_UNKNOWN }
+    sealed interface PublishResult permits Published, InvalidContent, PublishRejected { }
+    record Published(PublishedVersion version) implements PublishResult { }
+    record InvalidContent(List<FieldError> errors) implements PublishResult { }
+    record PublishRejected(PublishFailure failure) implements PublishResult { }
+    record PublicationRead(boolean sourceExists, PublishedVersion version) { }
     private final EntityManager entities;
     private final JdbcTemplate jdbc;
     private final ManagementAuthority authority;
@@ -34,6 +45,7 @@ class ApiDraftService {
     private final TransactionTemplate writes;
     private final TransactionTemplate reads;
     private final TransactionTemplate updates;
+    private final TransactionTemplate publications;
 
     // 主数据源上的 JDBC 权限检查与 JPA 插入共用同一物理事务。
     ApiDraftService(EntityManager entities, JdbcTemplate jdbc, ManagementAuthority authority,
@@ -53,6 +65,10 @@ class ApiDraftService {
         updates.setName("api-draft-update");
         updates.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         updates.setTimeout(5);
+        publications = new TransactionTemplate(manager);
+        publications.setName("api-draft-publish");
+        publications.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        publications.setTimeout(5);
     }
 
     // 只执行插入，事务完成后才把详情作为成功结果返回。
@@ -114,12 +130,14 @@ class ApiDraftService {
                     authority.lockAndCheck(actor, expiresAt);
                     ApiDraft current = entities.find(ApiDraft.class, id);
                     if (current == null) return new UpdateRejected(UpdateFailure.NOT_FOUND);
+                    if (hasPublication(id)) return new UpdateRejected(UpdateFailure.ALREADY_PUBLISHED);
                     if (current.revision() != command.revision()) return new UpdateRejected(UpdateFailure.CONFLICT);
                     if (current.revision() == 9007199254740991L) return new UpdateRejected(UpdateFailure.REVISION_LIMIT);
                     var content = command.content();
                     int changed = jdbc.update("UPDATE api_draft SET name=?, description=?, method=?, upstream_base_url=?, "
                                     + "upstream_path=?, input_fields_json=?, upstream_auth=?, timeout_seconds=?, request_example=?, "
-                                    + "response_example=?, revision=revision+1 WHERE id=? AND revision=? AND revision<9007199254740991",
+                                    + "response_example=?, revision=revision+1 WHERE id=? AND revision=? AND revision<9007199254740991"
+                                    + " AND NOT EXISTS (SELECT 1 FROM api_config_version WHERE source_draft_id=api_draft.id)",
                             content.name(), content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
                             content.inputFields() == null ? null : mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(),
                             content.timeoutSeconds(), content.requestExample(), content.responseExample(), id, command.revision());
@@ -127,6 +145,7 @@ class ApiDraftService {
                         var revisions = jdbc.query("SELECT revision FROM api_draft WHERE id=?",
                                 (row, index) -> row.getLong("revision"), id);
                         return new UpdateRejected(revisions.isEmpty() ? UpdateFailure.NOT_FOUND
+                                : hasPublication(id) ? UpdateFailure.ALREADY_PUBLISHED
                                 : revisions.getFirst() != command.revision() ? UpdateFailure.CONFLICT : UpdateFailure.REVISION_LIMIT);
                     }
                     return new Updated(new EditableDraftDetail(content.detail(id), command.revision() + 1));
@@ -139,6 +158,71 @@ class ApiDraftService {
             return new UpdateRejected(UpdateFailure.ROLLED_BACK);
         } catch (TransactionException | DataAccessException | PersistenceException failure) {
             return new UpdateRejected(UpdateFailure.OUTCOME_UNKNOWN);
+        }
+    }
+
+    // 同一管理锁内先返回已有快照，否则验证来源修订并插入首次版本。
+    PublishResult publish(SessionPrincipal actor, Instant expiresAt, UUID id, PublishCommand command) {
+        try {
+            return publications.execute(status -> {
+                try {
+                    authority.lockAndCheck(actor, expiresAt);
+                    var existing = jdbc.query("SELECT * FROM api_config_version WHERE source_draft_id=?",
+                            (row, index) -> version(row), id);
+                    if (!existing.isEmpty()) return new Published(existing.getFirst());
+                    ApiDraft draft = entities.find(ApiDraft.class, id);
+                    if (draft == null) return new PublishRejected(PublishFailure.NOT_FOUND);
+                    if (draft.revision() != command.revision()) return new PublishRejected(PublishFailure.CONFLICT);
+                    var errors = new ArrayList<FieldError>();
+                    var content = DraftValidation.forPublication(draft.content(mapper), errors);
+                    if (!errors.isEmpty()) return new InvalidContent(List.copyOf(errors));
+                    var version = new PublishedVersion(UUID.randomUUID(), 1, id, draft.revision(), content);
+                    jdbc.update("INSERT INTO api_config_version (api_id,version_number,source_draft_id,source_revision,"
+                                    + "name,description,method,upstream_base_url,upstream_path,input_fields_json,upstream_auth,"
+                                    + "timeout_seconds,timeout_defaulted,request_example,response_example) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            version.apiId(), version.versionNumber(), id, version.sourceRevision(), content.name(),
+                            content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
+                            mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(), content.timeoutSeconds(),
+                            content.timeoutDefaulted(), content.requestExample(), content.responseExample());
+                    return new Published(version);
+                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                    status.setRollbackOnly();
+                    return new PublishRejected(PublishFailure.ROLLED_BACK);
+                }
+            });
+        } catch (CannotCreateTransactionException | UnexpectedRollbackException failure) {
+            return new PublishRejected(PublishFailure.ROLLED_BACK);
+        } catch (TransactionException | DataAccessException | PersistenceException failure) {
+            return new PublishRejected(PublishFailure.OUTCOME_UNKNOWN);
+        }
+    }
+
+    // 一次主库快照区分无来源、尚无版本和完整版本，读取故障由控制器独立映射。
+    PublicationRead findPublication(UUID id) {
+        return reads.execute(status -> {
+            var results = jdbc.query("SELECT v.* FROM api_draft d LEFT JOIN api_config_version v ON v.source_draft_id=d.id WHERE d.id=?",
+                    (row, index) -> new PublicationRead(true, row.getObject("api_id") == null ? null : version(row)), id);
+            return results.isEmpty() ? new PublicationRead(false, null) : results.getFirst();
+        });
+    }
+
+    // 冻结判断只依赖来源唯一版本的存在。
+    private boolean hasPublication(UUID id) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM api_config_version WHERE source_draft_id=?)", Boolean.class, id));
+    }
+
+    // 读取仅解码版本列，损坏快照不能伪装为尚未发布。
+    private PublishedVersion version(ResultSet row) throws SQLException {
+        try {
+            List<PublishedInputField> fields = mapper.readValue(row.getString("input_fields_json"),
+                    mapper.getTypeFactory().constructCollectionType(List.class, PublishedInputField.class));
+            var content = new PublishableContent(row.getString("name"), row.getString("description"), row.getString("method"),
+                    row.getString("upstream_base_url"), row.getString("upstream_path"), fields, row.getString("upstream_auth"),
+                    row.getInt("timeout_seconds"), row.getBoolean("timeout_defaulted"), row.getString("request_example"), row.getString("response_example"));
+            return new PublishedVersion(row.getObject("api_id", UUID.class), row.getInt("version_number"),
+                    row.getObject("source_draft_id", UUID.class), row.getLong("source_revision"), content);
+        } catch (tools.jackson.core.JacksonException | IllegalArgumentException | NullPointerException failure) {
+            throw new org.springframework.dao.DataRetrievalFailureException("Invalid publication snapshot", failure);
         }
     }
 

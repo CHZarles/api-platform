@@ -16,7 +16,7 @@ test('管理员网页禁用与启用用户，已访问和未访问的旧会话�
   if (!adminUsername || !adminPassword) throw new Error('Set E2E_ADMIN_USERNAME and E2E_ADMIN_PASSWORD')
   await login(page, adminUsername, adminPassword)
   const management = page.getByRole('region', { name: '用户管理' })
-  const ownRow = management.getByRole('row').filter({ hasText: adminUsername })
+  const ownRow = management.getByRole('row').filter({ has: page.getByRole('rowheader', { name: `${adminUsername} 当前账号`, exact: true }) })
   await expect(ownRow.getByRole('button', { name: '禁用', exact: true })).toBeDisabled()
 
   const username = `status-${randomUUID()}`

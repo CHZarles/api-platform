@@ -6,17 +6,17 @@ export type Identity = {
 
 export type Token = { headerName: string; token: string }
 export type Account = Identity['user'] & { enabled: boolean }
-type Problem = { code: string; message: string; errors?: { field: string; message: string }[] }
+type Problem = { code: string; message: string; request_id?: string; errors?: { field: string; code?: string; message: string }[] }
 
 export class AuthError extends Error {
-  constructor(readonly problem: Problem) {
+  constructor(readonly problem: Problem, readonly status?: number) {
     super(problem.message)
   }
 }
 
 export async function apiRequest<T>(path: string, options?: RequestInit, expectedStatus?: number): Promise<T> {
   const response = await fetch(path, options)
-  if (!response.ok) throw new AuthError(await response.json())
+  if (!response.ok) throw new AuthError(await response.json(), response.status)
   if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected response status')
   return response.status === 204 ? undefined as T : await response.json()
 }

@@ -55,4 +55,11 @@ class ApiDraft {
         return new DraftDetail(id, name, "DRAFT", description, method, upstreamBaseUrl, upstreamPath, fields,
                 upstreamAuth, timeoutSeconds, requestExample, responseExample);
     }
+
+    // 发布只读取已持久化字段，不使用请求中的配置。
+    DraftContent content(ObjectMapper mapper) {
+        var detail = detail(mapper);
+        return new DraftContent(name, description, method, upstreamBaseUrl, upstreamPath, detail.inputFields(),
+                upstreamAuth, timeoutSeconds, requestExample, responseExample);
+    }
 }

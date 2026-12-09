@@ -24,6 +24,33 @@ final class DraftModels {
 
     record CreateDraft(UUID id, DraftContent content) { }
     record UpdateDraft(long revision, DraftContent content) { }
+    record PublishCommand(long revision) { }
+    record PublishedInputField(String location, String name, String type, boolean required) {
+        // 已发布行必须完整，损坏存储不能作为成功快照返回。
+        PublishedInputField {
+            java.util.Objects.requireNonNull(location);
+            java.util.Objects.requireNonNull(name);
+            java.util.Objects.requireNonNull(type);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record PublishableContent(String name, String description, String method, String upstreamBaseUrl,
+                              String upstreamPath, List<PublishedInputField> inputFields, String upstreamAuth,
+                              int timeoutSeconds, boolean timeoutDefaulted, String requestExample, String responseExample) {
+        // 复制字段集合，避免快照被调用方修改。
+        PublishableContent {
+            java.util.Objects.requireNonNull(name);
+            java.util.Objects.requireNonNull(method);
+            java.util.Objects.requireNonNull(upstreamBaseUrl);
+            java.util.Objects.requireNonNull(upstreamPath);
+            java.util.Objects.requireNonNull(upstreamAuth);
+            inputFields = List.copyOf(inputFields);
+        }
+    }
+
+    record PublishedVersion(UUID apiId, int versionNumber, UUID sourceDraftId, long sourceRevision,
+                            PublishableContent configuration) { }
     record EditableDraftDetail(DraftDetail draft, long revision) { }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

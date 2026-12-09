@@ -55,7 +55,392 @@ class ApiDraftApiTests {
     @BeforeEach
     void resetClock() {
         clock.setInstant(AuthApiTests.TEST_NOW);
+        jdbc.update("DELETE FROM api_config_version");
         jdbc.update("DELETE FROM api_draft");
+    }
+
+    // 完整草稿首次发布后，独立管理员会话读取同一版本及全部生效配置。
+    @Test
+    void publishesCompleteDraftAndReadsSameVersionIndependently() throws Exception {
+        try (var admin = new Browser(); var reader = new Browser()) {
+            assertThat(admin.login("admin").statusCode()).isEqualTo(200);
+            assertThat(reader.login("admin").statusCode()).isEqualTo(200);
+            String id = UUID.randomUUID().toString();
+            var content = mapper.createObjectNode();
+            content.put("name", "库存查询").put("description", "按仓库查库存")
+                    .put("method", "GET").put("upstreamBaseUrl", "http://127.0.0.1:18082").put("upstreamPath", "/stock")
+                    .put("upstreamAuth", "NONE").put("timeoutSeconds", 5)
+                    .put("requestExample", "{\"warehouse\":\"A\"}")
+                    .put("responseExample", " { \"count\":9007199254740993 } ");
+            content.set("inputFields", mapper.readTree("""
+                    [{"location":"QUERY","name":"warehouse","type":"STRING","required":false}]
+                    """));
+            var saved = admin.write(PATH, "POST", content.deepCopy().put("id", id).toString());
+            assertThat(saved.statusCode()).isEqualTo(201);
+            var baseline = admin.get(PATH + "/" + id + "/edit");
+            assertThat(baseline.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(baseline.body()).path("revision").longValue()).isZero();
+
+            String publicationPath = PATH + "/" + id + "/publication";
+            var published = admin.write(publicationPath, "POST", "{\"revision\":0}");
+            assertThat(published.statusCode()).as("publication response: %s", published.body()).isEqualTo(200);
+            JsonNode version = mapper.readTree(published.body());
+            String apiId = version.path("apiId").asText();
+            assertThat(apiId).matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+                    .isNotEqualTo(id);
+            var configuration = content.deepCopy().put("timeoutDefaulted", false);
+            var expected = mapper.createObjectNode();
+            expected.put("apiId", apiId).put("versionNumber", 1).put("sourceDraftId", id).put("sourceRevision", 0);
+            expected.set("configuration", configuration);
+            assertThat(version).isEqualTo(expected);
+            assertThat(published.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+
+            var retrieved = reader.get(publicationPath);
+            assertThat(retrieved.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(retrieved.body())).isEqualTo(expected);
+            assertThat(retrieved.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+            AuthDocumentation.documentDraft("publish-draft", published, admin.cookie(), "{\"revision\":0}", mapper);
+            AuthDocumentation.documentDraft("draft-publication", retrieved, reader.cookie(), "", mapper);
+        }
+    }
+
+    // 不完整配置及行错误一次定位，手动补齐后同一来源可首次发布。
+    @Test
+    void rejectsIncompletePublicationThenPublishesSavedRepair() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            admin.write(PATH, "POST", "{\"id\":\"" + id + "\",\"name\":\"同名\"}");
+            String path = PATH + "/" + id;
+            JsonNode baseline = mapper.readTree(admin.get(path + "/edit").body());
+            var absent = admin.get(path + "/publication");
+            assertProblem(absent, 404, "DRAFT_NOT_PUBLISHED");
+            AuthDocumentation.documentDraft("draft-not-published", absent, admin.cookie(), "", mapper);
+            var invalid = admin.write(path + "/publication", "POST", "{\"revision\":0}");
+            assertProblem(invalid, 422, "DRAFT_NOT_PUBLISHABLE");
+            assertThat(mapper.readTree(invalid.body()).path("errors").valueStream().map(error -> error.path("field").asText()).toList())
+                    .containsExactly("method", "upstreamBaseUrl", "upstreamPath", "inputFields", "upstreamAuth");
+            AuthDocumentation.documentDraft("draft-not-publishable", invalid, admin.cookie(), "{\"revision\":0}", mapper);
+            assertThat(mapper.readTree(admin.get(path + "/edit").body())).isEqualTo(baseline);
+            String fields = "[{},{\"location\":\"PATH\",\"name\":\"x\",\"type\":\"STRING\",\"required\":false},"
+                    + "{\"location\":\"BODY\",\"name\":\"x\",\"type\":\"STRING\",\"required\":false},"
+                    + "{\"location\":\"QUERY\",\"name\":\"warehouse\",\"type\":\"STRING\",\"required\":false},"
+                    + "{\"location\":\"QUERY\",\"name\":\"warehouse\",\"type\":\"NUMBER\",\"required\":true}]";
+            var content = completeContent();
+            content.set("inputFields", mapper.readTree(fields));
+            assertThat(admin.write(path, "PUT", content.deepCopy().put("revision", 0).toString()).statusCode()).isEqualTo(200);
+            var rows = admin.write(path + "/publication", "POST", "{\"revision\":1}");
+            assertProblem(rows, 422, "DRAFT_NOT_PUBLISHABLE");
+            assertThat(mapper.readTree(rows.body()).path("errors").valueStream().map(error -> error.path("field").asText()).toList()).containsExactly(
+                    "inputFields[0].location", "inputFields[0].name", "inputFields[0].type", "inputFields[0].required",
+                    "inputFields[1].location", "inputFields[2].location", "inputFields[4].name");
+            assertThat(mapper.readTree(rows.body()).path("errors").valueStream().map(error -> error.path("code").asText()).toList())
+                    .containsExactly("REQUIRED", "REQUIRED", "REQUIRED", "REQUIRED", "UNSUPPORTED_LOCATION", "UNSUPPORTED_LOCATION", "DUPLICATE_NAME");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isZero();
+            assertThat(admin.write(path, "PUT", completeContent().put("revision", 1).toString()).statusCode()).isEqualTo(200);
+            assertThat(admin.write(path + "/publication", "POST", "{\"revision\":2}").statusCode()).isEqualTo(200);
+        }
+    }
+
+    // 超时默认仅进入版本，显式边界、原始示例与完整字段顺序均可独立读回。
+    @ParameterizedTest
+    @ValueSource(ints = {0, 1, 30, 120})
+    void publicationPreservesEffectiveTimeoutAndFieldOrder(int timeout) throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = UUID.randomUUID().toString();
+            var content = completeContent();
+            var fields = mapper.createArrayNode();
+            for (String type : java.util.List.of("STRING", "NUMBER", "BOOLEAN", "ARRAY", "OBJECT")) {
+                fields.addObject().put("location", "QUERY").put("name", type).put("type", type).put("required", false);
+            }
+            fields.addObject().put("location", "QUERY").put("name", "string").put("type", "STRING").put("required", true);
+            content.set("inputFields", fields);
+            content.put("requestExample", " { \"large\":9007199254740993, \"scale\":1e9999 } ");
+            content.put("responseExample", "null");
+            if (timeout != 0) content.put("timeoutSeconds", timeout);
+            assertThat(admin.write(PATH, "POST", content.deepCopy().put("id", id).toString()).statusCode()).isEqualTo(201);
+            var response = admin.write(PATH + "/" + id + "/publication", "POST", "{\"revision\":0}");
+            assertThat(response.statusCode()).isEqualTo(200);
+            var expected = content.deepCopy().put("timeoutSeconds", timeout == 0 ? 30 : timeout).put("timeoutDefaulted", timeout == 0);
+            assertThat(mapper.readTree(response.body()).path("configuration")).isEqualTo(expected);
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id).body()).has("timeoutSeconds")).isEqualTo(timeout != 0);
+        }
+    }
+
+    // 旧修订先拒绝，首次发布后合法旧修订返回同一快照，冻结优先于修订检查。
+    @Test
+    void publicationUsesViewedRevisionAndFreezesSourceWithoutChangingReadShapes() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = createCompleteDraft(admin);
+            String path = PATH + "/" + id;
+            assertThat(admin.write(path, "PUT", completeContent().put("revision", 0).toString()).statusCode()).isEqualTo(200);
+            var conflict = admin.write(path + "/publication", "POST", "{\"revision\":0}");
+            assertProblem(conflict, 409, "DRAFT_REVISION_CONFLICT");
+            AuthDocumentation.documentDraft("draft-publish-conflict", conflict, admin.cookie(), "{\"revision\":0}", mapper);
+            var baseline = mapper.readTree(admin.get(path + "/edit").body());
+            var result = admin.write(path + "/publication", "POST", "{\"revision\":1}");
+            assertThat(result.statusCode()).isEqualTo(200);
+            var repeated = admin.write(path + "/publication", "POST", "{\"revision\":0}");
+            assertThat(repeated.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(repeated.body())).isEqualTo(mapper.readTree(result.body()));
+            AuthDocumentation.documentDraft("draft-publish-repeat", repeated, admin.cookie(), "{\"revision\":0}", mapper);
+            for (long revision : new long[]{0, 1, 9007199254740991L}) {
+                String body = completeContent().put("revision", revision).put("name", "禁止修改").toString();
+                var frozen = admin.write(path, "PUT", body);
+                assertProblem(frozen, 409, "DRAFT_ALREADY_PUBLISHED");
+                AuthDocumentation.documentDraft("draft-already-published", frozen, admin.cookie(), body, mapper);
+            }
+            assertThat(mapper.readTree(admin.get(path + "/edit").body())).isEqualTo(baseline);
+            assertThat(mapper.readTree(admin.get(path).body())).isEqualTo(baseline.path("draft"));
+            assertThat(admin.get(PATH).body()).contains(id, "DRAFT");
+            assertThat(mapper.readTree(admin.get(path + "/publication").body())).isEqualTo(mapper.readTree(result.body()));
+            String maximum = createCompleteDraft(admin);
+            jdbc.update("UPDATE api_draft SET revision=9007199254740991 WHERE id=?", UUID.fromString(maximum));
+            assertThat(admin.write(PATH + "/" + maximum + "/publication", "POST", "{\"revision\":9007199254740991}").statusCode()).isEqualTo(200);
+        }
+    }
+
+    // 真实插入后回滚、提交确认丢失和读取失败分别保持可核对的结果。
+    @ParameterizedTest
+    @ValueSource(strings = {"begin", "locked-read", "draft-publish-after-write", "commit"})
+    void distinguishesPublicationRollbackUnknownAndReadFailure(String fault) throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String id = createCompleteDraft(admin);
+            String path = PATH + "/" + id + "/publication";
+            var baseline = mapper.readTree(admin.get(PATH + "/" + id + "/edit").body());
+            var response = admin.send(admin.json(path, "POST", "{\"revision\":0}", admin.csrf()).header(AccountStatusTestFaults.HEADER, fault));
+            boolean committed = fault.equals("commit");
+            assertProblem(response, 503, committed ? "DRAFT_PUBLISH_OUTCOME_UNKNOWN" : "DRAFT_PUBLISH_FAILED");
+            AuthDocumentation.documentDraft(committed ? "draft-publish-outcome-unknown" : "draft-publish-failed", response, admin.cookie(), "{\"revision\":0}", mapper);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(committed ? 1 : 0);
+            var read = admin.get(path);
+            if (committed) {
+                assertThat(read.statusCode()).isEqualTo(200);
+                var failed = admin.send(admin.request(path).header(AccountStatusTestFaults.HEADER, "publication-read").GET());
+                assertProblem(failed, 503, "DRAFT_PUBLICATION_READ_FAILED");
+                AuthDocumentation.documentDraft("draft-publication-read-failed", failed, admin.cookie(), "", mapper);
+                assertThat(mapper.readTree(admin.get(path).body())).isEqualTo(mapper.readTree(read.body()));
+                jdbc.update("UPDATE api_config_version SET input_fields_json='invalid' WHERE source_draft_id=?", UUID.fromString(id));
+                assertProblem(admin.get(path), 503, "DRAFT_PUBLICATION_READ_FAILED");
+            } else assertProblem(read, 404, "DRAFT_NOT_PUBLISHED");
+            assertThat(mapper.readTree(admin.get(PATH + "/" + id + "/edit").body())).isEqualTo(baseline);
+        }
+    }
+
+    // 未提交版本不可见，独立管理员发布同一来源只形成同一版本。
+    @Test
+    void concurrentPublicationReturnsOneCommittedVersionAndSeparateSameNameApi() throws Exception {
+        try (var first = new Browser(); var second = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            first.login("admin");
+            String username = "publication-admin-" + UUID.randomUUID();
+            long user = createUser(first, username);
+            jdbc.update("UPDATE platform_user SET role='ADMIN' WHERE id=?", user);
+            assertThat(second.login(username).statusCode()).isEqualTo(200);
+            String id = createCompleteDraft(first);
+            String path = PATH + "/" + id + "/publication";
+            var firstRequest = first.json(path, "POST", "{\"revision\":0}", first.csrf()).header(AccountStatusTestFaults.HEADER, "draft-before-commit");
+            var secondRequest = second.json(path, "POST", "{\"revision\":0}", second.csrf());
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            var one = executor.submit(() -> first.send(firstRequest));
+            java.util.concurrent.Future<HttpResponse<String>> two;
+            try {
+                gate.awaitReached();
+                assertProblem(second.get(path), 404, "DRAFT_NOT_PUBLISHED");
+                two = executor.submit(() -> second.send(secondRequest));
+            } finally {
+                gate.resume.countDown();
+            }
+            var firstResult = one.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            var secondResult = two.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            assertThat(firstResult.statusCode()).isEqualTo(200);
+            assertThat(secondResult.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(secondResult.body())).isEqualTo(mapper.readTree(firstResult.body()));
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(1);
+            String other = createCompleteDraft(first);
+            var otherResult = first.write(PATH + "/" + other + "/publication", "POST", "{\"revision\":0}");
+            assertThat(otherResult.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(otherResult.body()).path("apiId")).isNotEqualTo(mapper.readTree(firstResult.body()).path("apiId"));
+        }
+    }
+
+    // 发布前严格拒绝命令格式与未知成员，已发布来源也不能绕过边界。
+    @Test
+    void rejectsInvalidPublicationCommandsAndPaths() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            String path = PATH + "/" + createCompleteDraft(admin) + "/publication";
+            for (String body : java.util.List.of("{}", "{\"revision\":null}", "{\"revision\":0.0}", "{\"revision\":\"0\"}",
+                    "{\"revision\":-1}", "{\"revision\":9007199254740992}", "{\"revision\":0,\"name\":\"x\"}")) {
+                assertProblem(admin.write(path, "POST", body), 400, "VALIDATION_FAILED");
+            }
+            for (String body : java.util.List.of("[]", "{bad}", "{} {}", "{\"revision\":0,\"revision\":0}"))
+                assertProblem(admin.write(path, "POST", body), 400, "INVALID_REQUEST");
+            assertProblem(admin.write(path, "POST", " ".repeat(256 * 1024 + 1)), 413, "DRAFT_BODY_TOO_LARGE");
+            assertProblem(admin.send(admin.request(path).header("Content-Type", "text/plain").header("X-CSRF-TOKEN", admin.csrf())
+                    .POST(HttpRequest.BodyPublishers.ofString("{}"))), 415, "UNSUPPORTED_MEDIA_TYPE");
+            assertProblem(admin.get(path + "?unknown=true"), 400, "INVALID_REQUEST");
+            assertProblem(admin.write(path + "?unknown=true", "POST", "{}"), 400, "INVALID_REQUEST");
+            assertProblem(admin.get(PATH + "/invalid/publication"), 400, "INVALID_REQUEST");
+            String missing = PATH + "/" + UUID.randomUUID() + "/publication";
+            assertProblem(admin.get(missing), 404, "DRAFT_NOT_FOUND");
+            assertProblem(admin.write(missing, "POST", "{\"revision\":0}"), 404, "DRAFT_NOT_FOUND");
+            assertThat(admin.write(path, "POST", "{\"revision\":0}").statusCode()).isEqualTo(200);
+            assertProblem(admin.write(path, "POST", "{\"revision\":0,\"apiId\":\"ignored\"}"), 400, "VALIDATION_FAILED");
+        }
+    }
+
+    // 测试内容明确选择无输入，目标离线不影响发布。
+    tools.jackson.databind.node.ObjectNode completeContent() {
+        var content = mapper.createObjectNode().put("name", "同名").put("method", "GET")
+                .put("upstreamBaseUrl", "http://127.0.0.1:1").put("upstreamPath", "/stock").put("upstreamAuth", "NONE");
+        content.set("inputFields", mapper.createArrayNode());
+        return content;
+    }
+
+    // 通过真实保存入口准备可发布来源。
+    String createCompleteDraft(Browser admin) throws Exception {
+        String id = UUID.randomUUID().toString();
+        assertThat(admin.write(PATH, "POST", completeContent().put("id", id).toString()).statusCode()).isEqualTo(201);
+        return id;
+    }
+
+    // 修改先提交时拒绝旧发布依据，发布先提交时拒绝迟到保存。
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void serializesPublicationAndSourceUpdates(boolean publishFirst) throws Exception {
+        try (var writer = new Browser(); var other = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            writer.login("admin");
+            other.login("admin");
+            String id = createCompleteDraft(writer);
+            String path = PATH + "/" + id;
+            String changed = completeContent().put("name", "修改后").put("revision", 0).toString();
+            var first = writer.json(publishFirst ? path + "/publication" : path, publishFirst ? "POST" : "PUT",
+                    publishFirst ? "{\"revision\":0}" : changed, writer.csrf()).header(AccountStatusTestFaults.HEADER, "draft-before-commit");
+            var next = other.json(publishFirst ? path : path + "/publication", publishFirst ? "PUT" : "POST",
+                    publishFirst ? changed : "{\"revision\":0}", other.csrf());
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            var pending = executor.submit(() -> writer.send(first));
+            java.util.concurrent.Future<HttpResponse<String>> second;
+            try {
+                gate.awaitReached();
+                second = executor.submit(() -> other.send(next));
+            } finally {
+                gate.resume.countDown();
+            }
+            assertThat(pending.get(15, java.util.concurrent.TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+            assertProblem(second.get(15, java.util.concurrent.TimeUnit.SECONDS), 409,
+                    publishFirst ? "DRAFT_ALREADY_PUBLISHED" : "DRAFT_REVISION_CONFLICT");
+            var source = mapper.readTree(writer.get(path + "/edit").body());
+            assertThat(source.path("revision").longValue()).isEqualTo(publishFirst ? 0 : 1);
+            assertThat(source.path("draft").path("name").asText()).isEqualTo(publishFirst ? "同名" : "修改后");
+            if (!publishFirst) assertThat(writer.write(path + "/publication", "POST", "{\"revision\":1}").statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(writer.get(path + "/publication").body()).path("sourceRevision").longValue()).isEqualTo(publishFirst ? 0 : 1);
+        }
+    }
+
+    // 通过过滤器后失权或到期仍在发布锁内拒绝，已有版本重试也须复查权限。
+    @ParameterizedTest
+    @ValueSource(strings = {"role", "enabled", "reset-password", "expiry", "existing"})
+    void rechecksPublicationAuthorityAfterFilter(String change) throws Exception {
+        try (var control = new Browser(); var actor = new Browser(); var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            control.login("admin");
+            String username = "publish-actor-" + UUID.randomUUID();
+            long user = createUser(control, username);
+            jdbc.update("UPDATE platform_user SET role='ADMIN' WHERE id=?", user);
+            JsonNode identity = mapper.readTree(actor.login(username).body());
+            String id = createCompleteDraft(control);
+            String path = PATH + "/" + id + "/publication";
+            JsonNode original = null;
+            if (change.equals("existing")) {
+                var published = control.write(path, "POST", "{\"revision\":0}");
+                assertThat(published.statusCode()).isEqualTo(200);
+                original = mapper.readTree(published.body());
+            }
+            var request = actor.json(path, "POST", "{\"revision\":0}", actor.csrf()).header(AccountStatusTestFaults.HEADER, "before-management");
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            var pending = executor.submit(() -> actor.send(request));
+            try {
+                gate.awaitReached();
+                if (change.equals("expiry")) clock.setInstant(java.time.Instant.parse(identity.path("expiresAt").asText()));
+                else {
+                    String operation = change.equals("existing") ? "role" : change;
+                    String body = switch (operation) {
+                        case "role" -> "{\"role\":\"USER\"}";
+                        case "enabled" -> "{\"enabled\":false}";
+                        default -> "{\"temporaryPassword\":\"publication-temporary-password\"}";
+                    };
+                    assertThat(control.write("/api/admin/users/" + user + "/" + operation, operation.equals("reset-password") ? "POST" : "PUT", body).statusCode())
+                            .isEqualTo(operation.equals("reset-password") ? 204 : 200);
+                }
+            } finally {
+                gate.resume.countDown();
+            }
+            assertProblem(pending.get(15, java.util.concurrent.TimeUnit.SECONDS), 401, change.equals("expiry") ? "SESSION_EXPIRED" : "AUTHENTICATION_REQUIRED");
+            clock.setInstant(AuthApiTests.TEST_NOW);
+            if (original == null) assertProblem(control.get(path), 404, "DRAFT_NOT_PUBLISHED");
+            else assertThat(mapper.readTree(control.get(path).body())).isEqualTo(original);
+        }
+    }
+
+    // 发布和查阅均沿用身份顺序，CSRF 拒绝不改变来源且允许主动重提。
+    @Test
+    void publicationEnforcesIdentityAndCsrfBeforeParsing() throws Exception {
+        try (var admin = new Browser(); var anonymous = new Browser(); var ordinary = new Browser(); var restricted = new Browser()) {
+            JsonNode identity = mapper.readTree(admin.login("admin").body());
+            String path = PATH + "/" + createCompleteDraft(admin) + "/publication";
+            assertProblem(anonymous.get(path), 401, "AUTHENTICATION_REQUIRED");
+            assertProblem(anonymous.write(path, "POST", "{}"), 401, "AUTHENTICATION_REQUIRED");
+            String username = "publish-user-" + UUID.randomUUID();
+            long user = createUser(admin, username);
+            ordinary.login(username);
+            assertProblem(ordinary.get(path), 403, "ADMIN_REQUIRED");
+            assertProblem(ordinary.write(path, "POST", "{}"), 403, "ADMIN_REQUIRED");
+            assertProblem(ordinary.send(ordinary.json(path, "POST", "{}", "invalid")), 403, "CSRF_TOKEN_INVALID");
+            jdbc.update("UPDATE platform_user SET role='ADMIN', must_change_password=true WHERE id=?", user);
+            restricted.login(username);
+            assertProblem(restricted.get(path), 403, "PASSWORD_CHANGE_REQUIRED");
+            assertProblem(restricted.write(path, "POST", "{}"), 403, "PASSWORD_CHANGE_REQUIRED");
+            assertProblem(admin.send(admin.json(path, "POST", "{\"revision\":0}", "invalid")), 403, "CSRF_TOKEN_INVALID");
+            assertProblem(admin.get(path), 404, "DRAFT_NOT_PUBLISHED");
+            assertThat(admin.write(path, "POST", "{\"revision\":0}").statusCode()).isEqualTo(200);
+            String token = admin.csrf();
+            clock.setInstant(java.time.Instant.parse(identity.path("expiresAt").asText()));
+            assertProblem(admin.get(path), 401, "SESSION_EXPIRED");
+            assertProblem(admin.send(admin.json(path, "POST", "{\"revision\":0}", token)), 401, "SESSION_EXPIRED");
+        }
+    }
+
+    // 实际提交回执丢失后仅查阅，手动重提仍返回原版本。
+    @Test
+    void reconcilesLostPublicationResponseWithoutAnotherVersion() throws Exception {
+        try (var admin = new Browser(); var socket = new java.net.Socket("localhost", port)) {
+            admin.login("admin");
+            String path = PATH + "/" + createCompleteDraft(admin) + "/publication";
+            String body = "{\"revision\":0}";
+            var gate = new AccountStatusTestFaults.Gate();
+            AccountStatusTestFaults.gate = gate;
+            String request = "POST " + path + " HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n"
+                    + "Content-Length: " + body.length() + "\r\nCookie: SESSION=" + admin.cookie()
+                    + "\r\nX-CSRF-TOKEN: " + admin.csrf() + "\r\n" + AccountStatusTestFaults.HEADER + ": response-lost\r\nConnection: close\r\n\r\n" + body;
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            socket.getOutputStream().flush();
+            try {
+                gate.awaitReached();
+                socket.close();
+            } finally {
+                gate.resume.countDown();
+            }
+            var result = admin.get(path);
+            assertThat(result.statusCode()).isEqualTo(200);
+            assertThat(mapper.readTree(admin.write(path, "POST", body).body())).isEqualTo(mapper.readTree(result.body()));
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(1);
+        }
     }
 
     // 修改沿用原编号，独立读取及重复保存分别确认内容和修订。
@@ -531,8 +916,16 @@ class ApiDraftApiTests {
             assertThat(admin.write(PATH + "/" + id, "PUT", "{\"revision\":0,\"name\":\"修改不调用\",\"upstreamBaseUrl\":\"" + origin
                     + "\",\"upstreamPath\":\"/stock\"}").statusCode()).isEqualTo(200);
             assertThat(admin.get(PATH + "/" + id + "/edit").statusCode()).isEqualTo(200);
+            String publicationPath = PATH + "/" + id + "/publication";
+            assertProblem(admin.write(publicationPath, "POST", "{\"revision\":1}"), 422, "DRAFT_NOT_PUBLISHABLE");
+            assertThat(admin.write(PATH + "/" + id, "PUT", completeContent().put("upstreamBaseUrl", origin).put("revision", 1).toString()).statusCode()).isEqualTo(200);
+            assertThat(admin.write(publicationPath, "POST", "{\"revision\":2}").statusCode()).isEqualTo(200);
+            assertThat(admin.write(publicationPath, "POST", "{\"revision\":0}").statusCode()).isEqualTo(200);
+            assertThat(admin.get(publicationPath).statusCode()).isEqualTo(200);
             for (String base : java.util.List.of("https://example.invalid/", "http://10.0.0.1:1", "http://169.254.169.254", "http://[::1]:65535")) {
-                assertThat(admin.write(PATH, "POST", "{\"id\":\"" + UUID.randomUUID() + "\",\"name\":\"原点\",\"upstreamBaseUrl\":\"" + base + "\"}").statusCode()).as(base).isEqualTo(201);
+                String originId = UUID.randomUUID().toString();
+                assertThat(admin.write(PATH, "POST", completeContent().put("id", originId).put("upstreamBaseUrl", base).toString()).statusCode()).as(base).isEqualTo(201);
+                assertThat(admin.write(PATH + "/" + originId + "/publication", "POST", "{\"revision\":0}").statusCode()).as(base).isEqualTo(200);
             }
             for (String base : java.util.List.of("", "http://user:pass@example.com", "http://host/path", "http://host?x=1", "http://host#x", "ftp://host", "http://host:0", "http://host:65536", "http://host:", "http://host:abc", "http:///")) {
                 assertProblem(admin.write(PATH, "POST", "{\"id\":\"" + UUID.randomUUID() + "\",\"name\":\"原点\",\"upstreamBaseUrl\":\"" + base + "\"}"), 400, "VALIDATION_FAILED");

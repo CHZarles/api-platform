@@ -1,6 +1,6 @@
 # API Platform
 
-面向内部用户的独立 API 平台。本地实现包括内部登录、管理员开户、账号状态管理、密码重置与强制改密、管理员角色授予与撤销，以及 API 草稿的首次保存、重新查阅和未发布草稿修改。提交与验收状态见原 Issue。首版产品规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)。
+面向内部用户的独立 API 平台。本地实现包括内部登录、管理员开户、账号状态管理、密码重置与强制改密、管理员角色授予与撤销，以及 API 草稿的保存、修改、首次发布和版本查阅。提交与验收状态见原 Issue。首版产品规格见 [Issue #1](https://github.com/CHZarles/api-platform/issues/1)。
 
 从[本地启动与登录](#本地登录验证)开始。管理员操作见[开户](#网页开户与独立登录)、[禁用与重新启用](#网页禁用与重新启用)、[重置密码与强制改密](#网页重置密码与强制改密)、[授予与撤销管理员角色](#网页授予和撤销管理员角色)。
 
@@ -14,25 +14,25 @@
 
 每个事实只在一个页面定义。其他页面通过链接引用，不在新位置重新解释。
 
-[未发布草稿修改设计](docs/api-platform/ISSUE-4-DRAFT-DESIGN.md#未发布草稿修改)描述当前接线及拒绝旧修订覆盖的行为。[首次发布需求分析](docs/api-platform/PRODUCT_SCOPE.md#首次发布草稿的需求分析)中的发布、配置版本及调用闭环仍待实施。
+[未发布草稿修改设计](docs/api-platform/ISSUE-4-DRAFT-DESIGN.md#未发布草稿修改)描述当前接线及拒绝旧修订覆盖的行为。[首次发布设计](docs/api-platform/ISSUE-4-DRAFT-DESIGN.md#首次发布)包含版本快照、接口、事务、网页发布和结果恢复。发布时遇到草稿修订变化的行为见[已确认规则 P-Q1](docs/api-platform/PRODUCT_SCOPE.md#首次发布的并发确认)。
 
 | 文档 | 只负责 | 不负责 |
 | --- | --- | --- |
 | [产品范围](docs/api-platform/PRODUCT_SCOPE.md) | 用户、首版能力、用户可见限制和未决产品问题 | 表结构、接口字段、实现接线 |
 | [领域词汇表](docs/api-platform/GLOSSARY.md) | 术语及其固定含义 | 生命周期、状态码和物理字段 |
 | [内部身份领域模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [账号管理规则](docs/api-platform/IDENTITY-DOMAIN-MODEL.md#账号管理规则) | 概念关系、业务不变量和生命周期 | SQL、HTTP 细节、框架接线 |
-| [API 配置领域模型](docs/api-platform/API-DOMAIN-MODEL.md) | 草稿身份、可缺配置、内部修订及其与配置版本的区别 | 存储类型和传输格式 |
+| [API 配置领域模型](docs/api-platform/API-DOMAIN-MODEL.md) | 草稿、内部修订、平台 API 身份和版本快照 | 存储类型和传输格式 |
 | [架构决策记录](docs/api-platform/adr/) | 跨任务的决策、理由、代价和取代关系 | 当前接口字段、迁移脚本和测试结果 |
 | [内部身份数据库设计](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) | 字段、类型、约束、索引、事务和持久化映射 | 业务规则、HTTP 错误和 UI 文案 |
-| [API 配置数据库设计](docs/api-platform/API-DATABASE-DESIGN.md) | 草稿的迁移、映射、查询、修订条件更新和事务 | HTTP 契约和组件接线 |
+| [API 配置数据库设计](docs/api-platform/API-DATABASE-DESIGN.md) | 草稿与版本存储、修订条件更新、迁移与事务 | HTTP 契约和组件接线 |
 | [内部账号 HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) | 路径、输入输出、状态码、错误码、Cookie、CSRF 和页面恢复 | 数据库事务、领域概念定义 |
-| [API 配置管理 HTTP 接口](docs/api-platform/API-HTTP-API.md) | 草稿的创建、列表、详情、修改及错误恢复 | 数据库事务和组件接线 |
+| [API 配置管理 HTTP 接口](docs/api-platform/API-HTTP-API.md) | 草稿与首次发布的请求、结果和客户端恢复 | 数据库事务和组件接线 |
 | [Issue #2](https://github.com/CHZarles/api-platform/issues/2) · [Issue #3](https://github.com/CHZarles/api-platform/issues/3) · [Issue #4](https://github.com/CHZarles/api-platform/issues/4) | 任务范围、验收清单、当前状态和证据索引 | 可复用的领域或接口规则 |
 | [#2 实施设计](docs/api-platform/ISSUE-2-IMPLEMENTATION.md) | 共享登录、会话和开户的当前组件接线与调用顺序 | 重复的业务规则、契约、测试执行结果 |
 | [#3 切片 1 实施设计](docs/api-platform/ISSUE-3-SLICE-1-DESIGN.md) | 账号状态管理的当前组件接线、并发顺序和测试入口 | 切片验收状态、已实现的接口承诺 |
 | [#3 切片 2 实施设计](docs/api-platform/ISSUE-3-SLICE-2-DESIGN.md) | 密码重置与强制改密的当前组件接线、并发顺序和测试入口 | 切片验收状态、重复的业务和接口规则 |
 | [#3 切片 3 实施设计](docs/api-platform/ISSUE-3-SLICE-3-DESIGN.md) | 授予和撤销管理员角色的组件接线、事务时序和测试入口 | 切片验收状态、重复的业务和接口规则 |
-| [#4 草稿实施设计](docs/api-platform/ISSUE-4-DRAFT-DESIGN.md) | 首次保存、修改与核对的接线、时序和验收入口 | 切片验收状态、重复的业务和接口规则 |
+| [#4 草稿实施设计](docs/api-platform/ISSUE-4-DRAFT-DESIGN.md) | 保存、修改、发布与结果核对的前后端接线和时序 | 切片验收状态、重复的业务和接口规则 |
 | 测试代码 | 自动化断言和可执行行为 | 产品规则本身 |
 | [开发日志](CHANGELOG.md) | 按时间记录改动、验证、提交和部署状态 | 长期规则和完整设计 |
 
@@ -95,7 +95,7 @@ npm run test:e2e
 4. 已填写字段有格式错误时，按字段提示修正后手动保存。CSRF 恢复后仍需手动保存。保存结果未知时保留核对链接，只点击「重新核对」，不会自动重发创建。一次未查到不表示以后不会出现该记录。
 5. 详情读取失败时点击「重新读取草稿」。普通用户、待改密和失效身份不能查阅草稿。输入只保留在当前表单内存，未保存输入在刷新或退出后丢弃。
 
-首次创建始终只插入，不覆盖已有编号；已有草稿使用下方的修改入口。保存和读取不访问上游，不提供发布、调用、凭证、删除或自动保存。[HTTP 契约](docs/api-platform/API-HTTP-API.md) · [浏览器验收](frontend/e2e/api-drafts.spec.ts)。Issue #4 的发布和调用闭环仍待实施。
+首次创建始终只插入，不覆盖已有编号；已有草稿使用下方的修改入口。保存和读取不访问上游。网页发布见下文，调用、凭证、删除或自动保存尚未提供。[HTTP 契约](docs/api-platform/API-HTTP-API.md) · [浏览器验收](frontend/e2e/api-drafts.spec.ts)。Issue #4 的目录、Key 和调用闭环仍待实施。
 
 ### 修改未发布的 API 草稿
 
@@ -106,6 +106,16 @@ npm run test:e2e
 5. CSRF 恢复后等待主动保存。失效、撤权或待改密身份不能继续操作，输入会清除。恢复管理员资格后重新读取，不自动恢复旧输入或修改请求。
 
 本次升级由 Flyway V7 为草稿增加内部修订，旧草稿初始为 0，不改变内容。内部修订用于拒绝旧页面覆盖，不是发布版本。部署先更新后端，再更新前端；原创建和详情响应保持兼容。[迁移与事务](docs/api-platform/API-DATABASE-DESIGN.md#未发布草稿修改) · [编辑契约](docs/api-platform/API-HTTP-API.md#未发布草稿修改)。
+
+### 网页首次发布与结果查看
+
+1. 正常管理员打开已保存草稿详情，等待来源和发布状态读取完成，再点击“首次发布检查”。核对来源编号、已保存修订和配置。编辑表单中的未保存输入须先手动保存。
+2. 点击“首次发布”。不完整配置会列出字段问题，点击“修改来源草稿”补齐并保存，再主动发布。别人已保存新修订时，重新读取并核对后才能再次主动发布。
+3. 成功后查看来源编号、来源修订、API 编号、版本号和完整生效配置。超时会区分默认值与显式配置。刷新或复制结果地址只读取同一来源的版本，不重发发布，也不访问上游。
+4. 发布回执未知时，只按原来源读取核对。未查到或读取失败时可手动重读，不能据此断言原请求未提交。重新查看已保存配置后，可由管理员主动发起新操作。CSRF 恢复后也须等待主动发布。
+5. 已发布来源只读，可进入配置版本页。身份失效或失权会清除配置和输入；恢复身份后重新读取。发布状态读取失败时不会开放写入。
+
+Flyway V8 只新增版本表，保留旧草稿、修订、账号和会话。部署时先更新后端，再更新前端。所有管理写入须进入新后端，旧 V7 后端不能接管已形成版本后的草稿写入。新页面连接缺少发布接口的旧后端不会启用发布；若旧服务返回身份拒绝，页面按原身份契约清页并回登录。调用地址、目录、Key 与实际调用尚未提供。[迁移与冻结规则](docs/api-platform/API-DATABASE-DESIGN.md#首次发布) · [发布契约](docs/api-platform/API-HTTP-API.md#首次发布)
 
 ### 网页禁用与重新启用
 
@@ -271,7 +281,7 @@ export TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock
 
 HTTP 契约测试为登录、会话、开户、账号状态、密码、角色管理和 API 草稿生成脱敏示例。片段写入 `backend/target/generated-snippets/`，HTML 写入 `backend/target/classes/static/docs/index.html` 并随 JAR 打包。运行 JAR 后，打开 `http://127.0.0.1:8080/docs/`。通过本地 Vite 访问时，使用前端地址下的 `/docs/`。参见 [JAR 启动步骤](#浏览器重开与重复部署)和[构建规则](docs/api-platform/adr/0021-test-generated-api-docs.md)。
 
-身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`、切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d`、切片 2 基线 `6d8f589d699291ef44119beabdbbc7163892a798`、V5 基线 `52c6e8664284e260b5e857c8eb9827acb8de5353` 和 V6 基线 `4642b505fdfe9853e45eb6bc0f3c92affc343ef6`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证升级到 V7、原身份及期限保持，以及禁用、角色变化与重置撤销会话。V6 基线另用真实旧服务写入草稿，验证迁移后内容不变、修订从 0 开始且首次修改推进到 1。
+身份 HTTP 验收包含[真实旧版本 Cookie 迁移测试](backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)，Git 检出须包含 #2 基线 `98b1144a3e97f5a6cbcbee4b9699858bf3c8d361`、切片 1 基线 `43220fee5f796af1d31db22bcca5e53ecd63682d`、切片 2 基线 `6d8f589d699291ef44119beabdbbc7163892a798`、V5 基线 `52c6e8664284e260b5e857c8eb9827acb8de5353`、V6 基线 `4642b505fdfe9853e45eb6bc0f3c92affc343ef6` 和 V7 基线 `7b83d5fa84806400d101dc2ba9e00c3c139d3cdc`。可用 `git cat-file -e <提交>^{commit}` 检查。CI 使用完整 Git 历史，浅克隆需先补齐历史。测试分别在临时目录构建旧应用，再用同库验证升级到 V8、原身份及期限保持，以及禁用、角色变化与重置撤销会话。V6 草稿升级后内容不变、内部修订从 0 开始；V7 旧服务先保存非零修订，升级后保持原内容与修订，再补齐、发布、读取版本，并验证原 PUT 拒绝改写冻结来源。
 
 1. 编码前用一个具体场景走通用户操作、输入输出、状态变化和失败恢复，并确认能写出可执行断言。
 2. 实现中发现设计遗漏时，先更新权威规则和对应断言，再同步代码。

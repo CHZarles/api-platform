@@ -4,6 +4,8 @@
 
 首次创建的接线与恢复见下文，修改特有的修订、事务和页面恢复见[未发布草稿修改](#未发布草稿修改)。实际执行及交付状态由开发日志和 Issue 持有。
 
+[首次发布](#首次发布)以已交付的草稿修改能力为前提。网页通过后端接口按来源编号发布与读取。
+
 ## 记录与编号选择
 
 | 比较项 | 备选 | 本步采用 |
@@ -190,3 +192,99 @@ sequenceDiagram
 | E-A10 | 回归创建、同名、分页、刷新、创建未知回执与原账号/会话流程。旧前端连接新后端实际创建、刷新和核对仍可用，GET/POST 响应没有额外修订字段；新前端连接旧后端时编辑不可用且不发送 PUT，不猜测修订。编辑读取、字段错误、修改成功、冲突及未知结果 REST Docs 由已断言交互生成；正式 JAR 文档含这些操作且脱敏。 |
 
 具体入口为 [ApiDraftApiTests](../../backend/src/test/java/platform/identity/ApiDraftApiTests.java)、[apiDrafts.test.tsx](../../frontend/src/apiDrafts.test.tsx)、[ApiDraftManagement.test.tsx](../../frontend/src/ApiDraftManagement.test.tsx)、[api-drafts.spec.ts](../../frontend/e2e/api-drafts.spec.ts) 和 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)。`AccountStatusTestFaults` 识别 `api-draft-update` 事务，并在真实 UPDATE 后注入回滚故障，夹具不进入生产 JAR。先定向验证新行为，再运行必要的原功能回归。执行结果写开发日志与 Issue，本节不维护通过状态。
+
+## 首次发布
+
+管理员在网页核对已保存配置，主动生成一个不可变版本，并按来源编号读取。前提为 V7 已有的手动保存、修订检查、管理事务和会话。此处范围限于管理侧发布与读取。目录、Key、调用入口及与调用记录的关联另行交付。[P-R1 至 P-R11](PRODUCT_SCOPE.md#首次发布草稿的需求分析) · [来源与版本身份](API-DOMAIN-MODEL.md#首次发布)
+
+### 版本记录与组件职责
+
+方案保留原草稿表，新增一张版本表。版本行同时保存来源编号、来源修订和配置快照，用来源唯一约束处理首次发布，用平台 API 编号和版本号识别版本。另一种方案先建平台 API 主表，再插入版本、更新生效指针；对于本步唯一可读的版本，主表与指针会引入第二个写入点。选择只新增版本表。等需要切换生效版本时再决定主表与指针的维护方式。[版本列、索引与写入次序](API-DATABASE-DESIGN.md#首次发布)
+
+| 后端位置与签名 | 数据与责任 |
+| --- | --- |
+| `DraftModels.PublishCommand(long revision)` | 严格解析发布正文，只接受正在查阅的修订。尚无版本时按已确认 [P-Q1](PRODUCT_SCOPE.md#首次发布的并发确认) 拒绝过时修订；已有版本时返回原结果。 |
+| `DraftValidation.forPublication(DraftContent saved, List<FieldError> errors)` | 纯函数返回 `PublishableContent`，失败时返回空值并填充字段错误列表。复用原文本、原点、路径和示例格式判断，再检查发布必填、位置、重名。输入取自锁内草稿。发布配置包含只读的完整查询字段列表、有效超时及来源标记。每行由 `PublishedInputField` 持有完整值，`required` 使用原始布尔类型。 |
+| `PublishedVersion(UUID apiId, int versionNumber, UUID sourceDraftId, long sourceRevision, PublishableContent configuration)` | 不可变读模型，快照构造时复制字段列表，保留示例字符串。插入回执与结果查阅使用同一模型。原 `DraftDetail` 只描述来源。 |
+| `ApiDraftService.publish(actor, expiresAt, UUID sourceDraftId, PublishCommand command)` | 在现有管理锁内读取、验证并插入。局部 `PublishResult` 区分 `Published(version)`、`InvalidContent(errors)`、未找到、修订冲突、确定回滚、结果未知。重复请求返回 `Published`。权限拒绝沿用 `ManagementAuthority.Rejected` 处理链。将草稿已保存字段读为 `DraftContent`，修改服务在同锁内执行冻结检查。 |
+| `ApiDraftService.findPublication(UUID sourceDraftId)` | 单次主库查询返回 `PublicationRead(sourceExists, version)`，区分版本、无来源或尚未见版本。读事务或快照解码故障独立归为读取失败。读取只解码持久化快照，不重做发布检查或超时默认值计算。服务不依赖 HTTP 客户端、DNS 或后台任务。 |
+| `ApiDraftController.publish(id, request, actor)`、`publication(id, request)` | 在现有控制器映射两个操作，沿用安全过滤器、身份异常映射和请求号。区分命令格式错误与已保存内容达不到发布门槛。对外错误和响应以 [HTTP 契约](API-HTTP-API.md#首次发布)为准。 |
+
+### 前端组件
+
+| 位置与签名 | 数据与责任 |
+| --- | --- |
+| `auth.ts` 的 `AuthError`、`apiRequest` | 为错误对象增加 HTTP 状态，`apiRequest` 从实际响应传入。保留原 `problem` 和现有调用方式，兼容仅传 `problem` 的构造；没有状态的错误在新发布流程中不能作为已知拒绝。正文解析失败仍作为未识别错误。原身份及其他管理流程不在此处改写分类。 |
+| `apiDrafts.ts` 的 `publishDraft(id, revision, csrf)`、`getPublication(id)` | 返回经解析的 `PublishedVersion`。复用 `apiRequest(...,200)`，错误按 [HTTP 状态与错误码契约](API-HTTP-API.md#客户端恢复)分类。核对来源 UUID、有效 API 编号、版本号、来源修订、完整配置和超时标记；只接受与来源相符的回执。已有版本的来源修订允许与本次请求不同。对成功响应的格式错误，写操作进入未知核对，读操作进入读失败。 |
+| `ApiDraftManagement` | 在现有 `Page` 联合类型中增加发布检查及结果视图；沿用 `generation`、`request` 和同步 `submitting`。来源与发布状态作为一次页面加载，分配一个请求序号，顺序读取并分别保存结果，不为第二次 GET 递增序号。过期、失权、切换身份或换页使整次加载的旧回调失效。 |
+
+### 页面与后端事务顺序
+
+新列表展示“来源草稿”、名称和完整编号，列表的旧 `DRAFT` 值只标明记录种类。普通详情、编辑页及发布检查页共用来源与发布状态加载流程，包括直接打开、刷新及浏览器返回。先读取来源，普通详情用原详情 GET，编辑页和发布检查页用编辑 GET；来源成功后再 GET 发布结果。加载期间禁止修改保存与发布。只有来源读取成功且发布状态明确为 `404 DRAFT_NOT_PUBLISHED`，才允许编辑或发布检查中的后续操作；写按钮还须满足 CSRF 和现有忙碌限制。
+
+已查到版本时，展示“已形成配置版本 1”和结果链接，来源只读。状态读取失败时仍能查看成功读取的来源，只提供重读状态；不能仅凭编辑 GET 成功或已取得 CSRF 启用发布。任一读取返回契约内的身份拒绝，立即清除整页配置及输入，停止剩余加载并进入现有身份恢复，不能保留另一读取的成功数据。重读沿用同一加载流程，旧请求不能覆盖新页。修改结果未知的旧核对入口仍可从编辑 GET 查看当前来源，重新编辑前须查询发布结果。迟到的 PUT 若收到 `DRAFT_ALREADY_PUBLISHED`，撤下保存操作并引导查看版本。
+
+`/#/drafts/{id}/publish` 通过上述加载流程后展示已保存内容及修订，发布只取这份基线。编辑表单中的未保存输入必须先主动保存，再从详情进入发布。发送前保留 `/#/drafts/{id}/publication` 地址并同步标记提交中。地址写入失败则本次不发请求。该结果地址可直接复制，刷新或返回时只 GET。结果页显示完整来源编号、来源修订、API 编号、版本号、生效配置及超时来源。
+
+```mermaid
+sequenceDiagram
+    actor Admin as 管理员
+    participant Page as 管理页面
+    participant API as 草稿服务
+    participant DB as PostgreSQL
+    Admin->>Page: 打开或刷新发布检查页
+    Page->>API: GET 来源的编辑基线
+    API-->>Page: 已保存内容及修订
+    Page->>API: GET 来源的发布结果
+    API-->>Page: 404 DRAFT_NOT_PUBLISHED
+    Note over Page: 两次读取共用一次加载序号，全部检查通过才启用发布
+    Admin->>Page: 核对已保存配置并主动发布
+    Page->>API: POST 来源编号和已查看修订
+    API->>DB: 开事务，取得管理锁并复核权限
+    API->>DB: 按来源查询首次版本
+    alt 已有版本
+        DB-->>API: 返回已保存快照
+    else 尚无版本
+        API->>DB: 读来源内容和修订
+        API->>API: 核对修订（P-Q1）及发布门槛
+        opt 检查通过
+            API->>DB: 插入唯一版本快照
+        end
+    end
+    API->>DB: 结束事务并释放锁
+    alt 已提交版本且回执有效
+        API-->>Page: 200 和同一版本
+    else 明确拒绝或确认回滚
+        API-->>Page: 拒绝原因或本次未完成
+    else 提交或回执未知
+        Page-->>Admin: 保留来源编号，提示结果未知
+    end
+    Page->>API: 核对或刷新时 GET 原来源的发布结果
+    API->>DB: 只读查询已提交版本
+    API-->>Page: 同一版本、本次未查到或读取失败
+```
+
+字段拒绝回到发布检查，列出字段和行号，提供“修改来源草稿”。管理员主动保存后再发布。尚无版本的修订冲突按 P-Q1 要求重新查看并主动发布。确认回滚只允许手动重提。CSRF 被拒绝则先恢复令牌，清除上次提示并等待下一次主动点击。会话、账号读取失败且确认请求未进入发布事务，提示恢复读取后再操作。失权时清除配置和输入，身份恢复后重新读。
+
+响应中断、未知状态或回执无效时，只 GET 一次。若读到版本则显示“此来源已有配置版本 1”，无需推断哪次点击创建了它。读到尚无版本时允许手动重读；读失败显示失败，原编号及核对链接保留。管理员可主动回到发布检查重新查看已保存配置并发起新操作。刷新、令牌恢复、读到 404 及离开结果页都不会触发 POST 或 PUT。
+
+### 验收数据与测试入口
+
+后端断言由 [ApiDraftApiTests](../../backend/src/test/java/platform/identity/ApiDraftApiTests.java) 的真实 HTTP、PostgreSQL、Cookie 与受控时钟夹具执行，发布检查的不可保存输入由 [DraftValidationTests](../../backend/src/test/java/platform/api/draft/DraftValidationTests.java) 验证。[旧应用兼容测试](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)覆盖升级。执行结果由开发日志与 Issue 持有。
+
+下表保留完整行为的验收数据。前端传输和页面断言由 [apiDrafts.test.tsx](../../frontend/src/apiDrafts.test.tsx)、[ApiDraftManagement.test.tsx](../../frontend/src/ApiDraftManagement.test.tsx) 执行，真实服务的发布及原草稿流程由 [api-drafts.spec.ts](../../frontend/e2e/api-drafts.spec.ts) 执行。组件模拟结果与真实浏览器结果分别记录在开发日志与 Issue。
+
+| 需求 | 数据、入口与可观察结果 |
+| --- | --- |
+| P-A1 | 真实浏览器在原编号补入固定 GET、`NONE` 及显式 `[]` 后保存并主动发布。HTTP 断言 POST 与独立 GET 的来源、修订、API 编号、版本 1 和配置相同；刷新结果地址只发 GET，另一管理员可读。 |
+| P-A2 | 两份同名不同 ID 来源，一份仅名称，一份完整。验证所有缺项（含缺 `inputFields`）的定位、版本数为零且草稿及修订未变；完整者省略说明和示例仍成功。缺名称、非法原点或模板不能经当前写入口保存，保留保存拒绝断言，并用内存 `DraftContent` 单测发布检查，避免伪造合法 HTTP 前置。 |
+| P-A3 | `[]` 成功，`[{}]` 定位四个成员；`PATH`、`BODY` 定位行位置，两个 `QUERY warehouse` 定位后行名称。五种基本类型、`required:false`、字段顺序、非匹配示例、含大数和空白的 JSON 源文均按约定读回。 |
+| P-A4 | 从部分配置得到 422，原编号手动 PUT 后刷新再发布。仅在表单修改时没有发布按钮或隐式 PUT。交错测试分别暂停两个写事务：PUT 先提交时按 P-Q1 拒绝旧基线、重读后主动发布；发布先提交时，带旧或当前修订的 PUT 均 409，两个 GET 读取各自冻结内容。另用上限修订验证 PUT 上限与可首次发布。 |
+| P-A5 | 不同管理员并行 POST，同一来源返回相同结果，主库仅一行。带旧合法修订重试返回同一结果；重试及冻结后 PUT 前后逐项核对持久化快照。另一个同名来源产生独立 API。组件同步双击只发一次 POST。 |
+| P-A6 | 扩展已有事务故障夹具识别 `api-draft-publish`。分别在开事务前失败、INSERT 后回滚、提交确认丢失、真实提交回执丢失。区分确定失败与未知，验证版本数及来源未变。暂停提交时 GET 得到 `DRAFT_NOT_PUBLISHED`，放行再读到原版本。浏览器丢弃真实 200 后只 GET，后续手动首次发布仍只有一行。客户端补 POST `500 CSRF_TOKEN_INVALID`、错误状态缺失及错误正文无效用例，均进入未知核对，不宣称确认未发布，不刷新令牌后重发。 |
+| P-A7 | 经有效会话、适当 CSRF 验证匿名、普通、待改密、到期、禁用、撤权与重置；先过过滤器后在管理锁前撤权的请求不写入。反向顺序已提交版本由第二管理员可读。重复发布已有版本也须鉴权。组件验证 CSRF 恢复只等主动提交、受限身份清页和跨身份迟到响应。成组加载分别覆盖来源读取被拒、来源成功后发布状态读取被拒；两者均清除整页数据，前者不继续请求发布状态。延迟旧页响应后切页或换身份，旧响应不能恢复数据或写按钮。 |
+| P-A8 | 已有版本时让真实主库读取受控失败，HTTP 应为 503；新页禁用写入，手动 GET 恢复为同一结果。区分来源不存在、当次无版本、非契约 404 及故障。客户端补 `503 DRAFT_NOT_PUBLISHED`、`404` 配未知错误码及无效正文，均按读取失败，不能开放写入。普通用户读同一编号得到身份拒绝。组件覆盖直达及刷新发布检查页，来源读取成功但发布状态未完成或失败时，发布不可用且不发送 POST；只有契约内的未见版本结果可启用主动发布。 |
+| P-A9 | 未填、显式 30、1、120 秒分别验证生效值和 `timeoutDefaulted`，来源未填仍为空。使用已有 URI 语法用例覆盖 HTTPS、本地、内网、元数据原点及离线目标。用本地计数上游先探测夹具后清零，发布成功、拒绝、重试和结果读取后的计数均为零。 |
+| P-A10 | [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java)用冻结 V7 应用实际登录签发旧 Cookie，并保存仅名称、同名、显式空字段、部分行、大数示例及非零修订。升级新库结构后用同一 Cookie 核对旧内容及修订、初始零版本，再完成首次发布。旧浏览器连接新后端，实际创建、列表、详情刷新、创建及修改丢回执核对、未发布编辑仍工作；已冻结来源的旧详情与编辑 GET 仍可读，旧 PUT 被拒且版本不变。新页连接缺少发布接口的旧后端，分别从详情进入、直接打开及刷新发布检查页，即使编辑 GET 和 CSRF 均成功，也不能启用发布或发送 POST。读取故障只提供手动重读；旧服务若返回契约内身份拒绝，则按现有身份恢复清页并回登录，不将其当作未发布。回归原账号及管理请求的错误处理、期限、CSRF、退出及旧修订保存。 |
+
+REST Docs 从已断言的 HTTP 交互生成首次及重复发布 200、结果 GET、未见版本 404、字段 422、过时修订拒绝、冻结后 PUT 409、确认回滚、提交未知及读取失败示例。打包文档引用这些片段，Cookie、会话和 CSRF 在生成前脱敏。[ADR-0021](adr/0021-test-generated-api-docs.md) · [构建与浏览器复验入口](../../README.md#本地登录验证)

@@ -102,11 +102,65 @@ public class ApiDraftController {
         if (result instanceof ApiDraftService.Updated updated) return ResponseEntity.ok(updated.detail());
         return switch (((ApiDraftService.UpdateRejected) result).failure()) {
             case NOT_FOUND -> error(404, "DRAFT_NOT_FOUND", "本次未查到此编号的草稿。", request);
+            case ALREADY_PUBLISHED -> error(409, "DRAFT_ALREADY_PUBLISHED", "此来源已形成配置版本，无法继续修改。", request);
             case CONFLICT -> error(409, "DRAFT_REVISION_CONFLICT", "草稿已被修改，请重新读取后再保存。", request);
             case REVISION_LIMIT -> error(409, "DRAFT_REVISION_LIMIT", "草稿修订已达上限，无法继续修改。", request);
             case ROLLED_BACK -> error(503, "DRAFT_UPDATE_FAILED", "本次修改未保存，请稍后重试。", request);
             case OUTCOME_UNKNOWN -> error(503, "DRAFT_UPDATE_OUTCOME_UNKNOWN", "暂时无法确认此次修改，请按编号核对当前内容。", request);
         };
+    }
+
+    // 发布命令沿用草稿写入边界，保存内容的发布门槛在事务内检查。
+    @PostMapping(PATH + "/{id}/publication")
+    ResponseEntity<?> publish(@PathVariable String id, HttpServletRequest request,
+                              @AuthenticationPrincipal SessionPrincipal actor) throws IOException {
+        if (!DraftValidation.isId(id) || !request.getParameterMap().isEmpty()) return invalid(request);
+        if (!isJson(request.getContentType())) return error(415, "UNSUPPORTED_MEDIA_TYPE", "请求内容类型有误。", request);
+        byte[] bytes = request.getInputStream().readNBytes(DraftValidation.MAX_BYTES + 1);
+        if (bytes.length > DraftValidation.MAX_BYTES) return error(413, "DRAFT_BODY_TOO_LARGE", "请求正文超出大小限制。", request);
+        JsonNode body;
+        try {
+            body = DraftValidation.readBody(StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString());
+        } catch (JacksonException | CharacterCodingException failure) {
+            return invalid(request);
+        }
+        if (body == null || !body.isObject()) return invalid(request);
+        var errors = new ArrayList<ErrorResponses.FieldError>();
+        var command = DraftValidation.validatePublish(body, errors);
+        if (!errors.isEmpty()) return ResponseEntity.badRequest().body(new ErrorResponses.ValidationErrorResponse(
+                "VALIDATION_FAILED", "请检查发布命令。", ErrorResponses.requestId(request), errors));
+        long started = System.nanoTime();
+        var result = drafts.publish(actor, (Instant) request.getAttribute("expiresAt"), UUID.fromString(id), command);
+        String outcome = result instanceof ApiDraftService.Published ? "PUBLISHED" : result instanceof ApiDraftService.InvalidContent
+                ? "NOT_PUBLISHABLE" : ((ApiDraftService.PublishRejected) result).failure().name();
+        LOGGER.info("API_DRAFT_PUBLISH_{} request_id={} route={} actor_id={} draft_id={} duration_ms={}", outcome,
+                ErrorResponses.requestId(request), PATH + "/{id}/publication", actor.getUserId(), id,
+                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
+        if (result instanceof ApiDraftService.Published published) return ResponseEntity.ok(published.version());
+        if (result instanceof ApiDraftService.InvalidContent rejected) return ResponseEntity.unprocessableContent().body(
+                new ErrorResponses.ValidationErrorResponse("DRAFT_NOT_PUBLISHABLE", "请补齐草稿并保存后再发布。",
+                        ErrorResponses.requestId(request), rejected.errors()));
+        return switch (((ApiDraftService.PublishRejected) result).failure()) {
+            case NOT_FOUND -> error(404, "DRAFT_NOT_FOUND", "本次未查到此编号的草稿。", request);
+            case CONFLICT -> error(409, "DRAFT_REVISION_CONFLICT", "草稿已修改，请重新查看已保存内容后再发布。", request);
+            case ROLLED_BACK -> error(503, "DRAFT_PUBLISH_FAILED", "本次未发布，请稍后重试。", request);
+            case OUTCOME_UNKNOWN -> error(503, "DRAFT_PUBLISH_OUTCOME_UNKNOWN", "暂时无法确认此次发布，请按来源编号核对。", request);
+        };
+    }
+
+    // 发布结果只读主库快照，不触发发布或上游访问。
+    @GetMapping(PATH + "/{id}/publication")
+    ResponseEntity<?> publication(@PathVariable String id, HttpServletRequest request) {
+        if (!DraftValidation.isId(id) || !request.getParameterMap().isEmpty()) return invalid(request);
+        try {
+            var result = drafts.findPublication(UUID.fromString(id));
+            if (!result.sourceExists()) return error(404, "DRAFT_NOT_FOUND", "本次未查到此编号的草稿。", request);
+            return result.version() == null ? error(404, "DRAFT_NOT_PUBLISHED", "本次尚未查到配置版本。", request)
+                    : ResponseEntity.ok(result.version());
+        } catch (DataAccessException | PersistenceException | TransactionException failure) {
+            return error(503, "DRAFT_PUBLICATION_READ_FAILED", "暂时无法读取配置版本，请重试。", request);
+        }
     }
 
     // 编辑读取单独携带修订，旧详情和创建回执保持原契约。
