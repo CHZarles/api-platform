@@ -3,14 +3,14 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
 import type { DraftDetail } from './apiDrafts'
-import type { Identity } from './auth'
+import { AuthError, type Identity } from './auth'
 
 const id = '8836246c-f58c-4c17-bd79-a3ab963c9383'
 const identity: Identity = { user: { id: '1', username: 'admin', role: 'ADMIN' }, expiresAt: '2026-12-09T00:00:00Z', mustChangePassword: false }
 const secondId = 'c7553ff1-950a-4649-88f9-c6ca58352157'
 const token = { headerName: 'X-CSRF-TOKEN', token: 'test-token' }
 const draft: DraftDetail = { id, name: '库存查询', status: 'DRAFT' }
-const problem = (code: string, status = 503) => Response.json({ code, message: code }, { status })
+const problem = (code: string, status = 503) => Response.json({ code, message: code, request_id: 'test-request' }, { status })
 
 function deferred() {
   let resolve: (response: Response) => void = () => { throw new Error('Not initialized') }
@@ -18,13 +18,14 @@ function deferred() {
   return { promise, resolve }
 }
 
-function setup(hash: string, handler: (path: string, options?: RequestInit) => Promise<Response>, current = identity) {
+function setup(hash: string, handler: (path: string, options?: RequestInit) => Promise<Response>, current = identity, publication = false) {
   window.history.replaceState(null, '', `/${hash}`)
   const drafts = vi.fn(handler)
   const fetchMock = vi.fn((path: string, options?: RequestInit) => {
     if (path === '/api/auth/me') return Promise.resolve(Response.json(current))
     if (path === '/api/auth/csrf') return Promise.resolve(Response.json(token))
     if (path === '/api/admin/users') return Promise.resolve(Response.json({ users: [] }))
+    if (path.endsWith('/publication') && !publication) return Promise.resolve(problem('DRAFT_NOT_PUBLISHED', 404))
     return drafts(path, options)
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -41,6 +42,309 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.history.replaceState(null, '', '/')
+})
+
+test('直接打开发布检查必须先读来源和明确未发布状态，只手动发布已保存修订', async () => {
+  const complete = { ...draft, method: 'GET', upstreamBaseUrl: 'http://127.0.0.1:18082', upstreamPath: '/stock', inputFields: [], upstreamAuth: 'NONE' }
+  const version = { apiId: secondId, versionNumber: 1, sourceDraftId: id, sourceRevision: 2, configuration: { ...complete, id: undefined, status: undefined, timeoutSeconds: 30, timeoutDefaulted: true } }
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (path.endsWith('/edit')) return Response.json({ draft: complete, revision: 2 })
+    if (!options) return problem('DRAFT_NOT_PUBLISHED', 404)
+    expect(window.location.hash).toBe(`#/drafts/${id}/publication`)
+    expect(JSON.parse(String(options.body))).toEqual({ revision: 2 })
+    return Response.json(version)
+  }, identity, true)
+  await screen.findByRole('heading', { name: '首次发布检查' })
+  await user.click(await screen.findByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(screen.getByText(secondId)).toBeTruthy()
+  expect(screen.getByText('30 秒（默认值）')).toBeTruthy()
+  expect(drafts.mock.calls.map(([path, options]) => [path, options?.method ?? 'GET'])).toEqual([
+    [`/api/admin/api-drafts/${id}/edit`, 'GET'], [`/api/admin/api-drafts/${id}/publication`, 'GET'], [`/api/admin/api-drafts/${id}/publication`, 'POST'],
+  ])
+})
+
+const published = {
+  apiId: secondId, versionNumber: 1, sourceDraftId: id, sourceRevision: 2,
+  configuration: { name: draft.name, method: 'GET', upstreamBaseUrl: 'http://127.0.0.1:18082', upstreamPath: '/stock',
+    inputFields: [], upstreamAuth: 'NONE', timeoutSeconds: 30, timeoutDefaulted: true },
+}
+
+test.each(['detail', 'edit', 'publish'])('已有版本的来源只读，不能按旧 DRAFT 状态编辑或发布：%s', async mode => {
+  const { drafts } = setup(`#/drafts/${id}${mode === 'detail' ? '' : `/${mode}`}`, async path => path.endsWith('/publication')
+    ? Response.json(published) : Response.json(mode === 'detail' ? draft : { draft, revision: 2 }), identity, true)
+  await screen.findByText('此来源已有配置版本 1')
+  expect(screen.getByRole('link', { name: '查看配置版本' }).getAttribute('href')).toBe(`#/drafts/${id}/publication`)
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  expect(screen.queryByRole('link', { name: '修改草稿' })).toBeNull()
+  const publish = screen.queryByRole<HTMLButtonElement>('button', { name: '首次发布' })
+  if (publish) expect(publish.disabled).toBe(true)
+  expect(drafts.mock.calls.every(([, options]) => !options)).toBe(true)
+})
+
+test.each(['detail', 'edit', 'publish'])('未知发布读取保留已读来源并禁止写入：%s', async mode => {
+  const { drafts } = setup(`#/drafts/${id}${mode === 'detail' ? '' : `/${mode}`}`, async path => path.endsWith('/publication')
+    ? problem('DRAFT_NOT_PUBLISHED', 503) : Response.json(mode === 'detail' ? draft : { draft, revision: 2 }), identity, true)
+  await screen.findByText('暂时无法读取发布结果，请重新读取。当前来源只读。')
+  expect(screen.getByText(draft.name)).toBeTruthy()
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  expect(screen.queryByRole('link', { name: '修改草稿' })).toBeNull()
+  if (mode === 'publish') expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+  expect(drafts.mock.calls.every(([, options]) => !options)).toBe(true)
+})
+
+test.each([undefined, '', ' \t', 42])('未发布错误缺少有效请求编号时来源只读：%j', async requestId => {
+  const { drafts } = setup(`#/drafts/${id}/publish`, async path => path.endsWith('/publication')
+    ? Response.json({ code: 'DRAFT_NOT_PUBLISHED', message: '未发布', request_id: requestId }, { status: 404 })
+    : Response.json({ draft, revision: 2 }), identity, true)
+  await screen.findByText('暂时无法读取发布结果，请重新读取。当前来源只读。')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+  expect(screen.queryByRole('link', { name: '修改来源草稿' })).toBeNull()
+  expect(drafts.mock.calls.every(([, options]) => !options)).toBe(true)
+})
+
+test.each(['source', 'publication'])('成组读取任一身份拒绝清除整页并停止剩余加载：%s', async failed => {
+  const { drafts, fetchMock } = setup(`#/drafts/${id}/publish`, async path => failed === 'source' || path.endsWith('/publication')
+    ? problem('ADMIN_REQUIRED', 403) : Response.json({ draft, revision: 2 }), identity, true)
+  const initial = fetchMock.getMockImplementation()!
+  fetchMock.mockImplementation((path, options) => path === '/api/auth/me'
+    ? Promise.resolve(Response.json({ ...identity, user: { ...identity.user, role: 'USER' } })) : initial(path, options))
+  await waitFor(() => expect(drafts).toHaveBeenCalled())
+  await waitFor(() => expect(screen.queryByRole('heading', { name: '首次发布检查' })).toBeNull())
+  expect(screen.queryByText(draft.name)).toBeNull()
+  expect(screen.queryByLabelText('API 名称')).toBeNull()
+  expect(drafts.mock.calls.map(([path]) => path)).toEqual(failed === 'source' ? [`/api/admin/api-drafts/${id}/edit`]
+    : [`/api/admin/api-drafts/${id}/edit`, `/api/admin/api-drafts/${id}/publication`])
+})
+
+test.each([
+  [503, 'DRAFT_PUBLISH_OUTCOME_UNKNOWN'], [500, 'CSRF_TOKEN_INVALID'], [503, 'DRAFT_NOT_PUBLISHED'], [409, 'DRAFT_NOT_PUBLISHABLE'],
+])('发布非契约拒绝仅 GET 核对，不刷新令牌或重放：%s %s', async (status, code) => {
+  let posted = false
+  const { drafts, fetchMock, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) { posted = true; return problem(code, status) }
+    if (path.endsWith('/edit')) return Response.json({ draft, revision: 2 })
+    return posted ? Response.json(published) : problem('DRAFT_NOT_PUBLISHED', 404)
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(screen.getByText(/暂时无法确认此次发布/)).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([path]) => path === '/api/auth/csrf')).toHaveLength(1)
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  expect(drafts.mock.calls.filter(([path, options]) => path.endsWith('/publication') && !options)).toHaveLength(2)
+  expect(window.location.hash).toBe(`#/drafts/${id}/publication`)
+  await user.click(screen.getByRole('button', { name: '重新核对发布结果' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+})
+
+test.each(['absent', 'malformed', 'failed'])('结果未知读取 %s 后仅提供手动 GET，404 不自动发布', async result => {
+  let posted = false
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) { posted = true; throw new Error('receipt lost') }
+    if (path.endsWith('/edit')) return Response.json({ draft, revision: 2 })
+    return !posted || result === 'absent' ? problem('DRAFT_NOT_PUBLISHED', 404) : result === 'malformed' ? Response.json({}) : problem('DRAFT_PUBLICATION_READ_FAILED')
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText(result === 'absent' ? '本次尚未查到配置版本，请稍后重新核对。' : '暂时无法读取发布结果，请重试。')
+  expect(screen.queryByRole('button', { name: '首次发布' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: '重新核对发布结果' }))
+  await screen.findByText(result === 'absent' ? '本次尚未查到配置版本，请稍后重新核对。' : '暂时无法读取发布结果，请重试。')
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+})
+
+test('发布字段拒绝列出准确行号，保留来源基线并提供修改链接', async () => {
+  const { user } = setup(`#/drafts/${id}/publish`, async (path, options) => options
+    ? Response.json({ code: 'DRAFT_NOT_PUBLISHABLE', message: '补齐', request_id: 'test-request', errors: [{ field: 'inputFields[0].required', code: 'REQUIRED', message: '请选择此查询字段是否必填。' }] }, { status: 422 })
+    : path.endsWith('/edit') ? Response.json({ draft, revision: 2 }) : problem('DRAFT_NOT_PUBLISHED', 404), identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('inputFields[0].required：请选择此查询字段是否必填。')
+  expect(screen.getByRole('link', { name: '修改来源草稿' }).getAttribute('href')).toBe(`#/drafts/${id}/edit`)
+  expect(window.location.hash).toBe(`#/drafts/${id}/publish`)
+})
+
+test('P-Q1 拒绝旧修订后清除发布依据，重读新内容才可主动发布', async () => {
+  let revision = 2
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) {
+      if (revision === 2) { revision = 3; return problem('DRAFT_REVISION_CONFLICT', 409) }
+      return Response.json({ ...published, sourceRevision: 3 })
+    }
+    return path.endsWith('/edit') ? Response.json({ draft: { ...draft, name: `修订-${revision}` }, revision }) : problem('DRAFT_NOT_PUBLISHED', 404)
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('草稿已修改，请重新查看已保存内容后再发布。')
+  expect(screen.queryByText('修订-2')).toBeNull()
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+  await user.click(screen.getByRole('button', { name: '重新查看已保存内容' }))
+  await screen.findByText('修订-3')
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(drafts.mock.calls.filter(([, options]) => options).map(([, options]) => JSON.parse(String(options?.body)).revision)).toEqual([2, 3])
+})
+
+test.each(['SESSION_READ_FAILED', 'ACCOUNT_STATUS_READ_FAILED'])('发布前身份读取失败须手动重读来源和状态，恢复前禁止操作：%s', async code => {
+  const source = deferred()
+  const status = deferred()
+  let posts = 0
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) return ++posts === 1 ? problem(code) : Response.json({ ...published, sourceRevision: 3 })
+    if (path.endsWith('/edit')) return posts ? source.promise : Response.json({ draft, revision: 2 })
+    return posts ? status.promise : problem('DRAFT_NOT_PUBLISHED', 404)
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('本次发布未完成，请恢复读取后手动发布。')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+  expect(screen.queryByText(draft.name)).toBeNull()
+  expect(drafts.mock.calls).toHaveLength(3)
+  await user.click(screen.getByRole('button', { name: '重新查看已保存内容' }))
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+  await act(async () => source.resolve(Response.json({ draft: { ...draft, name: '恢复读取的新内容' }, revision: 3 })))
+  await screen.findByText('恢复读取的新内容')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+  expect(posts).toBe(1)
+  await act(async () => status.resolve(problem('DRAFT_NOT_PUBLISHED', 404)))
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  expect(posts).toBe(1)
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(drafts.mock.calls.filter(([, options]) => options).map(([, options]) => JSON.parse(String(options?.body)).revision)).toEqual([2, 3])
+})
+
+test('确认发布回滚保留已读基线，只允许手动重提', async () => {
+  let posts = 0
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) return ++posts === 1 ? problem('DRAFT_PUBLISH_FAILED') : Response.json(published)
+    return path.endsWith('/edit') ? Response.json({ draft, revision: 2 }) : problem('DRAFT_NOT_PUBLISHED', 404)
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('本次发布未完成，请恢复读取后手动发布。')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false)
+  expect(posts).toBe(1)
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(drafts.mock.calls.filter(([, options]) => !options)).toHaveLength(2)
+})
+
+test('发布 CSRF 403 恢复后等待手动提交，沿用修订并清除旧提示', async () => {
+  let posts = 0
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) return ++posts === 1 ? problem('CSRF_TOKEN_INVALID', 403) : Response.json(published)
+    return path.endsWith('/edit') ? Response.json({ draft, revision: 2 }) : problem('DRAFT_NOT_PUBLISHED', 404)
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('页面验证信息已更新或待重试获取，请手动发布。')
+  expect(posts).toBe(1)
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(screen.queryByText('页面验证信息已更新，请重新提交')).toBeNull()
+  expect(drafts.mock.calls.filter(([, options]) => options).map(([, options]) => JSON.parse(String(options?.body)).revision)).toEqual([2, 2])
+})
+
+test('旧页发布状态响应不能复活编辑入口', async () => {
+  const pending = deferred()
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async path => path.endsWith('/edit') ? Response.json({ draft, revision: 2 }) : pending.promise, identity, true)
+  await screen.findByText(draft.name)
+  await user.click(screen.getByRole('link', { name: '新建 API 草稿' }))
+  await screen.findByLabelText('API 名称')
+  await act(async () => pending.resolve(problem('DRAFT_NOT_PUBLISHED', 404)))
+  expect(screen.queryByRole('button', { name: '首次发布' })).toBeNull()
+  expect(drafts.mock.calls.every(([, options]) => !options)).toBe(true)
+})
+
+test('迟到修改遇到冻结 409 停止保存并提供版本入口', async () => {
+  const { drafts, user } = setup(`#/drafts/${id}/edit`, async (_, options) => options
+    ? problem('DRAFT_ALREADY_PUBLISHED', 409) : Response.json({ draft, revision: 2 }))
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '未保存输入')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByText('此来源已形成配置版本，不能继续修改。')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存草稿' }).disabled).toBe(true)
+  expect(screen.getByRole('link', { name: '查看配置版本' }).getAttribute('href')).toBe(`#/drafts/${id}/publication`)
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+})
+
+test.each(['missing-status', 'invalid-errors', 'invalid-entry', 'invalid-json', 'missing-request-id', 'blank-request-id', 'missing-field-code', 'invalid-field-code'])('发布拒绝正文无效或状态缺失进入未知核对：%s', async malformed => {
+  let posted = false
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async (path, options) => {
+    if (options) {
+      posted = true
+      if (malformed === 'missing-status') throw new AuthError({ code: 'CSRF_TOKEN_INVALID', message: 'missing status' })
+      if (malformed === 'invalid-json') return new Response('broken', { status: 422 })
+      return Response.json({ code: 'DRAFT_NOT_PUBLISHABLE', message: 'invalid errors',
+        request_id: malformed === 'missing-request-id' ? undefined : malformed === 'blank-request-id' ? ' ' : 'test-request',
+        errors: malformed === 'invalid-errors' ? {} : malformed === 'invalid-entry' ? [null]
+          : [{ field: 'method', message: '请填写此字段。', code: malformed === 'missing-field-code' ? undefined : malformed === 'invalid-field-code' ? 42 : 'REQUIRED' }],
+      }, { status: 422 })
+    }
+    if (path.endsWith('/edit')) return Response.json({ draft, revision: 2 })
+    return posted ? Response.json(published) : problem('DRAFT_NOT_PUBLISHED', 404)
+  }, identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  await user.click(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('此来源已有配置版本 1')
+  expect(screen.getByText(/暂时无法确认此次发布/)).toBeTruthy()
+  expect(drafts.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+})
+
+test('保留发布结果地址失败时不发送请求，双击也不发出多个 POST', async () => {
+  const { drafts, user } = setup(`#/drafts/${id}/publish`, async path => path.endsWith('/edit')
+    ? Response.json({ draft, revision: 2 }) : problem('DRAFT_NOT_PUBLISHED', 404), identity, true)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(false))
+  vi.spyOn(window.history, 'replaceState').mockImplementation(() => { throw new Error('address unavailable') })
+  await user.dblClick(screen.getByRole('button', { name: '首次发布' }))
+  await screen.findByText('无法保留发布结果地址，本次未发送，请重试。')
+  expect(drafts.mock.calls.every(([, options]) => !options)).toBe(true)
+})
+
+test('发布检查不等待 CSRF 读取两项，令牌未就绪时不能发布', async () => {
+  window.history.replaceState(null, '', `/#/drafts/${id}/publish`)
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === '/api/auth/me') return Response.json(identity)
+    if (path === '/api/auth/csrf') return new Promise<Response>(() => {})
+    if (path === '/api/admin/users') return Response.json({ users: [] })
+    return path.endsWith('/edit') ? Response.json({ draft, revision: 2 }) : problem('DRAFT_NOT_PUBLISHED', 404)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByText(draft.name)
+  await waitFor(() => expect(fetchMock.mock.calls.some(([path]) => path.endsWith('/publication'))).toBe(true))
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '首次发布' }).disabled).toBe(true)
+})
+
+test('结果地址冷启动和刷新只 GET，发布已有修订不必等于原检查修订', async () => {
+  const { drafts } = setup(`#/drafts/${id}/publication`, async () => Response.json({ ...published, configuration: { ...published.configuration, timeoutDefaulted: false } }), identity, true)
+  await screen.findByText('30 秒（显式配置）')
+  expect(screen.queryByText('来源草稿')).toBeNull()
+  expect(drafts.mock.calls).toEqual([[`/api/admin/api-drafts/${id}/publication`, undefined]])
+  cleanup()
+  render(<App />)
+  await screen.findByText(secondId)
+  expect(drafts.mock.calls.every(([path, options]) => path.endsWith('/publication') && !options)).toBe(true)
+})
+
+test('详情重读来源后仍须等待本轮发布状态，不能恢复旧的未发布入口', async () => {
+  const pending = deferred()
+  let reads = 0
+  const { user } = setup(`#/drafts/${id}`, async path => {
+    if (!path.endsWith('/publication')) return Response.json(draft)
+    return ++reads === 1 ? problem('DRAFT_NOT_PUBLISHED', 404) : pending.promise
+  }, identity, true)
+  await screen.findByRole('link', { name: '修改草稿' })
+  await user.click(screen.getByRole('button', { name: '重新读取草稿' }))
+  await waitFor(() => expect(reads).toBe(2))
+  expect(screen.queryByRole('link', { name: '修改草稿' })).toBeNull()
+  expect(screen.queryByRole('link', { name: '首次发布检查' })).toBeNull()
+  await act(async () => pending.resolve(Response.json(published)))
+  await screen.findByRole('link', { name: '查看配置版本' })
 })
 
 test.each(['detail', 'check'])('刷新 %s 在身份恢复后立即读取，不等待 CSRF', async mode => {
@@ -473,6 +777,7 @@ test.each(['edit', 'check-update'])('刷新修改页面 %s 读取编辑基线不
     if (path === '/api/auth/me') return Promise.resolve(Response.json(identity))
     if (path === '/api/auth/csrf') return new Promise<Response>(() => {})
     if (path === '/api/admin/users') return Promise.resolve(Response.json({ users: [] }))
+    if (path.endsWith('/publication')) return Promise.resolve(problem('DRAFT_NOT_PUBLISHED', 404))
     return read.promise
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -484,7 +789,9 @@ test.each(['edit', 'check-update'])('刷新修改页面 %s 读取编辑基线不
     expect((await screen.findByLabelText<HTMLInputElement>('API 名称')).value).toBe(draft.name)
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '保存草稿' }).disabled).toBe(true)
   } else expect(await screen.findByText('当前保存内容')).toBeTruthy()
-  expect(fetchMock.mock.calls.filter(([path]) => path.includes('/api-drafts'))).toEqual([[`/api/admin/api-drafts/${id}/edit`, undefined]])
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([path]) => path.includes('/api-drafts'))).toEqual([
+    [`/api/admin/api-drafts/${id}/edit`, undefined], [`/api/admin/api-drafts/${id}/publication`, undefined],
+  ]))
 })
 
 test.each([draft, { draft }, { draft, revision: '0' }])('旧后端或缺少修订不可编辑且不猜测修订：%j', async receipt => {

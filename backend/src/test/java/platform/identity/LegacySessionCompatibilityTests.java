@@ -36,8 +36,8 @@ class LegacySessionCompatibilityTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
-            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50"})
-    // #2 至 V6 的旧 Cookie 和草稿迁移至 V7，状态、角色及密码变化均撤销旧版本。
+            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50", "7b83d5f"})
+    // #2 至 V7 的旧 Cookie 和草稿迁移至 V8，状态、角色及密码变化均撤销旧版本。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {
@@ -88,8 +88,8 @@ class LegacySessionCompatibilityTests {
                 targetIdentity = mapper.readTree(signedIn.body());
                 ((tools.jackson.databind.node.ObjectNode) targetIdentity).put("mustChangePassword", false);
                 targetCookie = cookie(target);
-                if (baseline.equals("4642b50")) {
-                    for (String content : List.of("\"name\":\"仅名称\"", "\"name\":\"空定义\",\"inputFields\":[]",
+                if (baseline.equals("4642b50") || baseline.equals("7b83d5f")) {
+                    for (String content : List.of("\"name\":\"仅名称\"", "\"name\":\"仅名称\",\"inputFields\":[]",
                             "\"name\":\"空行\",\"inputFields\":[{}, {\"required\":false}]",
                             "\"name\":\"全部配置\",\"description\":\"旧说明\",\"method\":\"GET\",\"upstreamBaseUrl\":\"http://127.0.0.1:1\","
                                     + "\"upstreamPath\":\"/stock\",\"upstreamAuth\":\"NONE\",\"timeoutSeconds\":120,"
@@ -98,7 +98,17 @@ class LegacySessionCompatibilityTests {
                         var createdDraft = post(admin, port, "/api/admin/api-drafts", "POST", "application/json",
                                 "{\"id\":\"" + java.util.UUID.randomUUID() + "\"," + content + "}");
                         assertThat(createdDraft.statusCode()).isEqualTo(201);
-                        draftDetails.add(mapper.readTree(createdDraft.body()));
+                        JsonNode detail = mapper.readTree(createdDraft.body());
+                        if (baseline.equals("7b83d5f")) {
+                            var updated = (tools.jackson.databind.node.ObjectNode) detail.deepCopy();
+                            updated.remove("id");
+                            updated.remove("status");
+                            updated.put("revision", 0);
+                            var saved = post(admin, port, "/api/admin/api-drafts/" + detail.path("id").asText(), "PUT", "application/json", updated.toString());
+                            assertThat(saved.statusCode()).isEqualTo(200);
+                            assertThat(mapper.readTree(saved.body()).path("revision").longValue()).isEqualTo(1);
+                        }
+                        draftDetails.add(detail);
                     }
                 }
             } finally {
@@ -115,6 +125,8 @@ class LegacySessionCompatibilityTests {
                 assertThat(mapper.readTree(get(raw, port, "/api/auth/me", targetCookie).body())).isEqualTo(targetIdentity);
                 assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
                         .queryForObject("SELECT count(*) FROM account_role_change", Long.class)).isZero();
+                assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
+                        .queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isZero();
                 var drafts = get(raw, port, "/api/admin/api-drafts", adminCookie);
                 assertThat(drafts.statusCode()).isEqualTo(200);
                 if (draftDetails.isEmpty()) {
@@ -126,15 +138,35 @@ class LegacySessionCompatibilityTests {
                         assertThat(mapper.readTree(get(raw, port, draftPath, adminCookie).body())).isEqualTo(original);
                         JsonNode editable = mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body());
                         assertThat(editable.path("draft")).isEqualTo(original);
-                        assertThat(editable.path("revision").longValue()).isZero();
+                        long revision = baseline.equals("7b83d5f") ? 1 : 0;
+                        assertThat(editable.path("revision").longValue()).isEqualTo(revision);
+                        var absent = get(raw, port, draftPath + "/publication", adminCookie);
+                        assertThat(absent.statusCode()).isEqualTo(404);
+                        assertThat(mapper.readTree(absent.body()).path("code").asText()).isEqualTo("DRAFT_NOT_PUBLISHED");
                         var changed = (tools.jackson.databind.node.ObjectNode) original.deepCopy();
                         changed.remove("id");
                         changed.remove("status");
-                        changed.put("revision", 0).put("name", "升级后修改");
+                        changed.put("revision", revision).put("name", "升级后修改");
                         var update = post(admin, port, draftPath, "PUT", "application/json", changed.toString());
                         assertThat(update.statusCode()).isEqualTo(200);
-                        assertThat(mapper.readTree(update.body()).path("revision").longValue()).isEqualTo(1);
+                        assertThat(mapper.readTree(update.body()).path("revision").longValue()).isEqualTo(revision + 1);
                         assertThat(mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body())).isEqualTo(mapper.readTree(update.body()));
+                        if (baseline.equals("7b83d5f")) {
+                            String complete = "{\"revision\":" + (revision + 1) + ",\"name\":\"升级后修改\",\"method\":\"GET\","
+                                    + "\"upstreamBaseUrl\":\"http://127.0.0.1:1\",\"upstreamPath\":\"/stock\",\"upstreamAuth\":\"NONE\",\"inputFields\":[]}";
+                            var repaired = post(admin, port, draftPath, "PUT", "application/json", complete);
+                            assertThat(repaired.statusCode()).isEqualTo(200);
+                            String publishBody = "{\"revision\":" + (revision + 2) + "}";
+                            var published = post(admin, port, draftPath + "/publication", "POST", "application/json", publishBody);
+                            assertThat(published.statusCode()).isEqualTo(200);
+                            assertThat(mapper.readTree(published.body()).path("sourceRevision").longValue()).isEqualTo(revision + 2);
+                            assertThat(mapper.readTree(get(raw, port, draftPath + "/publication", adminCookie).body())).isEqualTo(mapper.readTree(published.body()));
+                            assertThat(mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body())).isEqualTo(mapper.readTree(repaired.body()));
+                            assertThat(mapper.readTree(get(raw, port, draftPath, adminCookie).body())).isEqualTo(mapper.readTree(repaired.body()).path("draft"));
+                            var frozen = post(admin, port, draftPath, "PUT", "application/json", complete);
+                            assertThat(frozen.statusCode()).isEqualTo(409);
+                            assertThat(mapper.readTree(frozen.body()).path("code").asText()).isEqualTo("DRAFT_ALREADY_PUBLISHED");
+                        }
                     }
                 }
                 assertThat(post(admin, port, "/api/admin/users/" + targetId + "/enabled", "PUT", "application/json",

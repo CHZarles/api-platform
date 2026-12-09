@@ -1,0 +1,20 @@
+CREATE TABLE api_config_version (
+    api_id uuid NOT NULL,
+    version_number integer NOT NULL CHECK (version_number = 1),
+    source_draft_id uuid NOT NULL REFERENCES api_draft(id) ON DELETE RESTRICT,
+    source_revision bigint NOT NULL CHECK (source_revision BETWEEN 0 AND 9007199254740991),
+    name varchar(128) NOT NULL CHECK (char_length(name) > 0),
+    description varchar(4096),
+    method varchar(8) NOT NULL CHECK (method = 'GET'),
+    upstream_base_url text NOT NULL,
+    upstream_path text NOT NULL,
+    input_fields_json text NOT NULL,
+    upstream_auth varchar(8) NOT NULL CHECK (upstream_auth = 'NONE'),
+    timeout_seconds integer NOT NULL CHECK (timeout_seconds BETWEEN 1 AND 120),
+    timeout_defaulted boolean NOT NULL,
+    request_example text,
+    response_example text,
+    CONSTRAINT pk_api_config_version PRIMARY KEY (api_id, version_number),
+    CONSTRAINT uq_api_config_version_source_draft UNIQUE (source_draft_id),
+    CHECK (NOT timeout_defaulted OR timeout_seconds = 30)
+);

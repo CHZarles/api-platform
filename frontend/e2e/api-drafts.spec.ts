@@ -510,3 +510,216 @@ test('编辑期间管理员撤权，真实 PUT 拒绝并清除输入，已保存
     expect((await context.request.get(`/api/admin/api-drafts/${id}/edit`)).status()).toBe(403)
   } finally { await context.close() }
 })
+
+// 补齐发布必填项但不保存，由调用者明确选择保存时机。
+async function completePublication(page: Page, explicitTimeout = false) {
+  await page.getByLabel('HTTP 方法', { exact: true }).selectOption('GET')
+  await page.getByLabel('上游地址', { exact: true }).fill('http://127.0.0.1:18082')
+  await page.getByLabel('上游路径', { exact: true }).fill('/stock')
+  await page.getByLabel('填写输入字段定义', { exact: true }).check()
+  await page.getByLabel('上游认证', { exact: true }).selectOption('NONE')
+  if (explicitTimeout) await page.getByLabel('超时（秒）', { exact: true }).fill('30')
+}
+
+// 发布检查必须完成来源与版本状态读取，不能只等待页面标题。
+async function publicationCheck(page: Page, id: string) {
+  await page.goto(`/#/drafts/${id}/publish`)
+  await expect(page.getByRole('heading', { name: '首次发布检查', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '首次发布', exact: true })).toBeEnabled()
+}
+
+test('完整配置手动发布、同名来源分别发布、重复请求稳定且结果刷新只 GET', async ({ page }) => {
+  await login(page)
+  const name = `首次发布-${randomUUID()}`
+  const versions: { apiId: string; sourceDraftId: string }[] = []
+  for (const explicit of [false, true]) {
+    await newDraft(page, name, '发布保留的说明')
+    await completePublication(page, explicit)
+    await page.getByLabel('请求示例', { exact: true }).fill('null')
+    await page.getByLabel('响应示例', { exact: true }).fill('{"count":9007199254740993}')
+    const id = await save(page)
+    const endpoint = `/api/admin/api-drafts/${id}/publication`
+    expect((await page.request.get(endpoint)).status()).toBe(404)
+    let posts = 0
+    page.on('request', request => { if (request.url().endsWith(endpoint) && request.method() === 'POST') posts += 1 })
+    await publicationCheck(page, id)
+    expect(posts).toBe(0)
+    const receipt = page.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === 'POST')
+    await page.getByRole('button', { name: '首次发布', exact: true }).dblclick()
+    expect((await receipt).status()).toBe(200)
+    const version = await (await receipt).json()
+    versions.push(version)
+    expect(version).toMatchObject({ sourceDraftId: id, sourceRevision: 0, versionNumber: 1, configuration: { name, timeoutSeconds: 30, timeoutDefaulted: !explicit, inputFields: [] } })
+    await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+    for (const value of [id, version.apiId, name, '发布保留的说明', 'null', '{"count":9007199254740993}', explicit ? '30 秒（显式配置）' : '30 秒（默认值）']) await expect(page.getByText(value, { exact: true })).toBeVisible()
+    expect(posts).toBe(1)
+    expect(new URL(page.url()).hash).toBe(`#/drafts/${id}/publication`)
+    await page.reload()
+    await expect(page.getByText(version.apiId, { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: '重新核对发布结果', exact: true }).click()
+    await expect(page.getByText(version.apiId, { exact: true })).toBeVisible()
+    expect(posts).toBe(1)
+    const csrf = await (await page.request.get('/api/auth/csrf')).json()
+    const duplicate = await page.request.post(endpoint, { headers: { [csrf.headerName]: csrf.token }, data: { revision: 9 } })
+    expect(duplicate.status()).toBe(200)
+    expect(await duplicate.json()).toEqual(version)
+    await page.goto(`/#/drafts/${id}`)
+    await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: '修改草稿', exact: true })).toHaveCount(0)
+    await page.goto(`/#/drafts/${id}/edit`)
+    await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+    await expect(page.getByLabel('API 名称', { exact: true })).toHaveCount(0)
+  }
+  expect(versions[0].apiId).not.toBe(versions[1].apiId)
+  expect(versions[0].sourceDraftId).not.toBe(versions[1].sourceDraftId)
+})
+
+test('部分配置发布 422 后在原来源修复并保存，未保存编辑不能发布', async ({ page }) => {
+  await login(page)
+  const name = `发布修复-${randomUUID()}`
+  await newDraft(page, name)
+  const id = await save(page)
+  const endpoint = `/api/admin/api-drafts/${id}`
+  await publicationCheck(page, id)
+  const rejected = page.waitForResponse(response => response.url().endsWith(`${endpoint}/publication`) && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '首次发布', exact: true }).click()
+  expect((await rejected).status()).toBe(422)
+  expect((await (await rejected).json()).code).toBe('DRAFT_NOT_PUBLISHABLE')
+  await expect(page.getByRole('alert').filter({ hasText: 'method' })).toBeVisible()
+  expect((await page.request.get(`${endpoint}/publication`)).status()).toBe(404)
+  await page.getByRole('link', { name: '修改来源草稿', exact: true }).click()
+  await expect(page.getByLabel('API 名称', { exact: true })).toHaveValue(name)
+  await completePublication(page)
+  await expect(page.getByRole('button', { name: '首次发布', exact: true })).toHaveCount(0)
+  expect(await save(page)).toBe(id)
+  await publicationCheck(page, id)
+  const receipt = page.waitForResponse(response => response.url().endsWith(`${endpoint}/publication`) && response.request().method() === 'POST')
+  await page.getByRole('button', { name: '首次发布', exact: true }).click()
+  expect((await receipt).status()).toBe(200)
+  expect(await (await receipt).json()).toMatchObject({ sourceDraftId: id, sourceRevision: 1 })
+  await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+})
+
+test('旧发布修订须重读主动确认，发布先完成时旧编辑 PUT 冻结', async ({ page }) => {
+  await login(page)
+  await newDraft(page, `发布并发-${randomUUID()}`)
+  await completePublication(page)
+  const id = await save(page)
+  const endpoint = `/api/admin/api-drafts/${id}`
+  const editor = await page.context().newPage()
+  try {
+    await editor.goto(`/#/drafts/${id}/edit`)
+    await expect(editor.getByLabel('API 名称', { exact: true })).toBeVisible()
+    await publicationCheck(page, id)
+    await editor.getByLabel('说明', { exact: true }).fill('先保存的新修订')
+    expect(await save(editor)).toBe(id)
+    const conflict = page.waitForResponse(response => response.url().endsWith(`${endpoint}/publication`) && response.request().method() === 'POST')
+    await page.getByRole('button', { name: '首次发布', exact: true }).click()
+    expect((await conflict).status()).toBe(409)
+    expect((await (await conflict).json()).code).toBe('DRAFT_REVISION_CONFLICT')
+    await expect(page.getByText('草稿已修改，请重新查看已保存内容后再发布。', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '首次发布', exact: true })).toBeDisabled()
+    await page.getByRole('button', { name: '重新查看已保存内容', exact: true }).click()
+    await expect(page.getByText('先保存的新修订', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '首次发布', exact: true })).toBeEnabled()
+    await editDraft(editor)
+    await editor.getByLabel('说明', { exact: true }).fill('冻结后不得写入')
+    await page.getByRole('button', { name: '首次发布', exact: true }).click()
+    await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+    const frozen = editor.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === 'PUT')
+    await editor.getByRole('button', { name: '保存草稿', exact: true }).click()
+    expect((await frozen).status()).toBe(409)
+    expect((await (await frozen).json()).code).toBe('DRAFT_ALREADY_PUBLISHED')
+    await expect(editor.getByText('此来源已形成配置版本，不能继续修改。', { exact: true })).toBeVisible()
+    await expect(editor.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled()
+    await editor.getByRole('link', { name: '查看配置版本', exact: true }).click()
+    await expect(editor.getByText('先保存的新修订', { exact: true })).toBeVisible()
+    await expect(editor.getByText('冻结后不得写入', { exact: true })).toHaveCount(0)
+    expect(await (await page.request.get(`${endpoint}/edit`)).json()).toMatchObject({ revision: 1, draft: { description: '先保存的新修订' } })
+  } finally { await editor.close() }
+})
+
+test('真实发布 200 回执丢失后只 GET 原来源版本，刷新不重发', async ({ page }) => {
+  await login(page)
+  await newDraft(page, `发布未知-${randomUUID()}`)
+  await completePublication(page)
+  const id = await save(page)
+  const endpoint = `/api/admin/api-drafts/${id}/publication`
+  let posts = 0
+  let apiId = ''
+  await page.route(`**${endpoint}`, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    posts += 1
+    const receipt = await route.fetch()
+    expect(receipt.status()).toBe(200)
+    apiId = (await receipt.json()).apiId
+    return route.abort('failed')
+  })
+  await publicationCheck(page, id)
+  await page.getByRole('button', { name: '首次发布', exact: true }).click()
+  await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+  await expect(page.getByText(/暂时无法确认此次发布/)).toBeVisible()
+  await expect(page.getByText(apiId, { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText(apiId, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '重新核对发布结果', exact: true }).click()
+  await expect(page.getByText(apiId, { exact: true })).toBeVisible()
+  expect(posts).toBe(1)
+})
+
+test('真实发布 CSRF 403 恢复后等待主动发布，沿用原保存修订', async ({ page }) => {
+  await login(page)
+  await newDraft(page, `发布验证-${randomUUID()}`)
+  await completePublication(page)
+  const id = await save(page)
+  const endpoint = `/api/admin/api-drafts/${id}/publication`
+  const revisions: number[] = []
+  await page.route(`**${endpoint}`, async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    revisions.push(route.request().postDataJSON().revision)
+    if (revisions.length !== 1) return route.continue()
+    const headers = { ...route.request().headers(), 'x-csrf-token': 'invalid' }
+    const rejected = await route.fetch({ headers })
+    expect(rejected.status()).toBe(403)
+    expect((await rejected.json()).code).toBe('CSRF_TOKEN_INVALID')
+    return route.fulfill({ response: rejected })
+  })
+  await publicationCheck(page, id)
+  await page.getByRole('button', { name: '首次发布', exact: true }).click()
+  await expect(page.getByText('页面验证信息已更新或待重试获取，请手动发布。', { exact: true })).toBeVisible()
+  expect(revisions).toEqual([0])
+  expect((await page.request.get(endpoint)).status()).toBe(404)
+  await page.getByRole('button', { name: '首次发布', exact: true }).click()
+  await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+  await expect(page.getByText('页面验证信息已更新，请重新提交', { exact: true })).toHaveCount(0)
+  expect(revisions).toEqual([0, 0])
+})
+
+test('发布检查后管理员撤权，真实拒绝清空来源配置且不形成版本', async ({ page, browser }) => {
+  await login(page)
+  const csrf = await (await page.request.get('/api/auth/csrf')).json()
+  const headers = { [csrf.headerName]: csrf.token }
+  const username = `publish-admin-${randomUUID()}`
+  const password = randomUUID()
+  const account = await (await page.request.post('/api/admin/users', { headers, data: { username, password } })).json()
+  expect((await page.request.put(`/api/admin/users/${account.id}/role`, { headers, data: { role: 'ADMIN' } })).status()).toBe(200)
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin })
+  try {
+    const administrator = await context.newPage()
+    await login(administrator, username, password)
+    const name = `受保护发布-${randomUUID()}`
+    await newDraft(administrator, name, '失权后清除的配置')
+    await completePublication(administrator)
+    const id = await save(administrator)
+    await publicationCheck(administrator, id)
+    expect((await page.request.put(`/api/admin/users/${account.id}/role`, { headers, data: { role: 'USER' } })).status()).toBe(200)
+    const rejected = administrator.waitForResponse(response => response.url().endsWith(`/api/admin/api-drafts/${id}/publication`) && response.request().method() === 'POST')
+    await administrator.getByRole('button', { name: '首次发布', exact: true }).click()
+    expect((await rejected).status()).toBe(401)
+    await expect(administrator.getByRole('heading', { name: '登录', exact: true })).toBeVisible()
+    await expect(administrator.getByText(name, { exact: true })).toHaveCount(0)
+    await expect(administrator.getByText('失权后清除的配置', { exact: true })).toHaveCount(0)
+    expect((await page.request.get(`/api/admin/api-drafts/${id}/publication`)).status()).toBe(404)
+    expect(await (await page.request.get(`/api/admin/api-drafts/${id}/edit`)).json()).toMatchObject({ revision: 0, draft: { name } })
+  } finally { await context.close() }
+})

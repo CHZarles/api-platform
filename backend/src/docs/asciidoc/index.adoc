@@ -258,3 +258,53 @@ include::{snippets}/draft-update-conflict/http-response.adoc[]
 
 include::{snippets}/draft-update-outcome-unknown/http-request.adoc[]
 include::{snippets}/draft-update-outcome-unknown/http-response.adoc[]
+
+== 首次发布与独立查阅
+
+发布仅使用来源的已保存修订。首次及重复发布均返回同一不可变版本。
+尚无版本时过时修订被拒绝。已有版本时合法旧修订仍返回原结果。
+超时未填写时，版本记录生效值 30 秒和 `timeoutDefaulted:true`，来源保持为空。
+
+include::{snippets}/publish-draft/http-request.adoc[]
+include::{snippets}/publish-draft/http-response.adoc[]
+include::{snippets}/draft-publish-repeat/http-request.adoc[]
+include::{snippets}/draft-publish-repeat/http-response.adoc[]
+
+=== 结果查阅与尚无版本
+
+独立 GET 只读取已提交版本，不发起发布。`DRAFT_NOT_FOUND` 表示来源不存在。
+只有 `404 DRAFT_NOT_PUBLISHED` 表示本次尚未见版本。读取失败须手动重读。
+
+include::{snippets}/draft-publication/http-request.adoc[]
+include::{snippets}/draft-publication/http-response.adoc[]
+include::{snippets}/draft-not-published/http-request.adoc[]
+include::{snippets}/draft-not-published/http-response.adoc[]
+include::{snippets}/draft-publication-read-failed/http-request.adoc[]
+include::{snippets}/draft-publication-read-failed/http-response.adoc[]
+
+=== 发布配置与修订拒绝
+
+发布配置检查失败不修改来源。管理员补齐保存后主动发布。
+修订冲突须重新查看已保存内容，再主动发布。
+
+include::{snippets}/draft-not-publishable/http-request.adoc[]
+include::{snippets}/draft-not-publishable/http-response.adoc[]
+include::{snippets}/draft-publish-conflict/http-request.adoc[]
+include::{snippets}/draft-publish-conflict/http-response.adoc[]
+
+=== 发布事务故障
+
+`DRAFT_PUBLISH_FAILED` 表示本次已确认未完成。
+`DRAFT_PUBLISH_OUTCOME_UNKNOWN` 或回执丢失时仅 GET 来源的发布结果，不自动重发。
+
+include::{snippets}/draft-publish-failed/http-request.adoc[]
+include::{snippets}/draft-publish-failed/http-response.adoc[]
+include::{snippets}/draft-publish-outcome-unknown/http-request.adoc[]
+include::{snippets}/draft-publish-outcome-unknown/http-response.adoc[]
+
+=== 来源冻结
+
+发布后原详情及编辑 GET 保持可读。合法 PUT 返回 `409 DRAFT_ALREADY_PUBLISHED`。
+
+include::{snippets}/draft-already-published/http-request.adoc[]
+include::{snippets}/draft-already-published/http-response.adoc[]

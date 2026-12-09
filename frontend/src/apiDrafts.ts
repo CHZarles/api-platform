@@ -25,6 +25,14 @@ export type UpdateDraft = Omit<CreateDraft, 'id'> & { revision: number }
 export type EditableDraftDetail = { draft: DraftDetail; revision: number }
 export type DraftSummary = Pick<DraftDetail, 'id' | 'name' | 'status'>
 export type DraftPage = { items: DraftSummary[]; nextAfter: string | null }
+export type PublishedVersion = {
+  apiId: string
+  versionNumber: 1
+  sourceDraftId: string
+  sourceRevision: number
+  configuration: Required<Pick<CreateDraft, 'name' | 'method' | 'upstreamBaseUrl' | 'upstreamPath' | 'inputFields' | 'upstreamAuth' | 'timeoutSeconds'>>
+    & Pick<CreateDraft, 'description' | 'requestExample' | 'responseExample'> & { timeoutDefaulted: boolean }
+}
 
 export const isDraftId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
 
@@ -119,4 +127,60 @@ export async function listDrafts(after?: string): Promise<DraftPage> {
   if (!isObject(value) || !Array.isArray(value.items) || value.items.length > 50 || !value.items.every(isSummary)
     || !(value.nextAfter === null || isDraftId(value.nextAfter))) throw new Error('Invalid draft page')
   return { items: value.items, nextAfter: value.nextAfter }
+}
+
+// 先核对原始原点语法，避免浏览器自动补斜线、改写主机或忽略空端口。
+function isOrigin(value: string): boolean {
+  const origin = /^https?:\/\/(\[[0-9a-f:.]+(?:%[a-z0-9_.]+)?\]|[a-z0-9.-]+)(?::([0-9]+))?\/?$/i.exec(value)
+  if (!origin || (origin[2] !== undefined && (Number(origin[2]) < 1 || Number(origin[2]) > 65535))) return false
+  const host = origin[1]
+  if (host.startsWith('[')) {
+    const ipv6 = host.replace(/%[a-z0-9_.]+/i, '').replace(/\d+(?:\.\d+){3}(?=\])/g,
+      address => address.split('.').map(octet => String(Number(octet))).join('.'))
+    try { new URL(`http://${ipv6}`); return true }
+    catch { return false }
+  }
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.?$/i.test(host)) return false
+  const labels = host.replace(/\.$/, '').split('.')
+  return labels.length === 1 || /^[a-z]/i.test(labels[labels.length - 1])
+    || (!host.endsWith('.') && labels.length === 4 && labels.every(label => /^\d+$/.test(label) && Number(label) <= 255))
+}
+
+// 固定路径保留合法 Unicode 和转义，只拒绝服务端 URI 语法禁止的字符。
+function isPath(value: string): boolean {
+  return /^\/(?!\/)(?:[a-z0-9\-._~!$&'()*+,;=:@/]|%[0-9a-f]{2}|[^\x00-\x7f])*$/iu.test(value)
+    && !/[\p{White_Space}\p{Cc}\p{Cs}]/u.test(value)
+}
+
+// 在传输边界核对完整版本；重复发布的实际来源修订可以不同于本次提交。
+function publication(value: unknown, id: string): PublishedVersion {
+  if (!isObject(value) || Object.keys(value).length !== 5 || !isDraftId(value.apiId) || value.versionNumber !== 1
+    || value.sourceDraftId !== id || !isDraftId(value.sourceDraftId) || typeof value.sourceRevision !== 'number'
+    || !Number.isSafeInteger(value.sourceRevision) || value.sourceRevision < 0 || !isObject(value.configuration)) throw new Error('Invalid publication receipt')
+  const configuration = value.configuration
+  const { timeoutDefaulted, ...content } = configuration
+  if ('id' in content || 'status' in content || !isDetail({ ...content, id, status: 'DRAFT' }) || configuration.method !== 'GET' || configuration.upstreamAuth !== 'NONE'
+    || typeof configuration.upstreamBaseUrl !== 'string' || typeof configuration.upstreamPath !== 'string'
+    || !Array.isArray(configuration.inputFields) || !configuration.inputFields.every(field => isInputField(field)
+      && field.location === 'QUERY' && typeof field.name === 'string' && /\P{White_Space}/u.test(field.name) && field.type !== undefined && typeof field.required === 'boolean')
+    || new Set(configuration.inputFields.map(field => field.name)).size !== configuration.inputFields.length
+    || typeof configuration.timeoutSeconds !== 'number' || typeof timeoutDefaulted !== 'boolean'
+    || (timeoutDefaulted && configuration.timeoutSeconds !== 30)) throw new Error('Invalid publication configuration')
+  try {
+    if (!isOrigin(configuration.upstreamBaseUrl) || !isPath(configuration.upstreamPath)) throw new Error('Invalid upstream')
+    for (const example of [configuration.requestExample, configuration.responseExample]) if (example !== undefined) JSON.parse(String(example))
+  } catch { throw new Error('Invalid publication configuration') }
+  return value as PublishedVersion
+}
+
+// 发布只发送管理员已查看的保存修订，不携带表单配置。
+export async function publishDraft(id: string, revision: number, csrf: Token): Promise<PublishedVersion> {
+  return publication(await apiRequest<unknown>(`/api/admin/api-drafts/${id}/publication`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token }, body: JSON.stringify({ revision }),
+  }, 200), id)
+}
+
+// 按来源核对不可变版本；读取无需 CSRF，不能触发发布重放。
+export async function getPublication(id: string): Promise<PublishedVersion> {
+  return publication(await apiRequest<unknown>(`/api/admin/api-drafts/${id}/publication`, undefined, 200), id)
 }

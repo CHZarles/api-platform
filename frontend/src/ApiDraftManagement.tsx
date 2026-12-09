@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AuthError, type Token } from './auth'
-import { createDraft, getDraft, getEditableDraft, updateDraft, isDraftId, listDrafts, type CreateDraft, type DraftDetail, type DraftPage, type InputField, type EditableDraftDetail } from './apiDrafts'
+import { createDraft, getDraft, getEditableDraft, updateDraft, getPublication, publishDraft, isDraftId, listDrafts, type CreateDraft, type DraftDetail, type DraftPage, type InputField, type EditableDraftDetail, type PublishedVersion } from './apiDrafts'
 import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 
@@ -13,16 +13,19 @@ type Props = {
   clearNotice: () => void
 }
 type Read<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed' } | { kind: 'missing' }
+type PublicationRead = Read<PublishedVersion> | { kind: 'unpublished' }
 type FormValues = Omit<CreateDraft, 'timeoutSeconds' | 'inputFields'> & { timeoutSeconds: string; inputFields: InputField[] | null }
-type Editor = { form: FormValues; phase: 'editing' | 'submitting' | 'refreshing' | 'conflict' | 'limit' | 'missing'; errors: Record<string, string>; notice: string }
+type Editor = { form: FormValues; phase: 'editing' | 'submitting' | 'refreshing' | 'conflict' | 'limit' | 'missing' | 'frozen'; errors: Record<string, string>; notice: string }
 type Page =
   | { kind: 'list'; after: string | undefined; result: Read<DraftPage> }
   | ({ kind: 'new' } & Editor)
-  | { kind: 'edit-load'; id: string; result: Read<EditableDraftDetail> }
-  | ({ kind: 'edit'; baseline: EditableDraftDetail; latest: Read<EditableDraftDetail> | null } & Editor)
-  | { kind: 'check-update'; id: string; result: Read<EditableDraftDetail>; input: CreateDraft | null; notice: string }
-  | { kind: 'detail'; id: string; result: Read<DraftDetail> }
+  | { kind: 'edit-load'; id: string; result: Read<EditableDraftDetail>; publication?: PublicationRead }
+  | ({ kind: 'edit'; baseline: EditableDraftDetail; latest: Read<EditableDraftDetail> | null; publication?: PublicationRead } & Editor)
+  | { kind: 'check-update'; id: string; result: Read<EditableDraftDetail>; input: CreateDraft | null; notice: string; publication?: PublicationRead }
+  | { kind: 'detail'; id: string; result: Read<DraftDetail>; publication?: PublicationRead }
   | { kind: 'check'; id: string; result: Read<DraftDetail>; input: CreateDraft | null; notice: string }
+  | { kind: 'publish'; id: string; result: Read<EditableDraftDetail>; publication?: PublicationRead; phase: 'checking' | 'submitting' | 'refreshing' | 'conflict' | 'needs-read'; errors: Record<string, string>; notice: string }
+  | { kind: 'publication'; id: string; result: PublicationRead; notice: string }
   | { kind: 'invalid' }
   | { kind: 'revoked' }
 
@@ -31,6 +34,10 @@ function route(): Page {
   if (!hash.startsWith('#/drafts')) return { kind: 'list', after: undefined, result: { kind: 'loading' } }
   if (hash === '#/drafts') return { kind: 'list', after: undefined, result: { kind: 'loading' } }
   if (hash === '#/drafts/new') return { kind: 'new', form: { id: crypto.randomUUID(), name: '', timeoutSeconds: '', inputFields: null }, phase: 'editing', errors: {}, notice: '' }
+  const publicationMatch = /^#\/drafts\/([^/]+)\/(publish|publication)$/.exec(hash)
+  if (publicationMatch && isDraftId(publicationMatch[1])) return publicationMatch[2] === 'publish'
+    ? { kind: 'publish', id: publicationMatch[1], result: { kind: 'loading' }, phase: 'checking', errors: {}, notice: '' }
+    : { kind: 'publication', id: publicationMatch[1], result: { kind: 'loading' }, notice: '' }
   const editMatch = /^#\/drafts\/([^/]+)\/(edit|check-update)$/.exec(hash)
   if (editMatch && isDraftId(editMatch[1])) return editMatch[2] === 'edit'
     ? { kind: 'edit-load', id: editMatch[1], result: { kind: 'loading' } }
@@ -63,12 +70,12 @@ function payload(form: FormValues): CreateDraft {
 
 // 以完整已读基线初始化编辑，未保存输入只存在当前页面内存。
 function editor(baseline: EditableDraftDetail): Page {
-  return { kind: 'edit', baseline, latest: null, form: { ...baseline.draft, timeoutSeconds: baseline.draft.timeoutSeconds === undefined ? '' : String(baseline.draft.timeoutSeconds), inputFields: baseline.draft.inputFields ?? null }, phase: 'editing', errors: {}, notice: '' }
+  return { kind: 'edit', baseline, latest: null, publication: { kind: 'unpublished' }, form: { ...baseline.draft, timeoutSeconds: baseline.draft.timeoutSeconds === undefined ? '' : String(baseline.draft.timeoutSeconds), inputFields: baseline.draft.inputFields ?? null }, phase: 'editing', errors: {}, notice: '' }
 }
 
-function Detail({ draft }: { draft: DraftDetail }) {
+function Detail({ draft, version = false }: { draft: DraftDetail; version?: boolean }) {
   const values = [
-    ['编号', draft.id], ['名称', draft.name], ['状态', '草稿'], ['说明', draft.description],
+    ...(!version ? [['编号', draft.id], ['状态', '来源草稿']] : []), ['名称', draft.name], ['说明', draft.description],
     ['HTTP 方法', draft.method], ['上游地址', draft.upstreamBaseUrl], ['上游路径', draft.upstreamPath],
     ['上游认证', draft.upstreamAuth], ['超时（秒）', draft.timeoutSeconds],
     ['请求示例', draft.requestExample], ['响应示例', draft.responseExample],
@@ -88,6 +95,26 @@ function Detail({ draft }: { draft: DraftDetail }) {
   </div>
 }
 
+// 只展示服务端确认的版本及超时来源，不推测是哪次点击形成了版本。
+function Publication({ version }: { version: PublishedVersion }) {
+  return <>
+    <p role="status">此来源已有配置版本 1</p>
+    <dl><dt>来源编号</dt><dd className="break-all">{version.sourceDraftId}</dd><dt>来源修订</dt><dd>{version.sourceRevision}</dd>
+      <dt>API 编号</dt><dd className="break-all">{version.apiId}</dd><dt>版本号</dt><dd>{version.versionNumber}</dd>
+      <dt>生效超时</dt><dd>{version.configuration.timeoutSeconds} 秒（{version.configuration.timeoutDefaulted ? '默认值' : '显式配置'}）</dd></dl>
+    <h4>生效配置</h4><Detail draft={{ ...version.configuration, id: version.sourceDraftId, status: 'DRAFT' }} version />
+  </>
+}
+
+// 新发布流程严格匹配 HTTP 状态与错误码，未知组合不能解除写入限制。
+function rejected(failure: unknown, status: number, ...codes: string[]) {
+  return failure instanceof AuthError && failure.status === status && typeof failure.problem?.code === 'string'
+    && typeof failure.problem.message === 'string' && codes.includes(failure.problem.code)
+    && typeof failure.problem.request_id === 'string' && /\P{White_Space}/u.test(failure.problem.request_id)
+    && (failure.problem.errors === undefined || (Array.isArray(failure.problem.errors) && failure.problem.errors.every(item => item !== null
+      && typeof item === 'object' && typeof item.field === 'string' && typeof item.code === 'string' && typeof item.message === 'string')))
+}
+
 // 管理草稿导航、首次保存、修改与只读核对，输入仅保存在当前组件内存中。
 export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadIdentity, refreshToken, clearNotice }: Props) {
   const [page, setPage] = useState<Page>(route)
@@ -95,10 +122,11 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
   const request = useRef(0)
   const submitting = useRef(false)
 
-  async function recover(failure: unknown, started: number, sequence: number) {
+  async function recover(failure: unknown, started: number, sequence: number, strict = false) {
     if (generation.current !== started || request.current !== sequence) return true
     const code = failure instanceof AuthError ? failure.problem.code : ''
-    if (['AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED', 'ADMIN_REQUIRED', 'PASSWORD_CHANGE_REQUIRED'].includes(code)) {
+    if ((!strict && ['AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED', 'ADMIN_REQUIRED', 'PASSWORD_CHANGE_REQUIRED'].includes(code))
+      || rejected(failure, 401, 'AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED') || rejected(failure, 403, 'ADMIN_REQUIRED', 'PASSWORD_CHANGE_REQUIRED')) {
       setPage({ kind: 'revoked' })
       submitting.current = false
       if (await recoverSession(failure)) return true
@@ -110,31 +138,51 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
   }
 
   // 读取当前页并丢弃旧页面的响应；失败后只提供手动重读。
-  async function read(target: Page) {
-    if (target.kind !== 'list' && target.kind !== 'detail' && target.kind !== 'check' && target.kind !== 'edit-load' && target.kind !== 'check-update' && target.kind !== 'edit') return
+  async function read(target: Page, saved?: DraftDetail) {
+    if (target.kind === 'new' || target.kind === 'invalid' || target.kind === 'revoked') return
     const started = generation.current
     const sequence = ++request.current
-    if (target.kind === 'edit') setPage({ ...target, latest: { kind: 'loading' } })
+    if (target.kind === 'edit') setPage({ ...target, latest: { kind: 'loading' }, publication: { kind: 'loading' } })
     else setPage({ ...target, result: { kind: 'loading' } })
+    let source: EditableDraftDetail | DraftDetail | undefined
     try {
       if (target.kind === 'list') {
         const value = await listDrafts(target.after)
         if (generation.current === started && request.current === sequence) setPage({ ...target, result: { kind: 'ready', value } })
-      } else if (target.kind === 'edit-load' || target.kind === 'check-update' || target.kind === 'edit') {
+      } else if (target.kind === 'publication') {
+        const value = await getPublication(target.id)
+        if (generation.current === started && request.current === sequence) setPage({ ...target, result: { kind: 'ready', value } })
+      } else if (target.kind === 'edit-load' || target.kind === 'check-update' || target.kind === 'edit' || target.kind === 'publish') {
         const value = await getEditableDraft(target.kind === 'edit' ? target.form.id : target.id)
         if (generation.current !== started || request.current !== sequence) return
-        if (target.kind === 'edit-load') setPage(editor(value))
-        else if (target.kind === 'edit') setPage({ ...target, latest: { kind: 'ready', value } })
-        else setPage({ ...target, result: { kind: 'ready', value } })
+        source = value
+        if (target.kind === 'edit') setPage({ ...target, latest: { kind: 'ready', value }, publication: { kind: 'loading' } })
+        else setPage({ ...target, result: { kind: 'ready', value }, publication: { kind: 'loading' } })
       } else {
-        const value = await getDraft(target.id)
-        if (generation.current === started && request.current === sequence) setPage({ ...target, result: { kind: 'ready', value } })
+        const value = saved ?? await getDraft(target.id)
+        if (generation.current !== started || request.current !== sequence) return
+        source = value
+        setPage({ ...target, result: { kind: 'ready', value }, ...(target.kind === 'detail' ? { publication: { kind: 'loading' as const } } : {}) })
+      }
+      if (source && target.kind !== 'check' && target.kind !== 'list' && target.kind !== 'publication') {
+        let publication: PublicationRead
+        try { publication = { kind: 'ready', value: await getPublication(target.kind === 'edit' ? target.form.id : target.id) } }
+        catch (failure) {
+          if (generation.current !== started || request.current !== sequence || await recover(failure, started, sequence, true)) return
+          publication = { kind: rejected(failure, 404, 'DRAFT_NOT_PUBLISHED') ? 'unpublished' : rejected(failure, 404, 'DRAFT_NOT_FOUND') ? 'missing' : 'failed' }
+        }
+        if (generation.current !== started || request.current !== sequence) return
+        if (target.kind === 'edit-load' && publication.kind === 'unpublished') setPage(editor(source as EditableDraftDetail))
+        else if (target.kind === 'edit') setPage({ ...target, latest: { kind: 'ready', value: source as EditableDraftDetail }, publication })
+        else if (target.kind === 'detail') setPage({ ...target, result: { kind: 'ready', value: source as DraftDetail }, publication })
+        else setPage({ ...target, result: { kind: 'ready', value: source as EditableDraftDetail }, publication, ...(target.kind === 'publish' ? { phase: 'checking' as const } : {}) })
       }
     } catch (failure) {
-      if (generation.current !== started || request.current !== sequence || await recover(failure, started, sequence)) return
+      if (generation.current !== started || request.current !== sequence || await recover(failure, started, sequence, target.kind !== 'list' && target.kind !== 'check')) return
       if (generation.current !== started || request.current !== sequence) return
-      const result = { kind: failure instanceof AuthError && failure.problem.code === 'DRAFT_NOT_FOUND' ? 'missing' : 'failed' } as const
+      const result = { kind: rejected(failure, 404, 'DRAFT_NOT_FOUND') ? 'missing' : 'failed' } as const
       if (target.kind === 'edit') setPage({ ...target, latest: result })
+      else if (target.kind === 'publication' && rejected(failure, 404, 'DRAFT_NOT_PUBLISHED')) setPage({ ...target, result: { kind: 'unpublished' } })
       else setPage({ ...target, result })
     }
   }
@@ -197,11 +245,16 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
         await read(check)
         return
       }
-      setPage({ kind: 'detail', id: input.id, result: { kind: 'ready', value: draft } })
+      await read({ kind: 'detail', id: input.id, result: { kind: 'ready', value: draft } }, draft)
     } catch (failure) {
       if (generation.current !== started || request.current !== sequence || await recover(failure, started, sequence)) return
       if (generation.current !== started || request.current !== sequence) return
       const code = failure instanceof AuthError ? failure.problem.code : ''
+      if (original.kind === 'edit' && rejected(failure, 409, 'DRAFT_ALREADY_PUBLISHED')) {
+        try { replaceAddress(`#/drafts/${input.id}/edit`) } catch { /* 保留原核对地址也不会重发修改。 */ }
+        setPage({ ...original, phase: 'frozen', errors: {}, notice: '此来源已形成配置版本，不能继续修改。' })
+        return
+      }
       const editRejected = original.kind === 'edit' && ['DRAFT_REVISION_CONFLICT', 'DRAFT_REVISION_LIMIT', 'DRAFT_NOT_FOUND'].includes(code)
       const known = editRejected || code === (original.kind === 'edit' ? 'DRAFT_UPDATE_FAILED' : 'DRAFT_CREATE_FAILED')
         || ['VALIDATION_FAILED', 'INVALID_REQUEST', 'UNSUPPORTED_MEDIA_TYPE', 'DRAFT_BODY_TOO_LARGE', 'SESSION_READ_FAILED', 'ACCOUNT_STATUS_READ_FAILED', 'CSRF_TOKEN_INVALID'].includes(code)
@@ -236,6 +289,73 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
     }
   }
 
+  // 地址和同步提交标记先于 POST，未知回执只读取一次原来源结果。
+  async function publish() {
+    if (page.kind !== 'publish' || page.phase !== 'checking' || page.result.kind !== 'ready'
+      || page.publication?.kind !== 'unpublished' || !csrf || externalBusy || submitting.current) return
+    const original = page
+    const revision = page.result.value.revision
+    const started = generation.current
+    const sequence = ++request.current
+    submitting.current = true
+    try { replaceAddress(`#/drafts/${page.id}/publication`) }
+    catch {
+      submitting.current = false
+      setPage({ ...original, notice: '无法保留发布结果地址，本次未发送，请重试。' })
+      return
+    }
+    clearNotice()
+    setPage({ ...original, phase: 'submitting', errors: {}, notice: '正在发布…' })
+    try {
+      const value = await publishDraft(original.id, revision, csrf)
+      if (generation.current !== started || request.current !== sequence) return
+      setPage({ kind: 'publication', id: original.id, result: { kind: 'ready', value }, notice: '' })
+    } catch (failure) {
+      if (generation.current !== started || request.current !== sequence || await recover(failure, started, sequence, true)) return
+      if (generation.current !== started || request.current !== sequence) return
+      const conflict = rejected(failure, 409, 'DRAFT_REVISION_CONFLICT')
+      const needsRead = rejected(failure, 503, 'SESSION_READ_FAILED', 'ACCOUNT_STATUS_READ_FAILED')
+      const missing = rejected(failure, 404, 'DRAFT_NOT_FOUND')
+      const csrfRejected = rejected(failure, 403, 'CSRF_TOKEN_INVALID')
+      const fields = rejected(failure, 422, 'DRAFT_NOT_PUBLISHABLE') && failure instanceof AuthError
+        && Array.isArray(failure.problem.errors) && failure.problem.errors.length > 0
+      const known = conflict || needsRead || missing || csrfRejected || fields || rejected(failure, 503, 'DRAFT_PUBLISH_FAILED')
+        || rejected(failure, 400, 'VALIDATION_FAILED', 'INVALID_REQUEST') || rejected(failure, 415, 'UNSUPPORTED_MEDIA_TYPE') || rejected(failure, 413, 'DRAFT_BODY_TOO_LARGE')
+      if (!known) {
+        await read({ kind: 'publication', id: original.id, result: { kind: 'loading' }, notice: '暂时无法确认此次发布。以下仅核对来源已有的配置版本，不会重发发布。' })
+        return
+      }
+      try { replaceAddress(`#/drafts/${original.id}/publish`) }
+      catch {
+        setPage({ kind: 'publication', id: original.id, result: { kind: 'failed' }, notice: '本次发布未完成，无法恢复检查地址。请核对原来源的发布结果。' })
+        return
+      }
+      const errors = fields && failure instanceof AuthError ? Object.fromEntries((failure.problem.errors ?? []).map(item => [item.field, item.message])) : {}
+      // 身份读取故障使旧发布依据失效，必须手动重新读取来源及发布状态。
+      const next: Page = { ...original, phase: conflict ? 'conflict' : needsRead ? 'needs-read' : csrfRejected ? 'refreshing' : 'checking', errors,
+        result: conflict || needsRead ? { kind: 'loading' } : missing ? { kind: 'missing' } : original.result,
+        publication: conflict || needsRead || missing ? undefined : original.publication,
+        notice: conflict ? '草稿已修改，请重新查看已保存内容后再发布。' : fields ? '请补齐草稿并保存后再发布。' : csrfRejected ? '正在更新页面验证信息…' : '本次发布未完成，请恢复读取后手动发布。' }
+      setPage(next)
+      if (csrfRejected) {
+        await refreshToken()
+        if (generation.current !== started || request.current !== sequence) return
+        setPage({ ...next, phase: 'checking', notice: '页面验证信息已更新或待重试获取，请手动发布。' })
+      }
+    } finally {
+      if (generation.current === started) submitting.current = false
+    }
+  }
+
+  // 来源只有取得明确未发布状态才显示写入口，其他状态均保持只读。
+  function publicationStatus(id: string, publication: PublicationRead | undefined, editing = false) {
+    if (!publication || publication.kind === 'loading') return <p role="status">正在读取发布状态…</p>
+    if (publication.kind === 'ready') return <><p role="status">此来源已有配置版本 1</p><a href={`#/drafts/${id}/publication`}>查看配置版本</a></>
+    if (publication.kind === 'failed') return <p role="alert">暂时无法读取发布结果，请重新读取。当前来源只读。</p>
+    if (publication.kind === 'missing') return <p role="status">未找到此编号的来源草稿。</p>
+    return <>{!editing && <a href={`#/drafts/${id}/edit`}>修改草稿</a>}<a href={`#/drafts/${id}/publish`}>首次发布检查</a></>
+  }
+
   function fieldError(field: string) {
     return (page.kind === 'new' || page.kind === 'edit') && page.errors[field] ? <p id={`draft-error-${field}`} className="text-sm text-destructive">{page.errors[field]}</p> : null
   }
@@ -264,7 +384,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       {page.result.kind === 'ready' && <>
         {page.result.value.items.length === 0 && <p>{page.after ? '本页没有草稿。' : '暂无草稿'}</p>}
         <ul className="space-y-3">{page.result.value.items.map(draft => <li key={draft.id}>
-          <a className="break-all" href={`#/drafts/${draft.id}`}>{draft.name} · {draft.id}</a><span> · 草稿</span>
+          <a className="break-all" href={`#/drafts/${draft.id}`}>{draft.name} · {draft.id}</a><span> · 来源草稿</span>
         </li>)}</ul>
         {page.result.value.nextAfter && <Button type="button" onClick={() => { if (page.result.kind === 'ready') void read({ kind: 'list', after: page.result.value.nextAfter ?? undefined, result: { kind: 'loading' } }) }}>下一页草稿</Button>}
       </>}
@@ -274,6 +394,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       {page.result.kind === 'loading' && <p>正在读取草稿…</p>}
       {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
       {page.result.kind === 'missing' && <p role="status">未找到此编号的草稿。</p>}
+      {page.result.kind === 'ready' && <><Detail draft={page.result.value.draft} />{publicationStatus(page.id, page.publication)}</>}
       <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新读取草稿</Button>
     </>}
     {(page.kind === 'new' || page.kind === 'edit') && <form aria-labelledby="draft-create-title" onSubmit={save} className="space-y-4">
@@ -281,6 +402,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       <p className="break-all">本次编号 {page.form.id}</p>
       {page.kind === 'edit' && <a href={`#/drafts/${page.form.id}`}>取消修改</a>}
       {page.notice && <p role="status">{page.notice}</p>}
+      {page.kind === 'edit' && page.phase === 'frozen' && <a href={`#/drafts/${page.form.id}/publication`}>查看配置版本</a>}
       {page.kind === 'edit' && page.phase === 'conflict' && <>
         <Button type="button" disabled={page.latest?.kind === 'loading'} onClick={() => void read(page)}>重新读取草稿</Button>
         <h4>本地未保存输入</h4><pre className="whitespace-pre-wrap break-all">{JSON.stringify(payload(page.form), null, 2)}</pre>
@@ -290,7 +412,8 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
         {page.latest?.kind === 'ready' && <>
           <h4>当前保存内容</h4><Detail draft={page.latest.value.draft} />
           <p>按最新内容重新编辑会丢弃本地未保存输入。</p>
-          <Button type="button" onClick={() => { if (page.latest?.kind === 'ready') setPage(editor(page.latest.value)) }}>按最新内容重新编辑</Button>
+          {publicationStatus(page.form.id, page.publication, true)}
+          <Button type="button" disabled={page.publication?.kind !== 'unpublished'} onClick={() => { if (page.latest?.kind === 'ready' && page.publication?.kind === 'unpublished') setPage(editor(page.latest.value)) }}>按最新内容重新编辑</Button>
         </>}
       </>}
       {page.kind === 'edit' && page.phase === 'missing' && <Button type="button" onClick={() => void read({ kind: 'edit-load', id: page.form.id, result: { kind: 'loading' } })}>重新读取草稿</Button>}
@@ -327,7 +450,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       {page.result.kind === 'loading' && <p>正在读取草稿…</p>}
       {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
       {page.result.kind === 'missing' && <p role="status">本次尚未查到此编号，请稍后重新核对。</p>}
-      {page.result.kind === 'ready' && <><h4>当前保存内容</h4><Detail draft={page.result.value.draft} /><a href={`#/drafts/${page.id}/edit`}>修改草稿</a></>}
+      {page.result.kind === 'ready' && <><h4>当前保存内容</h4><Detail draft={page.result.value.draft} />{publicationStatus(page.id, page.publication)}</>}
       <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对</Button>
     </>}
     {(page.kind === 'detail' || page.kind === 'check') && <>
@@ -341,8 +464,33 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
       {page.result.kind === 'missing' && <p role="status">{page.kind === 'check' ? '本次尚未查到此编号，请稍后重新核对。' : '未找到此编号的草稿。'}</p>}
       {page.result.kind === 'ready' && <>{page.kind === 'check' && <p>已查到此编号的草稿。</p>}<Detail draft={page.result.value} /></>}
-      {page.kind === 'detail' && page.result.kind === 'ready' && <a href={`#/drafts/${page.id}/edit`}>修改草稿</a>}
+      {page.kind === 'detail' && page.result.kind === 'ready' && publicationStatus(page.id, page.publication)}
       <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>{page.kind === 'check' ? '重新核对' : '重新读取草稿'}</Button>
+    </>}
+    {page.kind === 'publish' && <>
+      <h3>首次发布检查</h3><p className="break-all">来源编号 {page.id}</p>
+      {page.notice && <p role="status">{page.notice}</p>}
+      {!['conflict', 'needs-read'].includes(page.phase) && page.result.kind === 'loading' && <p>正在读取已保存内容…</p>}
+      {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
+      {page.result.kind === 'missing' && <p role="status">未找到此编号的草稿。</p>}
+      {page.result.kind === 'ready' && <><p>来源修订 {page.result.value.revision}</p><h4>已保存内容</h4><Detail draft={page.result.value.draft} />
+        {page.publication?.kind !== 'unpublished' && publicationStatus(page.id, page.publication)}
+        {page.publication?.kind === 'unpublished' && <><p>仅发布上述已保存配置。保存与发布不会访问上游。</p><a href={`#/drafts/${page.id}/edit`}>修改来源草稿</a></>}
+      </>}
+      {Object.entries(page.errors).length > 0 && <ul role="alert">{Object.entries(page.errors).map(([field, message]) => <li key={field}>{field}：{message}</li>)}</ul>}
+      <Button type="button" disabled={!csrf || externalBusy || page.phase !== 'checking' || page.result.kind !== 'ready' || page.publication?.kind !== 'unpublished'} onClick={() => void publish()}>首次发布</Button>
+      <Button type="button" disabled={page.phase === 'submitting' || page.phase === 'refreshing' || (!['conflict', 'needs-read'].includes(page.phase) && page.result.kind === 'loading')} onClick={() => void read({ ...page, phase: 'checking', errors: {}, notice: '' })}>重新查看已保存内容</Button>
+    </>}
+    {page.kind === 'publication' && <>
+      <h3>配置版本</h3>{page.notice && <p role="status">{page.notice}</p>}
+      <a className="break-all" href={`#/drafts/${page.id}/publication`}>发布结果核对链接 · {page.id}</a>
+      {page.result.kind === 'loading' && <p>正在读取发布结果…</p>}
+      {page.result.kind === 'failed' && <p role="alert">暂时无法读取发布结果，请重试。</p>}
+      {page.result.kind === 'missing' && <p role="status">未找到此编号的来源草稿。</p>}
+      {page.result.kind === 'unpublished' && <p role="status">本次尚未查到配置版本，请稍后重新核对。</p>}
+      {page.result.kind === 'ready' && <Publication version={page.result.value} />}
+      <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对发布结果</Button>
+      <a href={`#/drafts/${page.id}/publish`}>重新查看发布检查</a>
     </>}
   </section>
 }
