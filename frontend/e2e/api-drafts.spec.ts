@@ -30,6 +30,22 @@ async function editDraft(page: Page) {
   await expect(page.getByRole('form', { name: '修改 API 草稿', exact: true })).toBeVisible()
 }
 
+// 从可见分页查找指定草稿，不假定其他场景创建的数据少于五十项。
+async function openListedDraft(page: Page, name: string, id: string) {
+  const drafts = page.getByRole('region', { name: 'API 草稿', exact: true })
+  const entry = drafts.getByRole('link', { name: `${name} · ${id}`, exact: true })
+  await expect(drafts.getByRole('link', { name: / · / }).first()).toBeVisible()
+  while (await entry.count() === 0) {
+    const response = page.waitForResponse(reply => new URL(reply.url()).pathname === '/api/admin/api-drafts')
+    await drafts.getByRole('button', { name: '下一页草稿', exact: true }).click()
+    const list = await (await response).json()
+    const first = list.items[0]
+    expect(first).toBeDefined()
+    await expect(drafts.getByRole('link', { name: `${first.name} · ${first.id}`, exact: true })).toBeVisible()
+  }
+  await entry.click()
+}
+
 test('仅名称和全部配置首次保存后刷新，仍按同一编号显示全部原文', async ({ page }) => {
   await login(page)
   const name = `库存-${randomUUID()}`
@@ -66,11 +82,13 @@ test('仅名称和全部配置首次保存后刷新，仍按同一编号显示�
   await expect(detail.locator('b')).toHaveCount(0)
   await expect(detail.getByRole('heading', { name: '字段 2', exact: true })).toBeVisible()
   await page.getByRole('link', { name: '草稿列表', exact: true }).click()
-  await expect(page.getByRole('link', { name: `${name} · ${firstId}`, exact: true })).toBeVisible()
-  await page.getByRole('link', { name: `${name} · ${secondId}`, exact: true }).click()
+  await openListedDraft(page, name, firstId)
+  await expect(page.getByText(firstId, { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: '草稿列表', exact: true }).click()
+  await openListedDraft(page, name, secondId)
   await expect(page.getByText('按仓库 查库存', { exact: true })).toBeVisible()
   await page.getByRole('link', { name: '草稿列表', exact: true }).click()
-  await page.getByRole('link', { name: `${name} · ${firstId}`, exact: true }).click()
+  await openListedDraft(page, name, firstId)
   await expect(page.getByText(firstId, { exact: true })).toBeVisible()
   await expect(page.getByText('按仓库 查库存', { exact: true })).toHaveCount(0)
 })

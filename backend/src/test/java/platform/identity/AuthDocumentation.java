@@ -76,6 +76,12 @@ final class AuthDocumentation {
         write(name, exchange, session, requestBody, null, mapper);
     }
 
+    // 目录示例来自已断言的只读交互，沿用统一 Cookie 和令牌脱敏。
+    static void documentCatalog(String name, HttpResponse<String> exchange, String session,
+                                ObjectMapper mapper) throws Exception {
+        write(name, exchange, session, "", null, mapper);
+    }
+
     private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
                               String password, ObjectMapper mapper) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();

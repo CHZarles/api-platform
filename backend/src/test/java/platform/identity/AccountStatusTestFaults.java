@@ -1,5 +1,6 @@
 package platform.identity;
 
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.mockito.invocation.InvocationOnMock;
@@ -38,6 +39,7 @@ class AccountStatusTestFaults {
     static class Gate {
         final CountDownLatch reached = new CountDownLatch(1);
         final CountDownLatch resume = new CountDownLatch(1);
+        UUID publicationApiId;
 
         // 固定执行交错点，超时即失败，禁止依赖调度运气。
         void pause() {
@@ -167,6 +169,17 @@ class AccountStatusTestFaults {
     // 只注入指定 SQL 阶段，其他数据库和会话操作继续使用真实 PostgreSQL。
     private static Object database(InvocationOnMock invocation) throws Throwable {
         if (invocation.getArguments().length > 0 && invocation.getArgument(0) instanceof String sql) {
+            if (sql.startsWith("INSERT INTO api_config_version") && invocation.getMethod().isVarArgs()
+                    && (marker().equals("draft-publish-after-write-paused")
+                    || marker().equals("draft-publish-after-write-paused-fail"))) {
+                Object result = invocation.callRealMethod();
+                gate.publicationApiId = (UUID) ((Object[]) invocation.getRawArguments()[1])[0];
+                gate.pause();
+                if (marker().equals("draft-publish-after-write-paused-fail")) {
+                    throw new DataAccessResourceFailureException("test failure after paused publication insert");
+                }
+                return result;
+            }
             if (marker().equals("draft-publish-after-write") && sql.startsWith("INSERT INTO api_config_version")) {
                 invocation.callRealMethod();
                 throw new DataAccessResourceFailureException("test failure after real publication insert");

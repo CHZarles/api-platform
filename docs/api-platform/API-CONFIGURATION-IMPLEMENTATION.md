@@ -1,8 +1,9 @@
 <a id="api-草稿的实施设计"></a>
+<a id="api-草稿与发布实施设计"></a>
 
-# API 草稿与发布实施设计
+# API 配置与目录实施设计
 
-本页说明草稿创建、查阅、修改和首次发布的组件职责、调用顺序与测试入口。业务规则见[领域模型](API-DOMAIN-MODEL.md)，字段及恢复见 [HTTP 契约](API-HTTP-API.md)，数据字典与提交边界见[数据库设计](API-DATABASE-DESIGN.md)。操作步骤见[使用指南](USER-GUIDE.md)。
+本页说明草稿创建、查阅、修改、首次发布和[目录阅读](#目录阅读设计计划)的组件职责、调用顺序与测试入口。业务规则见[领域模型](API-DOMAIN-MODEL.md)，字段及恢复见 [HTTP 契约](API-HTTP-API.md)，数据字典与提交边界见[数据库设计](API-DATABASE-DESIGN.md)。操作步骤见[使用指南](USER-GUIDE.md)。
 
 <a id="记录与编号选择"></a>
 ## 数据与编号
@@ -13,7 +14,7 @@
 
 ## 组件接线
 
-[IdentityApplication](../../backend/src/main/java/platform/identity/IdentityApplication.java) 扫描 `platform.identity` 和 `platform.api.draft` 的组件及实体。草稿服务使用 `EntityManager` 和 `JdbcTemplate`，共用主数据源与事务管理器。
+[IdentityApplication](../../backend/src/main/java/platform/identity/IdentityApplication.java) 扫描 `platform.identity`、`platform.api.draft` 和 `platform.api.catalog` 的组件。实体扫描仍仅包含身份与草稿包，目录没有新实体。草稿服务使用 `EntityManager` 和 `JdbcTemplate`，共用主数据源与事务管理器。
 
 | 组件 | 职责 |
 | --- | --- |
@@ -166,6 +167,154 @@ sequenceDiagram
     end
 ```
 
+<a id="目录阅读设计计划"></a>
+## 目录阅读
+
+目录后端与网页已实现，对应[目录需求与 C-A1 至 C-A9](PRODUCT-SCOPE.md#已发布-api-目录的需求分析计划)，沿用用户已确认的 C-Q1、C-Q2。[HTTP 结构及恢复](API-HTTP-API.md#目录阅读接口计划)与[数据读取规则](API-DATABASE-DESIGN.md#目录读取计划)分别在对应文档维护，不修改管理侧契约。
+
+### 方案与数据结构
+
+| 方案 | 取舍 |
+| --- | --- |
+| 直接读取已有配置版本的文档投影 | 采用。版本是已提交文档的唯一来源，无须复制、同步或新增迁移。查询和响应均限制字段，普通用户不能拿到管理配置。 |
+| 发布时另写目录表或复用完整管理响应后删字段 | 不采用。前者增加两份数据的一致性责任，后者使目录依赖草稿管理模型，并容易遗漏敏感字段。 |
+
+`platform.api.catalog` 承担目录读取，不依赖 `platform.api.draft` 的管理模型。后端数据类型如下。
+
+| 类型 | 数据与职责 |
+| --- | --- |
+| `CatalogSummary` | `UUID apiId, String name`，只表示目录条目。 |
+| `CatalogPage` | `List<CatalogSummary> items, UUID nextAfter`；复制列表，游标可空且序列化为显式 JSON `null`。 |
+| `CatalogInputField` | `String location, String name, String type, boolean required`；在存储解码边界检查完整性与枚举，构造后内部不再重复验证。 |
+| `CatalogDetail` | `UUID apiId, int versionNumber, String name, String description, String method, List<CatalogInputField> inputFields, String requestExample, String responseExample`；复制字段列表，仅可选说明与示例为空并在 JSON 中省略。没有上游或来源管理字段。 |
+
+[CatalogModels](../../backend/src/main/java/platform/api/catalog/CatalogModels.java) 持有上述包内 records。`DraftModels` 仍为包内可见，没有为复用几项字段而公开整个草稿模型，也没有目录实体、通用仓储或映射框架。
+
+### 类与方法职责
+
+| 组件 | 方法与边界 |
+| --- | --- |
+| [ApiCatalogController](../../backend/src/main/java/platform/api/catalog/ApiCatalogController.java) | `list(HttpServletRequest)`、`detail(String apiId, HttpServletRequest)` 校验路径与查询参数，调用服务，映射格式错误、未找到和读取失败。规范 UUID 的解析为本控制器私有辅助方法，不依赖 `DraftValidation`。 |
+| [ApiCatalogService](../../backend/src/main/java/platform/api/catalog/ApiCatalogService.java) | `CatalogPage list(UUID after)`、`Optional<CatalogDetail> find(UUID apiId)`，以 `JdbcTemplate` 和只读 `TransactionTemplate` 查询主库。解码及投影私有方法只接触文档列；不依赖 `ApiDraftService`、`ManagementAuthority` 或任何 HTTP 客户端。 |
+| `IdentityApplication` | 组件扫描包含 `platform.api.catalog`。没有新实体，`@EntityScan` 和其他包扫描范围不变。 |
+| 现有安全过滤器与 `ErrorResponses` | 沿用正常会话、认证版本、固定期限、待改密拒绝、响应头与错误结构。`SecurityConfig` 的 `.anyRequest().authenticated()` 已覆盖新路径，无须新增匿名匹配或修改 `/api/admin/**`。 |
+| [apiCatalogs.ts](../../frontend/src/apiCatalogs.ts) | 导出 `listCatalog(after?: string): Promise<CatalogPage>`、`getCatalogApi(apiId: string): Promise<CatalogDetail>` 和对应 TS 类型。复用 `apiRequest<unknown>`，要求实际 `200`，在网络边界验证数据后才返回。 |
+| [ApiCatalog.tsx](../../frontend/src/ApiCatalog.tsx) | 管理目录子路由、列表与详情读取状态、分页、重试和失效回调。名称与示例只作文本渲染，不用 HTML 或 JSON 数值重建；不复用会展示上游信息的管理详情组件。 |
+| [App](../../frontend/src/App.tsx) | 身份恢复成功后为正常普通用户挂载目录；空 hash 默认目录首屏，并提供 `#/catalog` 链接。管理员导航及管理页面保持原样。目录读取不等待 CSRF；身份拒绝复用现有登录恢复或身份重读，`restoreIdentity` 同时匹配实际状态与错误码。 |
+
+后端允许正常管理员读取目录端点，因为目录只要求正常登录；本次不新增管理员目录导航，不改变管理员 Key 或调用资格。新增方法按项目要求使用中文注释说明作用，注释不替代契约或测试。
+
+```mermaid
+classDiagram
+    direction LR
+    class ApiCatalogController {
+        +list(request)
+        +detail(apiId, request)
+    }
+    class ApiCatalogService {
+        +list(UUID after) CatalogPage
+        +find(UUID apiId) Optional~CatalogDetail~
+    }
+    class CatalogPage {
+        List~CatalogSummary~ items
+        UUID nextAfter
+    }
+    class CatalogDetail {
+        UUID apiId
+        int versionNumber
+        String name
+        String method
+        List~CatalogInputField~ inputFields
+    }
+    ApiCatalogController --> ApiCatalogService
+    ApiCatalogService --> CatalogPage
+    ApiCatalogService --> CatalogDetail
+    CatalogPage *-- CatalogSummary
+    CatalogDetail *-- CatalogInputField
+```
+
+<a id="页面身份与请求状态"></a>
+<a id="页面身份与请求状态计划"></a>
+### 页面、身份与请求状态
+
+| 页面地址 | 读取与展示 |
+| --- | --- |
+| `/#/catalog`，或正常普通用户的空 hash | 读取目录首页，显示名称、完整 API 编号、详情链接；确认为空才显示“暂无已发布 API”。 |
+| `/#/catalog?after={apiId}` | 用同一游标读取下一页；“下一页”改变 hash，浏览器返回按原地址重新读取。不在内存累积全部页面。 |
+| `/#/catalog/{apiId}` | 直接按 API 编号读目录详情，无须先请求列表或管理来源。展示版本号和文档字段，固定显示 C-Q1 的只读提示，无调用、编辑或发布按钮。 |
+| 不合法的目录地址 | 显示地址错误及返回目录入口，不猜测编号，不请求管理端点。 |
+
+`ApiCatalog` 是子路由与目录数据的唯一持有者。用 `CatalogView` 区分 `list`、`detail`、`invalid`、`revoked`；列表的结果为 `loading`、`ready` 或 `failed`，详情另有 `notFound`。空目录是 `ready` 中的空数组，不是错误状态。首次加载、换页、换 API 或重试时清除上一结果再进入 `loading`；失败只显示错误和读取重试，不把旧详情当成新编号的内容。
+
+请求层验证响应成员白名单、必填字段、UUID、版本 `1`、GET 方法、完整字段行和示例字符串。列表至多 50 项，`nextAfter` 必为 `null` 或本页最后一项的有效编号，详情编号须匹配请求。无需再次解析示例或重新执行发布门槛。实际状态与错误码的匹配表由 HTTP 契约持有；普通读取失败不得调用退出或令牌恢复。
+
+组件使用现有的代次做法。页面或请求代次在换路由、重试和卸载时失效；App 以身份代次和用户编号给目录组件设置 key。任何成功、失败和身份恢复回调执行前均核对页面请求代次，App 回调再核对身份代次。异步恢复返回后仍须复核。React StrictMode 的第一次挂载回调不得作用于第二次挂载。
+
+明确的 `401` 先清空目录状态并交给 App 恢复登录；有效的 `403 PASSWORD_CHANGE_REQUIRED` 先撤下目录，再读当前身份进入改密。身份恢复或会话读取失败期间不挂载旧目录。保留详情 hash，不将配置内容写入 localStorage 或其他跨身份缓存。重新登录只重新 GET，不能恢复任何管理写操作。
+
+### 关键交互顺序
+
+下图表示当前目录页面与后端的读取顺序。
+
+```mermaid
+sequenceDiagram
+    actor Admin as 管理员
+    actor User as 普通用户
+    participant Page as App 与目录页
+    participant Auth as 现有身份过滤器
+    participant API as 目录控制器与服务
+    participant DB as PostgreSQL
+    Admin->>DB: 通过现有发布事务提交版本
+    User->>Page: 登录后打开目录
+    Page->>Auth: GET /api/catalog
+    Auth->>Auth: 检查会话期限、账号版本与待改密状态
+    Auth->>API: 通过后进入控制器
+    API->>DB: 只读查询版本编号与名称
+    DB-->>API: 版本编号与名称
+    API-->>Page: 200 目录页
+    User->>Page: 打开详情或刷新同一地址
+    Page->>Auth: GET /api/catalog/{apiId}
+    alt 身份有效
+        Auth->>API: 通过后校验编号
+        API->>DB: 按 API 编号只读文档列
+        alt 读到已提交版本
+            DB-->>API: 同一版本的文档投影
+            API-->>Page: 200 目录详情
+            Page-->>User: 文档及暂不支持平台调用的提示
+        else 本次未见版本
+            API-->>Page: 404 CATALOG_API_NOT_FOUND
+        else 查询、解码或事务失败
+            API-->>Page: 503 CATALOG_READ_FAILED
+        end
+    else 身份被拒绝
+        Auth-->>Page: 401 或待改密 403
+        Page->>Page: 清空目录，恢复登录或改密
+    end
+    Note over Page,DB: 所有读取均不请求上游，不触发保存或发布
+```
+
+### 验收数据与测试计划
+
+下表是完整目录行为的验收目标，不是逐项执行报告。后端、前端模拟请求与真实服务测试入口见[测试入口](#测试入口)，实际运行范围由 Issue 和开发日志记录。发布可见性已有确定性交错测试，不以普通浏览通过代替事务边界验证。
+
+普通数据通过现有管理 HTTP 创建与发布，记录来源编号与回执中的 API 编号，不假定二者相同。使用独立测试库，不写生产数据。准备一个管理员、两个正常普通用户和一个待改密用户；普通用户使用独立 Cookie。用可计数的模拟上游验证目录阅读后请求数为零，另以不可达地址证明上游离线不影响文档读取。
+
+| 数据与场景 | 预期断言与需求 |
+| --- | --- |
+| P1“库存查询”，GET，`sku` 为必填 STRING、`includeEmpty` 为可选 BOOLEAN；说明与示例已填，响应示例含空白及 `9007199254740993`；管理配置含独有上游标记 | 两个普通用户均能从列表按 API 编号打开、直接访问及刷新同一版本。保留行序、`false` 和示例原文；目录响应白名单内外均不泄露管理标记。C-A1、C-A2、C-A9。 |
+| P2 同名“库存查询”，输入为 `[]`，无说明和示例；另一个已发布版本的示例文本为 JSON 标量 `null` | 同名不串内容，不合并条目；缺项省略、空数组与文本 `null` 各自展示。重复发布 P1 不增目录项。C-A4、C-A5。 |
+| D1 仅名称草稿、D2 完整未发布草稿、D3 发布被完整性检查拒绝；一个不存在的 API 编号 | 均不出现在列表。以各来源编号查询目录不返回草稿；详情统一未找到，不泄露草稿存在性。C-A3。 |
+| 无版本的空库，以及累计 51 个已发布来源 | 空库返回成功空数组；排序后首页 50 项、下一页 1 项，每个 API 均可打开；错误游标和多余参数被拒绝。C-A1、C-A5。 |
+| 发布事务在 INSERT 后暂停，随后分别提交或回滚 | 未提交时目录不可见，提交后重新读取可见，回滚后不可见；不增加同步表或后台任务。C-A3、C-A8。 |
+| 匿名、固定期限到达、禁用后旧 Cookie、重置密码后旧 Cookie、角色变化后旧 Cookie、有效待改密 Cookie | 列表与详情逐一验证拒绝；正常普通用户仍被管理端点拒绝。鉴权先于无效编号及目标存在性。C-A6。 |
+| 列表或详情 SQL 故障、字段 JSON 损坏、身份读取故障、页面读取中断 | 不是空目录或未找到，恢复后手动 GET 成功；旧内容被撤下，不出现管理写请求。C-A7、C-A8。 |
+| 受控响应 `503 CATALOG_API_NOT_FOUND`、列表真实或模拟 404、`500 SESSION_EXPIRED`、无效 200、错误详情编号，以及旧页面或旧身份的迟到响应 | 均不能误报空目录、未找到、退出新身份或覆盖新页面。App 启动恢复和目录待改密后的 `/api/auth/me` 重读也须覆盖 `500 SESSION_EXPIRED` 与合法 `401` 的区别。另测 StrictMode 重挂载和 CSRF 挂起时仍能读取。C-A2、C-A7。 |
+| 目录页与详情在真实服务中浏览、分页、刷新、重试、退出再登录 | 上游零请求；没有调用地址或调用按钮，不展示管理配置，普通用户不需要 Key。原管理员保存、修改、发布及会话回归通过。C-A8、C-A9。 |
+
+目录后端测试使用独立 Cookie、真实 HTTP 与 PostgreSQL。发布可见性测试在真实版本 INSERT 完成后暂停，使用夹具捕获的同一 API 编号，从普通用户 HTTP 验证提交前不可见、提交后可读、回滚后仍不可见。复用已有 `Gate`，等待有超时，结束时释放并清理静态状态；不通过数据库计数代替用户可见断言。SQL 故障通过测试库临时改名表触发，损坏字段通过定点更新注入，结束后恢复；期限使用已有测试时钟，没有生产故障入口。通过断言的目录交互由 `AuthDocumentation.documentCatalog` 生成脱敏示例，再由 AsciiDoc 编入后端 JAR。
+
+前端客户端、目录组件与 App 测试使用模拟 HTTP；真实服务网页流程由 Playwright 连接已打包后端及独立 PostgreSQL。浏览器响应中断与迟到响应由拦截器控制，不是自然网络或存储故障。目录没有改变数据库结构或会话序列化格式，不增加版本迁移基线。
+
 <a id="验收入口"></a>
 <a id="验收数据与测试入口"></a>
 <a id="验收数据与测试入口-1"></a>
@@ -176,12 +325,16 @@ sequenceDiagram
 | 入口 | 断言范围 |
 | --- | --- |
 | [ApiDraftApiTests](../../backend/src/test/java/platform/identity/ApiDraftApiTests.java) | 随机端口 HTTP、独立 Cookie、PostgreSQL Testcontainers 和受控时钟。覆盖创建、修改、首次发布的字段、持久化、权限、并发、事务结果、读取故障及上游零请求。 |
+| [ApiCatalogApiTests](../../backend/src/test/java/platform/identity/ApiCatalogApiTests.java) | 独立普通用户的目录与重复详情读取、发布提交或回滚前后的可见性、空目录与未发布来源、同名、可选文档、分页、严格参数、身份限制、HEAD、真实 SQL 故障恢复、损坏字段及上游零请求。 |
 | [DraftValidationTests](../../backend/src/test/java/platform/api/draft/DraftValidationTests.java) | 直接构造保存入口不允许的配置，验证发布校验及快照列表复制。 |
 | [apiDrafts.test.tsx](../../frontend/src/apiDrafts.test.tsx) | 传输字段、成功状态、修订、回执配置、默认超时标记与已有版本来源修订。 |
+| [apiCatalogs.test.tsx](../../frontend/src/apiCatalogs.test.tsx) | 目录客户端的公共字段、成功状态、分页游标、详情编号和错误正文边界。 |
+| [ApiCatalog.test.tsx](../../frontend/src/ApiCatalog.test.tsx) · [App.test.tsx](../../frontend/src/App.test.tsx) | 模拟 HTTP 下的目录列表、详情、空结果、重试、身份恢复、页面与身份代次隔离。 |
 | [ApiDraftManagement.test.tsx](../../frontend/src/ApiDraftManagement.test.tsx) | 组件模拟请求。覆盖字段编辑、CSRF 手动恢复、未知结果只读核对、修订冲突、身份与旧回调隔离、发布成组加载及异常状态码组合。 |
 | [api-drafts.spec.ts](../../frontend/e2e/api-drafts.spec.ts) | Playwright 连接真实前后端和独立 PostgreSQL。覆盖创建、修改、冲突、补齐后发布、冻结、丢失真实成功回执、刷新、CSRF 与撤权恢复。浏览器拦截响应的场景不等同于后端提交故障。 |
+| [api-catalog.spec.ts](../../frontend/e2e/api-catalog.spec.ts) | 真实网页发布与独立用户阅读、分页、详情直达与刷新、上游离线、未找到、读取中断恢复、账号禁用与重置密码、旧详情迟到响应。 |
 | [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) | 冻结旧应用签发 Cookie 并写入测试数据后升级；验证旧 Cookie、旧草稿原文与修订，以及旧客户端依赖的 HTTP 响应格式，不运行旧浏览器页面。 |
 
 [AccountStatusTestFaults](../../backend/src/test/java/platform/identity/AccountStatusTestFaults.java) 识别三个草稿管理事务，在锁前、写入后与提交边界注入故障或暂停，用于验证回滚、未知提交、失权交错及在途读取。[ApiDraftTestFaults](../../backend/src/test/java/platform/identity/ApiDraftTestFaults.java) 注入草稿 JPA SQL 故障。夹具只位于测试代码，不进入生产 JAR。
 
-[AuthDocumentation](../../backend/src/test/java/platform/identity/AuthDocumentation.java) 从已断言的同一次 HTTP 交互生成请求与响应片段，生成前脱敏 Cookie、CSRF 和会话值。[AsciiDoc 首页](../../backend/src/docs/asciidoc/index.adoc)引用创建、修改、发布及失败示例，[Maven 构建](../../backend/pom.xml)清理旧片段并在测试后编译 HTML，缺少引用时失败。[ADR-0021](adr/0021-test-generated-api-docs.md)
+[AuthDocumentation](../../backend/src/test/java/platform/identity/AuthDocumentation.java) 从已断言的同一次 HTTP 交互生成请求与响应片段，生成前脱敏 Cookie、CSRF 和会话值。[AsciiDoc 首页](../../backend/src/docs/asciidoc/index.adoc)引用创建、修改、发布、目录及失败示例，[Maven 构建](../../backend/pom.xml)清理旧片段并在测试后编译 HTML，缺少引用时失败。[ADR-0021](adr/0021-test-generated-api-docs.md)

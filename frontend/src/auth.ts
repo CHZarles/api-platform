@@ -21,15 +21,28 @@ export async function apiRequest<T>(path: string, options?: RequestInit, expecte
   return response.status === 204 ? undefined as T : await response.json()
 }
 
-export const currentIdentity = () => apiRequest<Identity>('/api/auth/me')
+// 身份成功响应先在网络边界验证，缺失改密状态不能获得目录资格。
+function parseIdentity(value: unknown): Identity {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid identity')
+  const identity = value as Record<string, unknown>
+  if (typeof identity.user !== 'object' || identity.user === null || Array.isArray(identity.user)
+    || typeof identity.mustChangePassword !== 'boolean' || typeof identity.expiresAt !== 'string') throw new Error('Invalid identity')
+  const user = identity.user as Record<string, unknown>
+  if (typeof user.id !== 'string' || typeof user.username !== 'string' || (user.role !== 'ADMIN' && user.role !== 'USER')) throw new Error('Invalid identity')
+  return value as Identity
+}
+
+// 只有完整的实际 200 身份响应可以恢复当前会话。
+export const currentIdentity = async () => parseIdentity(await apiRequest<unknown>('/api/auth/me', undefined, 200))
 export const csrfToken = () => apiRequest<Token>('/api/auth/csrf')
 
-export function signIn(username: string, password: string, csrf: Token) {
-  return apiRequest<Identity>('/api/auth/login', {
+// 登录成功与身份恢复采用同一数据约束，防止无效成功响应进入页面。
+export async function signIn(username: string, password: string, csrf: Token) {
+  return parseIdentity(await apiRequest<unknown>('/api/auth/login', {
     method: 'POST',
     headers: { [csrf.headerName]: csrf.token },
     body: new URLSearchParams({ username, password }),
-  })
+  }, 200))
 }
 
 export function signOut(csrf: Token) {
