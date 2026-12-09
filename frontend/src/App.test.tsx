@@ -1,17 +1,50 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import App from './App'
 
-const identity = { user: { id: '1', username: 'admin', role: 'ADMIN' }, expiresAt: '2026-12-05T12:00:00Z' }
+const identity = { user: { id: '1', username: 'admin', role: 'ADMIN' }, expiresAt: '2026-12-05T12:00:00Z', mustChangePassword: false }
 const token = { headerName: 'X-CSRF-TOKEN', token: 'test-token' }
 const colleague = { id: '2', username: 'alice bob', role: 'USER' }
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const problem = (code: string, message: string, status: number) => json({ code, message }, status)
+const catalogApiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
+const reader = { user: { id: '2', username: 'reader', role: 'USER' }, mustChangePassword: false, expiresAt: identity.expiresAt }
+const catalogDocument = { apiId: catalogApiId, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [] }
 
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  window.history.replaceState(null, '', '/')
+})
+
+test('普通用户从目录打开已发布 API，详情地址可直接读取并在刷新后保留', async () => {
+  const apiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
+  const ordinary = { user: { id: '2', username: 'reader', role: 'USER' }, mustChangePassword: false, expiresAt: identity.expiresAt }
+  const detail = { apiId, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [], responseExample: ' { "count":9007199254740993 } ' }
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return Promise.resolve(json(ordinary))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === '/api/catalog') return Promise.resolve(json({ items: [{ apiId, name: detail.name }], nextAfter: null }))
+    if (path === `/api/catalog/${apiId}`) return Promise.resolve(json(detail))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  const first = render(<App />)
+  await userEvent.setup().click(await screen.findByRole('link', { name: `库存查询 · ${apiId}` }))
+  await screen.findByRole('heading', { name: 'API 文档' })
+  expect(window.location.hash).toBe(`#/catalog/${apiId}`)
+  expect((await screen.findByText(detail.responseExample, { normalizer: value => value })).textContent).toBe(detail.responseExample)
+  expect(screen.getByText('当前仅供查阅，暂不支持通过平台调用')).toBeTruthy()
+  first.unmount()
+  fetchMock.mockClear()
+  render(<App />)
+  await screen.findByRole('heading', { name: 'API 文档' })
+  await screen.findByText('库存查询')
+  expect(window.location.hash).toBe(`#/catalog/${apiId}`)
+  expect(fetchMock.mock.calls.map(([path]) => path)).toContain(`/api/catalog/${apiId}`)
+  expect(fetchMock.mock.calls.some(([path]) => path === '/api/catalog' || path.startsWith('/api/admin/'))).toBe(false)
 })
 
 function responses(...replies: Response[]) {
@@ -149,4 +182,219 @@ test.each([
   await screen.findByText(notice)
   expect(screen.getByLabelText<HTMLInputElement>('用户名').value).toBe('')
   expect(screen.getByLabelText<HTMLInputElement>('密码').value).toBe('')
+})
+
+// 在公开网络边界控制完成时机，检查旧身份回调是否仍有可见影响。
+function pendingReply() {
+  let resolve!: (value: Response) => void
+  const promise = new Promise<Response>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+test.each([[500, 'SESSION_EXPIRED'], [500, 'AUTHENTICATION_REQUIRED'], [403, 'PASSWORD_CHANGE_REQUIRED']])('初始身份读取的 %s %s 保留为可重试故障', async (status, code) => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(problem(code, '身份读取故障', status))
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByRole('button', { name: '重试读取登录状态' })
+  expect(screen.queryByRole('form', { name: '登录' })).toBeNull()
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+  expect(screen.queryByText('登录已过期，请重新登录')).toBeNull()
+  expect(fetchMock.mock.calls).toEqual([['/api/auth/me', undefined]])
+})
+
+test.each(['AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED'])('初始身份读取的真实 401 %s 返回登录', async code => {
+  const fetchMock = vi.fn((path: string) => Promise.resolve(path === '/api/auth/me'
+    ? problem(code, '请先登录。', 401) : json(token)))
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByRole('button', { name: '登录' })
+  expect(screen.queryByRole('button', { name: '重试读取登录状态' })).toBeNull()
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+})
+
+test('目录直达不等待挂起的 CSRF，也不发送管理或写请求', async () => {
+  window.history.replaceState(null, '', `#/catalog/${catalogApiId}`)
+  const csrf = pendingReply()
+  const fetchMock = vi.fn((path: string, _options?: RequestInit) => {
+    if (path === '/api/auth/me') return Promise.resolve(json(reader))
+    if (path === '/api/auth/csrf') return csrf.promise
+    if (path === `/api/catalog/${catalogApiId}`) return Promise.resolve(json(catalogDocument))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByText('库存查询')
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '退出登录' }).disabled).toBe(true)
+  expect(fetchMock.mock.calls.map(([path]) => path).sort()).toEqual(['/api/auth/csrf', '/api/auth/me', `/api/catalog/${catalogApiId}`].sort())
+  expect(fetchMock.mock.calls.every(call => call.length === 1 || call[1] === undefined)).toBe(true)
+})
+
+test.each(['SESSION_EXPIRED', 'AUTHENTICATION_REQUIRED'])('目录真实 401 %s 清除文档并保留重新登录后的详情地址', async code => {
+  window.history.replaceState(null, '', `#/catalog/${catalogApiId}`)
+  let reads = 0
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me' || path === '/api/auth/login') return Promise.resolve(json(reader))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === `/api/catalog/${catalogApiId}`) return Promise.resolve(++reads === 2 ? problem(code, '请先登录', 401) : json(catalogDocument))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByText('库存查询')
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '重新读取 API 文档' }))
+  await screen.findByRole('button', { name: '登录' })
+  expect(screen.queryByText('库存查询')).toBeNull()
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+  expect(window.location.hash).toBe(`#/catalog/${catalogApiId}`)
+  await user.type(screen.getByLabelText('用户名'), 'reader')
+  await user.type(screen.getByLabelText('密码'), 'password')
+  await user.click(screen.getByRole('button', { name: '登录' }))
+  await screen.findByText('库存查询')
+  expect(reads).toBe(3)
+  expect(window.location.hash).toBe(`#/catalog/${catalogApiId}`)
+})
+
+test.each(['success', 'expired', 'restricted', 'failure'])('换账号后旧目录的 %s 不能影响新身份和新文档', async outcome => {
+  window.history.replaceState(null, '', `#/catalog/${catalogApiId}`)
+  const old = pendingReply()
+  const nextReader = { ...reader, user: { ...reader.user, id: '3', username: 'second-reader' } }
+  let reads = 0
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return Promise.resolve(json(reader))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === '/api/auth/logout') return Promise.resolve(new Response(null, { status: 204 }))
+    if (path === '/api/auth/login') return Promise.resolve(json(nextReader))
+    if (path === `/api/catalog/${catalogApiId}`) {
+      reads += 1
+      return reads === 2 ? old.promise : Promise.resolve(json({ ...catalogDocument, name: reads === 1 ? '旧身份文档' : '新身份文档' }))
+    }
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByText('旧身份文档')
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '重新读取 API 文档' }))
+  expect(screen.queryByText('旧身份文档')).toBeNull()
+  await user.click(screen.getByRole('button', { name: '退出登录' }))
+  await screen.findByRole('button', { name: '登录' })
+  await user.type(screen.getByLabelText('用户名'), 'second-reader')
+  await user.type(screen.getByLabelText('密码'), 'password')
+  await user.click(screen.getByRole('button', { name: '登录' }))
+  await screen.findByText('新身份文档')
+  const count = fetchMock.mock.calls.length
+  await act(async () => old.resolve(outcome === 'success' ? json({ ...catalogDocument, name: '迟到旧文档' })
+    : outcome === 'expired' ? problem('SESSION_EXPIRED', '请先登录', 401)
+      : outcome === 'restricted' ? problem('PASSWORD_CHANGE_REQUIRED', '请改密', 403) : problem('CATALOG_READ_FAILED', '故障', 503)))
+  expect(screen.getByText('second-reader')).toBeTruthy()
+  expect(screen.getByText('新身份文档')).toBeTruthy()
+  expect(screen.queryByText('迟到旧文档')).toBeNull()
+  expect(screen.queryByRole('button', { name: '登录' })).toBeNull()
+  expect(screen.queryByRole('heading', { name: '设置新密码' })).toBeNull()
+  expect(fetchMock).toHaveBeenCalledTimes(count)
+})
+
+test.each([[500, 'SESSION_EXPIRED'], [500, 'AUTHENTICATION_REQUIRED'], [503, 'SESSION_READ_FAILED']])('待改密后的身份重读 %s %s 撤下目录并允许手动核对', async (status, code) => {
+  window.history.replaceState(null, '', `#/catalog/${catalogApiId}`)
+  const restored = pendingReply()
+  let identityReads = 0
+  let catalogReads = 0
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return ++identityReads === 2 ? restored.promise : Promise.resolve(json(reader))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === `/api/catalog/${catalogApiId}`) return Promise.resolve(++catalogReads === 2
+      ? problem('PASSWORD_CHANGE_REQUIRED', '请改密', 403) : json(catalogDocument))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByText('库存查询')
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '重新读取 API 文档' }))
+  await screen.findByText('正在读取登录状态…')
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+  await act(async () => restored.resolve(problem(code, '身份重读故障', status)))
+  await screen.findByRole('button', { name: '重试读取登录状态' })
+  expect(screen.queryByRole('form', { name: '登录' })).toBeNull()
+  expect(screen.queryByText('登录已过期，请重新登录')).toBeNull()
+  expect(catalogReads).toBe(2)
+  await user.click(screen.getByRole('button', { name: '重试读取登录状态' }))
+  await screen.findByText('库存查询')
+  expect(identityReads).toBe(3)
+  expect(catalogReads).toBe(3)
+})
+
+test.each(['restricted', 'expired', 'unauthenticated'])('目录待改密拒绝后按真实身份读取结果 %s 恢复', async outcome => {
+  let identityReads = 0
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return Promise.resolve(++identityReads === 1 ? json(reader)
+      : outcome === 'restricted' ? json({ ...reader, mustChangePassword: true })
+        : problem(outcome === 'expired' ? 'SESSION_EXPIRED' : 'AUTHENTICATION_REQUIRED', '请先登录', 401))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === '/api/catalog') return Promise.resolve(problem('PASSWORD_CHANGE_REQUIRED', '请改密', 403))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByRole('button', { name: outcome === 'restricted' ? '设置新密码' : '登录' })
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+  expect(identityReads).toBe(2)
+})
+
+test('StrictMode 初次挂载的身份回应不能注销第二次挂载的用户', async () => {
+  const oldIdentity = pendingReply()
+  let identityReads = 0
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return ++identityReads === 1 ? oldIdentity.promise : Promise.resolve(json(reader))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === '/api/catalog') return Promise.resolve(json({ items: [{ apiId: catalogApiId, name: '库存查询' }], nextAfter: null }))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<StrictMode><App /></StrictMode>)
+  await screen.findByRole('link', { name: `库存查询 · ${catalogApiId}` })
+  const count = fetchMock.mock.calls.length
+  await act(async () => oldIdentity.resolve(problem('SESSION_EXPIRED', '请重新登录', 401)))
+  expect(screen.getByText('reader')).toBeTruthy()
+  expect(screen.getByRole('link', { name: `库存查询 · ${catalogApiId}` })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '登录' })).toBeNull()
+  expect(fetchMock).toHaveBeenCalledTimes(count)
+})
+
+test.each([
+  ['204', undefined],
+  ['缺少待改密状态', { user: reader.user, expiresAt: reader.expiresAt }],
+  ['空用户', { ...reader, user: null }],
+  ['错误角色', { ...reader, user: { ...reader.user, role: 'OWNER' } }],
+  ['错误用户名', { ...reader, user: { ...reader.user, username: 1 } }],
+  ['错误用户编号', { ...reader, user: { ...reader.user, id: null } }],
+  ['错误待改密状态', { ...reader, mustChangePassword: 'false' }],
+  ['缺少到期时间', { user: reader.user, mustChangePassword: false }],
+])('无效身份成功响应 %s 保持可重试且不打开目录', async (_name, body) => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(body === undefined ? new Response(null, { status: 204 }) : json(body))
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByRole('button', { name: '重试读取登录状态' })
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+  expect(fetchMock.mock.calls).toEqual([['/api/auth/me', undefined]])
+})
+
+test.each([['204', undefined], ['缺少待改密状态', { user: reader.user, expiresAt: reader.expiresAt }]])('登录的无效成功响应 %s 保留登录表单且不打开目录', async (_name, body) => {
+  const fetchMock = vi.fn((path: string) => {
+    if (path === '/api/auth/me') return Promise.resolve(problem('AUTHENTICATION_REQUIRED', '请登录', 401))
+    if (path === '/api/auth/csrf') return Promise.resolve(json(token))
+    if (path === '/api/auth/login') return Promise.resolve(body === undefined ? new Response(null, { status: 204 }) : json(body))
+    throw new Error(`Unexpected request ${path}`)
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  const user = userEvent.setup()
+  await user.type(await screen.findByLabelText('用户名'), 'reader')
+  await user.type(screen.getByLabelText('密码'), 'password')
+  await user.click(screen.getByRole('button', { name: '登录' }))
+  await screen.findByText('未能完成登录，请检查连接后重试。')
+  expect(screen.getByRole('button', { name: '登录' })).toBeTruthy()
+  expect(screen.queryByRole('region', { name: 'API 目录' })).toBeNull()
+  expect(fetchMock.mock.calls.some(([path]) => path.startsWith('/api/catalog'))).toBe(false)
 })

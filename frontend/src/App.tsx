@@ -4,6 +4,8 @@ import { Button } from './components/ui/button'
 import { Input } from './components/ui/input'
 import { UserManagement } from './UserManagement'
 import { ApiDraftManagement } from './ApiDraftManagement'
+import { ApiCatalog } from './ApiCatalog'
+import { isCatalogRejection } from './apiCatalogs'
 
 function errorCode(error: unknown) {
   return error instanceof AuthError ? error.problem.code : undefined
@@ -15,7 +17,7 @@ function errorMessage(error: unknown, fallback: string) {
 
 export default function App() {
   const generation = useRef(0)
-  const [draftsOpen, setDraftsOpen] = useState(() => window.location.hash.startsWith('#/drafts'))
+  const [hash, setHash] = useState(() => window.location.hash)
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [checking, setChecking] = useState(true)
   const [checkFailed, setCheckFailed] = useState(false)
@@ -33,6 +35,7 @@ export default function App() {
   const [uncertainUsernames, setUncertainUsernames] = useState<string[]>([])
   const restricted = identity?.mustChangePassword === true
   const admin = identity?.user.role === 'ADMIN' && !restricted
+  const catalogOpen = identity !== null && !restricted && (!admin || hash.startsWith('#/catalog'))
   const renderedGeneration = generation.current
 
   async function loadToken(signedIn: boolean, afterRefresh = false, startedGeneration = generation.current) {
@@ -68,7 +71,7 @@ export default function App() {
       void loadToken(true, false, startedGeneration)
     } catch (failure) {
       if (generation.current !== startedGeneration) return
-      if (errorCode(failure) === 'AUTHENTICATION_REQUIRED' || errorCode(failure) === 'SESSION_EXPIRED') {
+      if (isCatalogRejection(failure, 401, 'AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED')) {
         setIdentity(null)
         if (errorCode(failure) === 'SESSION_EXPIRED') setNotice('登录已过期，请重新登录')
         void loadToken(false, false, startedGeneration)
@@ -87,7 +90,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    const changed = () => setDraftsOpen(window.location.hash.startsWith('#/drafts'))
+    const changed = () => setHash(window.location.hash)
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
   }, [])
@@ -272,7 +275,7 @@ export default function App() {
   }
 
   return (
-    <main className={`mx-auto flex min-h-dvh ${admin ? 'max-w-3xl' : 'max-w-md'} flex-col justify-center px-5 py-10`}>
+    <main className={`mx-auto flex min-h-dvh ${admin || catalogOpen ? 'max-w-3xl' : 'max-w-md'} flex-col justify-center px-5 py-10`}>
       <p className="mb-4 text-sm font-semibold tracking-wide text-muted-foreground">API Platform</p>
       <section aria-labelledby="page-title" className="space-y-5 rounded-xl border border-input bg-white p-6 shadow-sm sm:p-8">
         <h1 id="page-title" className="text-2xl font-semibold">{restricted ? '设置新密码' : identity ? '控制台' : '登录'}</h1>
@@ -332,7 +335,10 @@ export default function App() {
             )}
             {!csrf && !busy && <Button type="button" onClick={() => void retryToken()}>重试获取验证信息</Button>}
             {admin && <a href="#/drafts">API 草稿管理</a>}
-            {admin && draftsOpen && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
+            {catalogOpen && <ApiCatalog key={`catalog-${renderedGeneration}-${identity.user.id}`}
+              recoverSession={failure => recoverSession(failure, renderedGeneration)}
+              reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }} />}
+            {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
               recoverSession={failure => recoverSession(failure, renderedGeneration)}
               reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}
               refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}

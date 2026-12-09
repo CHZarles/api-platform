@@ -1,0 +1,81 @@
+package platform.api.catalog;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.springframework.dao.DataRetrievalFailureException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+
+import static platform.api.catalog.CatalogModels.*;
+
+@Service
+class ApiCatalogService {
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper mapper;
+    private final TransactionTemplate reads;
+
+    // 目录使用主库上的独立只读事务，不取得管理写入锁。
+    ApiCatalogService(JdbcTemplate jdbc, ObjectMapper mapper, PlatformTransactionManager manager) {
+        this.jdbc = jdbc;
+        this.mapper = mapper;
+        reads = new TransactionTemplate(manager);
+        reads.setName("api-catalog-read");
+        reads.setReadOnly(true);
+        reads.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    // 多取一项判断下一页，只读取列表允许公开的两列。
+    CatalogPage list(UUID after) {
+        return reads.execute(status -> {
+            String sql = "SELECT api_id, name FROM api_config_version WHERE version_number = 1"
+                    + (after == null ? "" : " AND api_id > ?") + " ORDER BY api_id LIMIT 51";
+            var items = jdbc.query(sql, (row, index) -> new CatalogSummary(row.getObject("api_id", UUID.class), row.getString("name")),
+                    after == null ? new Object[0] : new Object[]{after});
+            return new CatalogPage(items.subList(0, Math.min(50, items.size())), items.size() > 50 ? items.get(49).apiId() : null);
+        });
+    }
+
+    // 按平台编号直接投影已发布版本，不读取来源草稿或上游配置。
+    Optional<CatalogDetail> find(UUID apiId) {
+        return reads.execute(status -> jdbc.query("""
+                SELECT api_id, version_number, name, description, method,
+                       input_fields_json, request_example, response_example
+                FROM api_config_version WHERE api_id = ? AND version_number = 1
+                """, (row, index) -> detail(row), apiId).stream().findFirst());
+    }
+
+    // 在存储边界完整解码字段，损坏快照不能补默认值后返回成功。
+    private CatalogDetail detail(ResultSet row) throws SQLException {
+        try {
+            var fields = new ArrayList<CatalogInputField>();
+            var stored = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(row.getString("input_fields_json"));
+            if (stored == null || !stored.isArray()) throw new IllegalArgumentException("Invalid field array");
+            for (var field : stored) {
+                if (!field.isObject() || !field.path("location").isString() || !field.path("name").isString()
+                        || !field.path("type").isString() || !field.path("required").isBoolean()
+                        || !"QUERY".equals(field.path("location").asText())
+                        || !Set.of("STRING", "NUMBER", "BOOLEAN", "ARRAY", "OBJECT").contains(field.path("type").asText())) {
+                    throw new IllegalArgumentException("Invalid input field");
+                }
+                fields.add(new CatalogInputField(field.path("location").asText(), field.path("name").asText(),
+                        field.path("type").asText(), field.path("required").asBoolean()));
+            }
+            return new CatalogDetail(row.getObject("api_id", UUID.class), row.getInt("version_number"), row.getString("name"),
+                    row.getString("description"), row.getString("method"), fields,
+                    row.getString("request_example"), row.getString("response_example"));
+        } catch (JacksonException | IllegalArgumentException failure) {
+            throw new DataRetrievalFailureException("Invalid catalog snapshot", failure);
+        }
+    }
+}

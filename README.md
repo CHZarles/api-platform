@@ -9,8 +9,9 @@
 | 登录 | 首次启动创建管理员；登录、退出和会话恢复 |
 | 账号管理 | 开户、用户列表、禁用与启用、重置密码、强制改密、授予与撤销管理员角色 |
 | API 配置 | 草稿保存与查阅、未发布草稿修改、首次发布和版本查阅 |
+| API 目录 | 普通用户登录后浏览已发布 API，打开文档详情；支持分页、详情直达和刷新 |
 
-目前的发布只生成配置版本，**还不能通过平台代理调用 API**。普通用户目录、API Key、调用记录，以及重新发布、下架和归档尚未实现。完整产品目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)。
+目前的发布生成可查阅的配置版本，**还不能通过平台代理调用 API**。API Key、调用记录，以及重新发布、下架和归档尚未实现。完整产品目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)。
 
 ## 快速开始
 
@@ -30,12 +31,12 @@ cd frontend && npm ci && npm run dev
 
 | 你要做什么 | 阅读入口 |
 | --- | --- |
-| 使用管理页面 | [用户操作指南](docs/api-platform/USER-GUIDE.md) |
+| 使用管理页面或阅读 API 文档 | [用户操作指南](docs/api-platform/USER-GUIDE.md) |
 | 启动、测试或修改项目 | [开发指南](docs/api-platform/DEVELOPMENT.md) |
 | 理解业务规则与后续范围 | [产品范围](docs/api-platform/PRODUCT-SCOPE.md) · [术语表](docs/api-platform/GLOSSARY.md) |
 | 查登录和账号规则 | [身份模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) · [数据库](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) |
-| 查草稿和发布规则 | [API 配置模型](docs/api-platform/API-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/API-HTTP-API.md) · [数据库](docs/api-platform/API-DATABASE-DESIGN.md) |
-| 理解组件与关键时序 | [登录](docs/api-platform/IDENTITY-IMPLEMENTATION.md) · [账号状态](docs/api-platform/ACCOUNT-STATUS-IMPLEMENTATION.md) · [密码](docs/api-platform/ACCOUNT-PASSWORD-IMPLEMENTATION.md) · [角色](docs/api-platform/ACCOUNT-ROLE-IMPLEMENTATION.md) · [草稿与发布](docs/api-platform/API-CONFIGURATION-IMPLEMENTATION.md) |
+| 查 API 配置与目录规则 | [API 配置模型](docs/api-platform/API-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/API-HTTP-API.md) · [数据库](docs/api-platform/API-DATABASE-DESIGN.md) |
+| 理解组件与关键时序 | [登录](docs/api-platform/IDENTITY-IMPLEMENTATION.md) · [账号状态](docs/api-platform/ACCOUNT-STATUS-IMPLEMENTATION.md) · [密码](docs/api-platform/ACCOUNT-PASSWORD-IMPLEMENTATION.md) · [角色](docs/api-platform/ACCOUNT-ROLE-IMPLEMENTATION.md) · [API 配置与目录](docs/api-platform/API-CONFIGURATION-IMPLEMENTATION.md) |
 | 查技术选择的原因 | [架构决策 ADR](docs/api-platform/adr/) |
 
 完整构建后的后端 JAR 在 `/docs/` 提供由 HTTP 契约测试生成的请求与响应示例。[构建方法](docs/api-platform/DEVELOPMENT.md#接口示例)

@@ -18,7 +18,7 @@ afterEach(() => {
 function managementPage(statusRequest: (options: RequestInit) => Promise<Response>) {
   let users = [administrator, colleague]
   const fetchMock = vi.fn(async (path: string, options?: RequestInit) => {
-    if (path === '/api/auth/me') return Response.json({ user: administrator, expiresAt: '2026-12-07T00:00:00Z' })
+    if (path === '/api/auth/me') return Response.json({ user: administrator, expiresAt: '2026-12-07T00:00:00Z', mustChangePassword: false })
     if (path === '/api/auth/csrf') return Response.json(token)
     if (path === '/api/admin/users' && !options) return Response.json({ users })
     const response = await statusRequest(options!)
@@ -83,7 +83,7 @@ test('列表读取失败可手动刷新，普通用户不显示管理区域', as
 
   cleanup()
   fetchMock.mockImplementation(async path => Response.json(path === '/api/auth/csrf' ? token
-    : { user: colleague, expiresAt: '2026-12-07T00:00:00Z' }))
+    : { user: colleague, expiresAt: '2026-12-07T00:00:00Z', mustChangePassword: false }))
   render(<App />)
   await screen.findByRole('heading', { name: '控制台' })
   expect(screen.queryByRole('region', { name: '用户管理' })).toBeNull()

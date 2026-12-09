@@ -96,6 +96,8 @@ npm run test:e2e -- --workers=1
 
 后端不是 `8080` 时修改代理地址。Playwright 自行启动 `4173` 端口的前端，不要在该端口另开 Vite。测试会创建随机账号和草稿，只能在开发或测试环境运行。
 
+只复验目录网页时，用相同环境运行 `npm run test:e2e -- e2e/api-catalog.spec.ts --workers=1`。测试通过管理 HTTP 和网页准备已发布配置，用独立普通用户会话验证目录、分页、详情与刷新。测试数据保留在指定开发或测试库，不自动删除。
+
 故障测试使用受控注入，时间边界测试可能使用测试时钟。测试通过不代表生产部署、HTTPS 或自然存储与网络故障已经验收。GitHub Actions 执行完整后端验证和前端安装、组件测试及构建，不自动运行上述真实服务浏览器测试。
 
 <details>
@@ -126,6 +128,7 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 ```sh
 ./mvnw -Dtest=AccountStatusApiTests test
 ./mvnw -Dtest=ApiDraftApiTests test
+./mvnw -Dtest=ApiCatalogApiTests test
 ```
 
 这些测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)和[草稿接口](API-HTTP-API.md)为准。
