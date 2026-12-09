@@ -1,4 +1,8 @@
-# Issue #2 实施设计
+<a id="issue-2-实施设计"></a>
+
+<a id="初始化登录与会话设计"></a>
+
+# 初始化、登录与会话实施设计
 
 本页说明管理员初始化、登录、会话恢复与开户的组件接线。密码重置和角色变更也通过登录时保存的认证版本撤销旧身份。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，客户端行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。
 
@@ -10,7 +14,7 @@
 | Spring Security 过滤器链 | `SecurityConfig` 注册登录过滤器和失败处理器，配置匿名入口、CSRF 和受保护路径。 | 请求顺序与错误映射见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 | `platform.identity.auth` | `PlatformUserDetailsService` 加载账号供 Spring Security 校验密码，`SessionService` 轮换会话 ID 并保存认证状态。 | 会话持久化见[会话表与属性表](IDENTITY-DATABASE-DESIGN.md#会话表与属性表)。 |
 | `platform.identity.auth.web` | `LoginAuthenticationFilter` 校验原始表单。`AuthSuccessHandler` 写入精简身份并等待保存结果。`AuthController` 处理令牌、当前身份与退出。 | `WebConfig` 添加公共响应头，认证与授权处理器负责错误响应。 |
-| 账号创建 | `AccountCreationController` 在安全过滤器检查后校验 JSON，并传入操作人身份和固定期限。`AccountCreationService` 在事务锁内复核操作人，再通过 JPA 写入并检查用户名唯一约束，提交得到确认后才返回成功。 | 与状态写入共用的锁和权限复核见[切片 1 组件职责](ISSUE-3-SLICE-1-DESIGN.md#组件职责)，事务协议见[数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-1-迁移和事务设计)。 |
+| 账号创建 | `AccountCreationController` 校验 JSON，并传入操作人身份和固定期限。`AccountCreationService` 在事务锁内复核操作人，通过 JPA 写入并检查用户名唯一约束，确认提交后才返回成功。 | 共用锁和权限复核见[账号状态组件](ACCOUNT-STATUS-IMPLEMENTATION.md#组件职责)，事务协议见[数据库设计](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)。 |
 | [React 页面](../../frontend/src/App.tsx) | 恢复身份，向管理员显示开户表单，在内存中保存令牌、未提交表单和结果未知的用户名。 | [认证客户端](../../frontend/src/auth.ts)通过同源 `/api` 调用接口。页面恢复规则见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 
 ## 登录流程
@@ -78,9 +82,11 @@ sequenceDiagram
 
 `SessionService` 通过反射取得当前 Spring Session 对象，以便在发送登录响应前保存。保存失败时丢弃当前请求的会话，避免 Spring Session 在写响应时重试。升级 Spring Session 后须复验登录成功及会话保存失败两条路径。
 
-最终认证复查由 `PasswordUpgradeAuthenticationProvider` 在返回认证成功前执行；失败不会进入 Spring Security 的成功会话策略或写入本次身份。摘要更新冲突时，重读路径先拒绝首次版本变化，再重新校验密码；最终复查始终保留首次版本。图中展示匿名或正常会话的登录；残留待改密 Cookie 在 CSRF 前的检查及恢复见[密码请求顺序](IDENTITY-HTTP-API.md#密码请求的判断顺序)。受限身份由 `PasswordChangeRequiredFilter` 在 CSRF 后、登录及授权前限制访问。禁用交错边界见[切片 1 关键顺序](ISSUE-3-SLICE-1-DESIGN.md#禁用与登录交错)。
+最终认证复查由 `PasswordUpgradeAuthenticationProvider` 在返回认证成功前执行。失败不会进入 Spring Security 的成功会话策略或写入本次身份。摘要更新冲突时，重读路径先拒绝首次版本变化，再重新校验密码；最终复查始终保留首次版本。图中展示匿名或正常会话的登录。残留待改密 Cookie 在 CSRF 前的检查及恢复见[密码请求顺序](IDENTITY-HTTP-API.md#密码请求的判断顺序)。`PasswordChangeRequiredFilter` 在 CSRF 后、登录及授权前限制待改密身份。禁用交错边界见[禁用与登录交错](ACCOUNT-STATUS-IMPLEMENTATION.md#禁用与登录交错)。
 
-## 已确认的实现选择
+<a id="已确认的实现选择"></a>
+
+## 实现约束
 
 | 主题 | 实现决定 |
 | --- | --- |
@@ -89,23 +95,25 @@ sequenceDiagram
 | 会话读取故障 | Spring Security 首次读取认证身份时从 JDBC 加载会话。`SessionValidationFilter` 在读取阶段处理数据库访问与事务异常，并在 WARN 日志中记录与响应一致的 `request_id` 和异常类型。对外响应见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。日志字段与脱敏规则见 [ADR-0017](adr/0017-structured-logging-errors.md)。 |
 | 旧会话失效 | Spring Session JDBC 在读取属性时才反序列化。`SessionValidationFilter` 识别这一阶段的反序列化失败，通过 `HttpSession.invalidate()` 撤销当前会话，由 Spring Session 清除 Cookie。响应与恢复动作见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
 | 退出撤销故障 | Spring Session 在删除数据库记录前标记 Cookie 待清除。`AuthController` 捕获撤销阶段的数据库访问或事务异常，在 WARN 日志中记录请求编号与异常类型，并设置本次请求的失败标记。Cookie 序列化器据此跳过清除操作。响应与重试行为见 [HTTP 契约](IDENTITY-HTTP-API.md#错误及处理顺序)。 |
-| 会话 Cookie | `SecurityConfig` 让 Spring Session 按 [HTTP 契约](IDENTITY-HTTP-API.md#第一步登录读取身份退出)签发和清除 Cookie。默认按 Servlet 请求的安全标记决定是否加 `Secure`。生产 TLS 在反向代理终止且后端收到 HTTP 请求时，设置 `SESSION_COOKIE_SECURE=true`，让签发和清除响应都带 `Secure`。 |
+| 会话 Cookie | `SecurityConfig` 让 Spring Session 按 [HTTP 契约](IDENTITY-HTTP-API.md#登录读取身份退出)签发和清除 Cookie。默认按 Servlet 请求的安全标记决定是否加 `Secure`。生产 TLS 在反向代理终止且后端收到 HTTP 请求时，设置 `SESSION_COOKIE_SECURE=true`，让签发和清除响应都带 `Secure`。 |
 | 密码参数 | `PasswordConfig` 为 Argon2id 配置内存 19 MiB、迭代 2 次、并行度 1、随机盐 16 字节和摘要 32 字节。 |
 | 密码摘要升级 | `PasswordUpgradeAuthenticationProvider` 在密码验证通过后、创建会话前检查是否需要升级。条件更新由 `PlatformUserDetailsService` 在事务中通过参数化 JDBC 执行，避免 Hibernate 在写入异常中把失败行内容写入应用日志。 |
-| 持久化偏好 | 初始化与开户使用 JPA；摘要条件更新、账号状态投影与更新使用参数化 JDBC。管理写入的 PostgreSQL 事务锁集中在 `ManagementAuthority`，具体边界见[数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-1-迁移和事务设计)。 |
+| 持久化方式 | 初始化与开户使用 JPA；摘要条件更新、账号状态投影与更新使用参数化 JDBC。管理写入的 PostgreSQL 事务锁集中在 `ManagementAuthority`，具体边界见[数据库设计](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)。 |
 | 依赖版本 | 以 [Maven 配置](../../backend/pom.xml)及其 Spring Boot 依赖管理为准。Maven 发行版见 [Wrapper 配置](../../backend/.mvn/wrapper/maven-wrapper.properties)。 |
 
 生产 TLS 与反向代理配置须在部署时验证，并按 [ADR-0021](adr/0021-test-generated-api-docs.md)核对生产 `/docs/` 路由和应用版本。
 
-## 验证索引
+<a id="验证索引"></a>
 
-后端 HTTP 测试使用真实端口与 Testcontainers PostgreSQL；故障场景由测试注入，不代表真实故障恢复演练。运行命令见 [README](../../README.md#文档构建)。
+## 测试入口
+
+后端 HTTP 测试使用真实端口与 Testcontainers PostgreSQL。故障场景由测试注入，不代表真实故障恢复演练。运行命令见[构建与测试](DEVELOPMENT.md#构建与测试)。
 
 | 维护范围 | 测试入口 |
 | --- | --- |
 | 初始化与重复启动 | [BootstrapInitializationTests](../../backend/src/test/java/platform/identity/BootstrapInitializationTests.java) |
 | 登录、固定期限、会话故障与摘要升级 | [AuthApiTests](../../backend/src/test/java/platform/identity/AuthApiTests.java) · [SessionFault](../../backend/src/test/java/platform/identity/SessionFault.java) |
-| 同一 JVM 内的应用重启恢复 | [SessionRestartTests](../../backend/src/test/java/platform/identity/SessionRestartTests.java)；独立进程与浏览器恢复另见 [README](../../README.md#浏览器重开与重复部署) |
+| 同一 JVM 内的应用重启恢复 | [SessionRestartTests](../../backend/src/test/java/platform/identity/SessionRestartTests.java)；独立进程与浏览器恢复见[开发指南](DEVELOPMENT.md) |
 | 开户、并发重名与事务故障 | [AuthApiTests](../../backend/src/test/java/platform/identity/AuthApiTests.java) |
 | 网页恢复与独立登录 | [App.test.tsx](../../frontend/src/App.test.tsx)（模拟 HTTP）· [auth.spec.ts](../../frontend/e2e/auth.spec.ts)（真实服务） |
 | API 示例、脱敏与构建门禁 | [AuthDocumentation](../../backend/src/test/java/platform/identity/AuthDocumentation.java) · [ADR-0021](adr/0021-test-generated-api-docs.md) |

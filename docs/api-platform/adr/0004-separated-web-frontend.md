@@ -18,4 +18,4 @@
 
 ## 后续决定
 
-生产域名、TLS 配置和服务器资源配额在部署设计时确定。当前前端接线见 [#2 实施设计](../ISSUE-2-IMPLEMENTATION.md#组件与边界)，依赖与工具版本以 [Maven 配置](../../../backend/pom.xml)和[前端配置](../../../frontend/package.json)为准。CI 与人工部署边界见 [ADR-0019](0019-github-actions-ci.md)。
+生产域名、TLS 配置和服务器资源配额在部署设计时确定。当前前端接线见 [#2 实施设计](../IDENTITY-IMPLEMENTATION.md#组件与边界)，依赖与工具版本以 [Maven 配置](../../../backend/pom.xml)和[前端配置](../../../frontend/package.json)为准。CI 与人工部署边界见 [ADR-0019](0019-github-actions-ci.md)。

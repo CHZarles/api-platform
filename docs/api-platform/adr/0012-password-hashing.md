@@ -16,4 +16,4 @@
 
 ## 后续决定
 
-当前参数、单位和按需升级接线见 [#2 实施设计](../ISSUE-2-IMPLEMENTATION.md#已确认的实现选择)，库版本见 [Maven 配置](../../../backend/pom.xml)，密码码点边界见[领域规则](../IDENTITY-DOMAIN-MODEL.md#不变量与业务规则)。当前参数仍需在部署环境中通过登录性能测试验证。
+当前参数、单位和按需升级接线见 [#2 实施设计](../IDENTITY-IMPLEMENTATION.md#已确认的实现选择)，库版本见 [Maven 配置](../../../backend/pom.xml)，密码码点边界见[领域规则](../IDENTITY-DOMAIN-MODEL.md#不变量与业务规则)。当前参数仍需在部署环境中通过登录性能测试验证。
