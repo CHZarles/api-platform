@@ -1,6 +1,8 @@
-# Issue #3 切片 3 实施设计
+<a id="issue-3-切片-3-实施设计"></a>
 
-本页说明授予和撤销管理员角色的组件接线、事务时序和测试入口。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md#管理员角色变更)，接口与页面恢复见 [HTTP 契约](IDENTITY-HTTP-API.md#切片-3授予和撤销管理员角色)，表结构与提交边界见[数据库设计](IDENTITY-DATABASE-DESIGN.md#切片-3-角色变更记录与事务)。
+# 管理员角色变更设计
+
+本页说明授予和撤销管理员角色的组件边界、事务时序和测试入口。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md#管理员角色变更)，接口与页面恢复见 [HTTP 契约](IDENTITY-HTTP-API.md#授予和撤销管理员角色)，表结构与提交边界见[数据库设计](IDENTITY-DATABASE-DESIGN.md#角色变更记录与事务)。
 
 ## 组件接线
 
@@ -50,7 +52,9 @@ sequenceDiagram
 
 提交决定旧身份失效的时点。已通过过滤器的其他管理写入仍须等锁并复核。登录与提交交错沿用[登录最终复查](ISSUE-3-SLICE-1-DESIGN.md#禁用与登录交错)。接口提交结果未知或浏览器丢失响应时，页面进入[只读核对流程](IDENTITY-HTTP-API.md#角色页面与结果核对)。
 
-## 验收数据与断言
+<a id="验收数据与断言"></a>
+
+## 测试入口
 
 [AccountRoleApiTests](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java) 在真实 HTTP 端口与 PostgreSQL 16 上检查角色、认证版本和变更记录。测试用独立 Cookie 区分操作人、目标的两份会话与对照用户。
 
@@ -59,6 +63,6 @@ sequenceDiagram
 | 旧会话撤销、相同角色请求及禁用或待改密目标 | [撤权与变更记录](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L72) · [授权与相同角色](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L114) · [保留目标状态](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L193) |
 | 两名管理员相互撤权，或撤权与禁用、重置交错 | [真实锁等待与有效管理员下限](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L285) · [等锁期间会话到期](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L360) · [登录与撤权交错](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L335) |
 | 记录插入失败、回滚与提交结果未知 | [数据库触发器拒绝插入](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L226) · [提交确认丢失](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L259) · [客户端断开连接](../../backend/src/test/java/platform/identity/AccountRoleApiTests.java#L421) |
-| V4 账号与 Cookie 升级到 V5 | [固定版本迁移测试](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) · [基线与构建命令](../../README.md#文档构建) |
+| V4 账号与 Cookie 升级到 V5 | [固定版本迁移测试](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) · [构建与测试](DEVELOPMENT.md#构建与测试) |
 
-[组件测试](../../frontend/src/UserManagement.test.tsx)用模拟 HTTP 验证确认、取消、只读核对、手动重提，以及退出再登录后忽略旧管理请求的响应。[浏览器测试](../../frontend/e2e/account-role.spec.ts)使用独立上下文检查授权、撤权后两份旧会话失效，以及重新登录后管理入口随角色变化。
+[组件测试](../../frontend/src/UserManagement.test.tsx)用模拟 HTTP 验证确认、取消、只读核对、手动重提，以及退出再登录后忽略旧管理请求的响应。[浏览器测试](../../frontend/e2e/account-role.spec.ts)使用真实后端、PostgreSQL 和独立上下文，检查授权、撤权后两份旧会话失效，以及重新登录后管理入口随角色变化。
