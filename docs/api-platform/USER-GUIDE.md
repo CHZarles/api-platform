@@ -1,8 +1,8 @@
 # 用户操作指南
 
-本页说明管理页面与 API 目录的使用方法。首次安装见[本地启动](DEVELOPMENT.md#本地启动)。账号由管理员创建，不开放自助注册。普通用户登录后可阅读已发布 API 文档，不需要 API Key；目前尚不能通过平台调用 API。
+本页说明现有验证页面与 API 目录的使用方法。首次安装见[本地启动](DEVELOPMENT.md#本地启动)。账号由管理员创建，不开放自助注册。普通用户登录后可阅读已发布 API 文档，无需 API Key；HTTP 调用使用自己的 Key，见[调用接口](INVOCATION-HTTP-API.md)。正式前端独立设计和验收，见[协作边界](DEVELOPMENT.md#前端协作边界)。
 
-个人 API Key 目前只有[HTTP 接口](API-KEY-HTTP-API.md)，尚无创建、查看或撤销的网页入口。创建 Key 不会开放代理调用。
+个人 API Key 目前只有[HTTP 接口](API-KEY-HTTP-API.md)，尚无创建、查看或撤销的网页入口。调用路径从目录 HTTP 详情的 `invocationPath` 获取；创建 Key 本身不会发起调用。
 
 ## 登录与退出
 

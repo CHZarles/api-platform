@@ -1,10 +1,11 @@
-= 平台管理接口
+= 平台 HTTP 接口
 :lang: zh
 :toc:
 
 应用版本 `{app-version}`
 
-使用平台的同源地址发送请求，并在后续请求中携带浏览器保存的会话 Cookie。
+管理与目录请求使用平台的同源地址，并携带浏览器保存的会话 Cookie。
+API 调用使用 Bearer Key，不需要 Cookie 或 CSRF。
 示例中的 `REDACTED_PASSWORD`、`REDACTED_CSRF_TOKEN` 和 `REDACTED_SESSION_ID` 是占位符。
 
 == 获取 CSRF 令牌
@@ -327,7 +328,8 @@ include::{snippets}/catalog-empty/http-response.adoc[]
 == 按平台 API 编号阅读详情
 
 详情可独立读取，只包含发布时保存的文档字段。未提供的说明和示例省略，示例保留原始字符串。
-当前仅供查阅，暂不支持通过平台调用。读取不向上游发送请求，上游离线不影响文档读取。
+详情中的 `invocationPath` 是真实平台调用相对路径，组合平台站点地址后供 HTTP 客户端使用。
+读取不向上游发送请求，上游离线不影响文档读取。现有验证网页的调用展示单独接入。
 
 include::{snippets}/catalog-detail/http-request.adoc[]
 include::{snippets}/catalog-detail/http-response.adoc[]
@@ -357,7 +359,7 @@ include::{snippets}/catalog-read-failed/http-response.adoc[]
 
 正常普通用户先保留公开 UUID v4，再主动发送创建请求。确认提交后返回元数据和一次完整值。
 `REDACTED_API_KEY` 是脱敏占位符。完整值仅此一次提供，必须立即安全保存。
-管理员个人 Key 入口和 API 调用不在本次范围内。
+管理员个人 Key 管理入口尚未开放；已有 Key 的调用不因密码或角色变化暂停。
 
 include::{snippets}/key-create/http-request.adoc[]
 include::{snippets}/key-create/http-response.adoc[]
@@ -423,3 +425,32 @@ include::{snippets}/key-revoke-failed/http-request.adoc[]
 include::{snippets}/key-revoke-failed/http-response.adoc[]
 include::{snippets}/key-revoke-outcome-unknown/http-request.adoc[]
 include::{snippets}/key-revoke-outcome-unknown/http-response.adoc[]
+
+== 调用已发布 GET API
+
+通过目录详情的 `invocationPath` 调用。完整 Key 通过 `Authorization: Bearer` 发送，不放入 URL。
+无需浏览器会话和 CSRF。有效且未撤销的 Key 可调用所有已发布 API，账号禁用期间拒绝新调用。
+密码重置、待改密及角色变化不暂停已有 Key；调用凭证不提供网页管理权限。
+
+请求只支持 GET，按版本中定义的查询字段提交。平台不自动重试，不跟随上游重定向。
+`X-API-Response-Source: upstream` 表示状态码和 JSON 来自上游；`platform` 表示平台错误。
+已受理结果的 `X-API-ID` 与 `X-API-Version` 标明本次使用的配置版本。
+
+include::{snippets}/invoke-success/http-request.adoc[]
+include::{snippets}/invoke-success/http-response.adoc[]
+
+=== 凭证无效
+
+缺少、无效或已撤销的 Key，以及账号被禁用时，平台不向上游发送请求。
+调用资格与网页登录会话分开处理，登录 Cookie 不能替代 Key。
+
+include::{snippets}/invoke-key-invalid/http-request.adoc[]
+include::{snippets}/invoke-key-invalid/http-response.adoc[]
+
+=== 上游调用超时
+
+超时采用发布版本中的生效值。平台不自动重试，超时不保证上游尚未处理请求。
+客户端再次主动调用属于新请求。
+
+include::{snippets}/invoke-timeout/http-request.adoc[]
+include::{snippets}/invoke-timeout/http-response.adoc[]

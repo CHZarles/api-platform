@@ -219,6 +219,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 {
   "apiId": "7f86a16c-4598-48bc-9762-28ec7fbd80e8",
   "versionNumber": 1,
+  "invocationPath": "/api/invoke/7f86a16c-4598-48bc-9762-28ec7fbd80e8",
   "name": "库存查询",
   "description": "按商品查询库存",
   "method": "GET",
@@ -231,12 +232,13 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | 成员 | 返回约束 |
 | --- | --- |
 | `apiId`、`versionNumber` | 必有。`apiId` 与路径相同，`versionNumber` 当前恒为整数 `1`。 |
+| `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的真实调用路径，不包含 Key、上游地址或版本选择参数。 |
 | `name`、`method` | 必有，取自同一版本；`method` 当前恒为 `GET`。 |
 | `description` | 已保存时返回原文，未保存时省略，不用空串补值。 |
 | `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；位置当前为 `QUERY`，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。 |
 | `requestExample`、`responseExample` | 已保存时返回原始字符串，未保存时省略。保留空白、顺序、大数和 JSON 标量；不解析后重新序列化。文本 `"null"` 不是未提供。 |
 
-上述成员是返回白名单。目录不返回来源编号、来源修订、上游原点、上游路径、上游认证配置、超时来源或完整配置对象；本次也不返回调用地址。C-Q2 限制结构化管理字段，不扫描或重写管理员已发布的说明和示例文本。示例不构成真实调用请求或上游响应保证。
+上述成员是当前返回白名单。目录不返回来源编号、来源修订、上游原点、上游路径、上游认证配置、超时来源或完整配置对象。调用路径用法见[调用目录接入](INVOCATION-HTTP-API.md#目录接入)。C-Q2 限制结构化管理字段，不扫描或重写管理员已发布的说明和示例文本。示例不构成真实调用请求或上游响应保证。
 
 ### 目录拒绝与客户端恢复
 

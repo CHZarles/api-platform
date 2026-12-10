@@ -1,6 +1,6 @@
 # API Platform
 
-面向内部人员的 API 管理平台，使用独立的用户名和密码登录。管理员可以管理账号、保存和修改 API 草稿，并发布供查阅的配置版本。
+面向内部人员的 API 管理平台，使用独立的用户名和密码登录。管理员管理账号与 API 配置，用户通过个人 API Key 调用已发布的 GET API。
 
 ## 当前能力
 
@@ -11,8 +11,9 @@
 | API 配置 | 草稿保存与查阅、未发布草稿修改、首次发布和版本查阅 |
 | API 目录 | 普通用户登录后浏览已发布 API，打开文档详情；支持分页、详情直达和刷新 |
 | 个人 API Key | 普通用户通过 HTTP 创建、分页读取本人元数据和永久撤销；完整值仅随创建成功返回，尚无网页入口 |
+| API 调用 | 通过 HTTP 用 Key 调用已发布的固定路径 GET、无上游认证 API；返回上游状态码和 JSON，支持输入校验与明确错误 |
 
-目前的发布生成可查阅的配置版本，**还不能通过平台代理调用 API**。Key 网页、调用记录，以及重新发布、下架和归档尚未实现。完整产品目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)。
+Key 和调用的正式网页入口、调用记录、其他 HTTP 方法、上游认证，以及重新发布、下架和归档尚未实现。后端调用通过 HTTP 客户端使用，页面仍可独立优化。完整产品目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)。
 
 ## 快速开始
 
@@ -35,9 +36,11 @@ cd frontend && npm ci && npm run dev
 | 使用管理页面或阅读 API 文档 | [用户操作指南](docs/api-platform/USER-GUIDE.md) |
 | 启动、测试或修改项目 | [开发指南](docs/api-platform/DEVELOPMENT.md) |
 | 理解业务规则与后续范围 | [产品范围](docs/api-platform/PRODUCT-SCOPE.md) · [术语表](docs/api-platform/GLOSSARY.md) |
+| 使用或修改 GET API 调用 | [已确认规则](docs/api-platform/PRODUCT-SCOPE.md#首个-get-api-调用的需求分析) · [调用 HTTP 接口](docs/api-platform/INVOCATION-HTTP-API.md) |
 | 查个人 API Key 的需求和设计 | [需求](docs/api-platform/PRODUCT-SCOPE.md#个人-api-key-创建的需求分析计划) · [领域模型](docs/api-platform/API-KEY-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/API-KEY-HTTP-API.md) · [数据库](docs/api-platform/API-KEY-DATABASE-DESIGN.md) · [实施设计](docs/api-platform/API-KEY-IMPLEMENTATION.md) |
 | 查登录和账号规则 | [身份模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) · [数据库](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) |
 | 查 API 配置与目录规则 | [API 配置模型](docs/api-platform/API-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/API-HTTP-API.md) · [数据库](docs/api-platform/API-DATABASE-DESIGN.md) |
+| 查首次 GET 调用设计 | [调用 HTTP 接口](docs/api-platform/INVOCATION-HTTP-API.md) · [实施设计](docs/api-platform/INVOCATION-IMPLEMENTATION.md) |
 | 理解组件与关键时序 | [登录](docs/api-platform/IDENTITY-IMPLEMENTATION.md) · [账号状态](docs/api-platform/ACCOUNT-STATUS-IMPLEMENTATION.md) · [密码](docs/api-platform/ACCOUNT-PASSWORD-IMPLEMENTATION.md) · [角色](docs/api-platform/ACCOUNT-ROLE-IMPLEMENTATION.md) · [API 配置与目录](docs/api-platform/API-CONFIGURATION-IMPLEMENTATION.md) |
 | 查技术选择的原因 | [架构决策 ADR](docs/api-platform/adr/) |
 
