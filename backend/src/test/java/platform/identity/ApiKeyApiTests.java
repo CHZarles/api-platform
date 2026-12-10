@@ -181,6 +181,34 @@ class ApiKeyApiTests {
         }
     }
 
+    // 不兼容的 Accept 沿用框架错误响应；实际写入不得发生，原会话必须仍可正常使用。
+    @Test
+    void incompatibleAcceptDoesNotCreateOrRevokeKeys() throws Exception {
+        try (var owner = ordinaryUser()) {
+            for (String accept : List.of("text/html", "application/vnd.example+json")) {
+                assertJsonResponse(owner.get("/api/auth/me"), 200);
+                String id = UUID.randomUUID().toString();
+                String token = owner.csrf();
+                var rejectedCreate = owner.client.send(owner.request(PATH).header("Accept", accept)
+                        .header("Content-Type", "application/json").header("X-CSRF-TOKEN", token)
+                        .POST(HttpRequest.BodyPublishers.ofString(command(id))).build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(rejectedCreate.statusCode()).isBetween(400, 499);
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM api_key WHERE id=?", Long.class, UUID.fromString(id))).isZero();
+                assertJsonResponse(owner.get("/api/auth/me"), 200);
+                assertJsonResponse(owner.post(PATH, command(id)), 201);
+
+                token = owner.csrf();
+                var rejectedRevoke = owner.client.send(owner.request(PATH + "/" + id + "/revoke").header("Accept", accept)
+                        .header("X-CSRF-TOKEN", token).POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(rejectedRevoke.statusCode()).isBetween(400, 499);
+                assertThat(jdbc.queryForObject("SELECT revoked_at IS NULL FROM api_key WHERE id=?", Boolean.class,
+                        UUID.fromString(id))).isTrue();
+                assertJsonResponse(owner.get("/api/auth/me"), 200);
+                assertJsonResponse(owner.post(PATH + "/" + id + "/revoke", ""), 200);
+            }
+        }
+    }
+
     // 表单和 multipart 不得通过预消费正文绕过撤销空正文规则或 CSRF 请求头。
     @Test
     void formAndMultipartBodiesCannotBypassHeaderCsrfOrEmptyRevokeBody() throws Exception {

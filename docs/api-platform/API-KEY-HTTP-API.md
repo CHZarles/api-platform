@@ -4,7 +4,7 @@
 
 ## 身份与请求
 
-端点使用同源登录会话，仅允许正常普通用户。所有响应设置 `Cache-Control: no-store`；JSON 响应使用 `application/json`。写请求携带现有 CSRF 头，GET 不要求 CSRF。不得在 URL 中携带完整 Key，不以 API Key 认证这些端点。
+端点使用同源登录会话，仅允许正常普通用户。所有响应设置 `Cache-Control: no-store`；JSON 响应使用 `application/json`。不兼容的 `Accept` 在进入处理方法前拒绝，不创建或撤销 Key；错误响应沿用框架处理。写请求携带现有 CSRF 头，GET 不要求 CSRF。不得在 URL 中携带完整 Key，不以 API Key 认证这些端点。
 
 `id` 为小写规范 UUID v4，与现有草稿编号格式一致。页面在用户主动创建时生成公开编号；平台仍独立生成秘密。正文、路径及游标使用同一编号格式。
 
