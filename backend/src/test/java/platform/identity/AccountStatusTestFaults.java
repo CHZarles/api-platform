@@ -135,7 +135,9 @@ class AccountStatusTestFaults {
                 || "account-role".equals(transaction.getTransactionName())
                 || "api-draft-create".equals(transaction.getTransactionName())
                 || "api-draft-update".equals(transaction.getTransactionName())
-                || "api-draft-publish".equals(transaction.getTransactionName());
+                || "api-draft-publish".equals(transaction.getTransactionName())
+                || "api-key-create".equals(transaction.getTransactionName())
+                || "api-key-revoke".equals(transaction.getTransactionName());
     }
 
     // 从当前 HTTP 请求读取标记，不影响其他并发请求。
@@ -169,6 +171,12 @@ class AccountStatusTestFaults {
     // 只注入指定 SQL 阶段，其他数据库和会话操作继续使用真实 PostgreSQL。
     private static Object database(InvocationOnMock invocation) throws Throwable {
         if (invocation.getArguments().length > 0 && invocation.getArgument(0) instanceof String sql) {
+            if (sql.startsWith("UPDATE api_key") && marker().startsWith("key-revoke-after-write")) {
+                Object result = invocation.callRealMethod();
+                if (marker().contains("paused")) gate.pause();
+                if (marker().endsWith("fail")) throw new DataAccessResourceFailureException("test failure after real Key update");
+                return result;
+            }
             if (sql.startsWith("INSERT INTO api_config_version") && invocation.getMethod().isVarArgs()
                     && (marker().equals("draft-publish-after-write-paused")
                     || marker().equals("draft-publish-after-write-paused-fail"))) {
@@ -201,6 +209,7 @@ class AccountStatusTestFaults {
                     || marker().equals("list-read") && sql.contains("FROM platform_user ORDER BY id")
                     || marker().equals("draft-list-read") && sql.contains("FROM api_draft")
                     || marker().equals("publication-read") && sql.contains("LEFT JOIN api_config_version")
+                    || marker().equals("key-read") && sql.contains("FROM api_key")
                     || marker().equals("locked-read") && (sql.contains("role = 'ADMIN'")
                     || sql.contains("SELECT password_hash FROM platform_user"))) {
                 throw new DataAccessResourceFailureException("test account database failure");

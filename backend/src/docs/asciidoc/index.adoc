@@ -352,3 +352,74 @@ include::{snippets}/catalog-invalid/http-response.adoc[]
 
 include::{snippets}/catalog-read-failed/http-request.adoc[]
 include::{snippets}/catalog-read-failed/http-response.adoc[]
+
+== 创建个人 API Key
+
+正常普通用户先保留公开 UUID v4，再主动发送创建请求。确认提交后返回元数据和一次完整值。
+`REDACTED_API_KEY` 是脱敏占位符。完整值仅此一次提供，必须立即安全保存。
+管理员个人 Key 入口和 API 调用不在本次范围内。
+
+include::{snippets}/key-create/http-request.adoc[]
+include::{snippets}/key-create/http-response.adoc[]
+
+=== 编号冲突和输入错误
+
+相同编号不能覆盖已有 Key，也不能补发秘密。创建只接受单个 `id`，正文最多 1 KiB。
+
+include::{snippets}/key-conflict/http-request.adoc[]
+include::{snippets}/key-conflict/http-response.adoc[]
+include::{snippets}/key-invalid/http-request.adoc[]
+include::{snippets}/key-invalid/http-response.adoc[]
+
+=== 创建失败和结果未知
+
+`KEY_CREATE_FAILED` 表示确认未保存，可以主动再试。
+`KEY_CREATE_OUTCOME_UNKNOWN` 或响应丢失时只按原编号读取核对，不自动重发。
+一次未查到不能证明在途创建最终失败。即使查到记录，也不能重新显示完整值。
+
+include::{snippets}/key-create-failed/http-request.adoc[]
+include::{snippets}/key-create-failed/http-response.adoc[]
+include::{snippets}/key-create-outcome-unknown/http-request.adoc[]
+include::{snippets}/key-create-outcome-unknown/http-response.adoc[]
+
+== 读取个人 Key 元数据
+
+GET 不需要 CSRF，只返回当前用户的编号、创建时间和可空撤销时间。列表包含已撤销项。
+列表按编号升序，每页最多 50 项，`nextAfter` 非空时通过单个 `after` 查询下一页。
+详情按公开编号独立读取，不依赖分页。详情和列表永不返回秘密、摘要或秘密片段。
+
+include::{snippets}/key-list/http-request.adoc[]
+include::{snippets}/key-list/http-response.adoc[]
+include::{snippets}/key-detail/http-request.adoc[]
+include::{snippets}/key-detail/http-response.adoc[]
+
+=== 本次未查到和读取失败
+
+他人编号和不存在的编号同样返回 `KEY_NOT_FOUND`。
+`KEY_READ_FAILED` 不能当作空列表或不存在，须手动重读。
+
+include::{snippets}/key-not-found/http-request.adoc[]
+include::{snippets}/key-not-found/http-response.adoc[]
+include::{snippets}/key-read-failed/http-request.adoc[]
+include::{snippets}/key-read-failed/http-response.adoc[]
+
+== 撤销个人 Key
+
+携带当前 CSRF 令牌，正文必须为空。确认事务完成后返回元数据。
+重复撤销保留首次撤销时间，记录永久保留，不能用原编号创建替代凭证。
+
+include::{snippets}/key-revoke/http-request.adoc[]
+include::{snippets}/key-revoke/http-response.adoc[]
+include::{snippets}/key-revoke-repeat/http-request.adoc[]
+include::{snippets}/key-revoke-repeat/http-response.adoc[]
+
+=== 撤销失败和结果未知
+
+`KEY_REVOKE_FAILED` 表示本次撤销未生效，先读取再主动重试。
+`KEY_REVOKE_OUTCOME_UNKNOWN` 或响应丢失时只按原编号核对。
+读到非空 `revokedAt` 可确认当前已撤销；空值不能排除在途撤销。
+
+include::{snippets}/key-revoke-failed/http-request.adoc[]
+include::{snippets}/key-revoke-failed/http-response.adoc[]
+include::{snippets}/key-revoke-outcome-unknown/http-request.adoc[]
+include::{snippets}/key-revoke-outcome-unknown/http-response.adoc[]

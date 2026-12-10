@@ -129,9 +129,10 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 ./mvnw -Dtest=AccountStatusApiTests test
 ./mvnw -Dtest=ApiDraftApiTests test
 ./mvnw -Dtest=ApiCatalogApiTests test
+./mvnw -Dtest=ApiKeyApiTests,ApiKeyMaterialTests test
 ```
 
-这些测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)和[草稿接口](API-HTTP-API.md)为准。
+HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言；`ApiKeyMaterialTests` 单独验证随机材料与摘要。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)、[草稿接口](API-HTTP-API.md)和[Key 接口](API-KEY-HTTP-API.md)为准。不得在日志、终端输出或请求附件中保存创建返回的完整 Key。
 
 ## 接口示例
 
@@ -143,13 +144,14 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 
 迁移由 Flyway 在启动时执行，已执行的迁移文件不修改。需要变更表结构时新增迁移。[ADR-0008](adr/0008-flyway-migrations.md)
 
-当前迁移为 V1–V8。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订及配置版本见[API 数据库](API-DATABASE-DESIGN.md)。
+当前代码包含 V1–V9。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订及配置版本见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。
 
 升级时按跨越的版本执行：
 
 - 从 V3 前升级：迁移前停止全部旧实例和流量。旧应用不检查禁用状态及认证版本。[账号状态迁移](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)
 - 从 V4 前升级：同样先停旧实例。旧应用不执行待改密限制，不能与新版本混用。[待改密迁移](IDENTITY-DATABASE-DESIGN.md#密码写入事务与待改密迁移)
 - 升级 V8：先更新后端，再更新前端；所有管理写入进入新后端。旧 V7 不检查来源冻结，不能在已形成版本后恢复写入。[发布迁移](API-DATABASE-DESIGN.md#首次发布)
+- 升级 V9：新后端新增空的 Key 表和索引，不回填账号、会话或 API 配置。先部署后端并确认迁移成功，再开放未来的 Key 网页；本轮没有 Key 网页。[Key 迁移](API-KEY-DATABASE-DESIGN.md#只读与部署)
 
 旧 Cookie 或旧响应兼容测试不代表可以混用新旧应用部署。
 

@@ -36,8 +36,8 @@ class LegacySessionCompatibilityTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
-            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50", "7b83d5f"})
-    // #2 至 V7 的旧 Cookie 和草稿迁移至 V8，状态、角色及密码变化均撤销旧版本。
+            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50", "7b83d5f", "0b39520"})
+    // #2 至 V8 的旧 Cookie、草稿和发布版本迁移至 V9，安全状态变化仍撤销旧会话。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {
@@ -66,6 +66,9 @@ class LegacySessionCompatibilityTests {
             String targetCookie;
             String targetId;
             var draftDetails = new java.util.ArrayList<JsonNode>();
+            JsonNode oldVersion = null;
+            JsonNode oldCatalog = null;
+            JsonNode publishedDraft = null;
             try {
                 int port = waitForPort(old, oldLog);
                 var login = login(admin, port, "admin");
@@ -88,7 +91,7 @@ class LegacySessionCompatibilityTests {
                 targetIdentity = mapper.readTree(signedIn.body());
                 ((tools.jackson.databind.node.ObjectNode) targetIdentity).put("mustChangePassword", false);
                 targetCookie = cookie(target);
-                if (baseline.equals("4642b50") || baseline.equals("7b83d5f")) {
+                if (baseline.equals("4642b50") || baseline.equals("7b83d5f") || baseline.equals("0b39520")) {
                     for (String content : List.of("\"name\":\"仅名称\"", "\"name\":\"仅名称\",\"inputFields\":[]",
                             "\"name\":\"空行\",\"inputFields\":[{}, {\"required\":false}]",
                             "\"name\":\"全部配置\",\"description\":\"旧说明\",\"method\":\"GET\",\"upstreamBaseUrl\":\"http://127.0.0.1:1\","
@@ -99,7 +102,7 @@ class LegacySessionCompatibilityTests {
                                 "{\"id\":\"" + java.util.UUID.randomUUID() + "\"," + content + "}");
                         assertThat(createdDraft.statusCode()).isEqualTo(201);
                         JsonNode detail = mapper.readTree(createdDraft.body());
-                        if (baseline.equals("7b83d5f")) {
+                        if (baseline.equals("7b83d5f") || baseline.equals("0b39520")) {
                             var updated = (tools.jackson.databind.node.ObjectNode) detail.deepCopy();
                             updated.remove("id");
                             updated.remove("status");
@@ -110,6 +113,20 @@ class LegacySessionCompatibilityTests {
                         }
                         draftDetails.add(detail);
                     }
+                }
+                if (baseline.equals("0b39520")) {
+                    var created = post(admin, port, "/api/admin/api-drafts", "POST", "application/json",
+                            "{\"id\":\"" + java.util.UUID.randomUUID() + "\",\"name\":\"V8 published API\",\"method\":\"GET\","
+                                    + "\"upstreamBaseUrl\":\"http://127.0.0.1:1\",\"upstreamPath\":\"/legacy\",\"upstreamAuth\":\"NONE\",\"inputFields\":[]}");
+                    assertThat(created.statusCode()).isEqualTo(201);
+                    publishedDraft = mapper.readTree(created.body());
+                    var published = post(admin, port, "/api/admin/api-drafts/" + publishedDraft.path("id").asText() + "/publication",
+                            "POST", "application/json", "{\"revision\":0}");
+                    assertThat(published.statusCode()).isEqualTo(200);
+                    oldVersion = mapper.readTree(published.body());
+                    var catalog = get(target, port, "/api/catalog/" + oldVersion.path("apiId").asText(), null);
+                    assertThat(catalog.statusCode()).isEqualTo(200);
+                    oldCatalog = mapper.readTree(catalog.body());
                 }
             } finally {
                 old.destroy();
@@ -126,19 +143,39 @@ class LegacySessionCompatibilityTests {
                 assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
                         .queryForObject("SELECT count(*) FROM account_role_change", Long.class)).isZero();
                 assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
-                        .queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isZero();
+                        .queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(oldVersion == null ? 0 : 1);
+                assertThat(app.getBean(org.springframework.jdbc.core.JdbcTemplate.class)
+                        .queryForObject("SELECT count(*) FROM api_key", Long.class)).isZero();
+                if (oldVersion != null) {
+                    assertThat(mapper.readTree(get(raw, port, "/api/admin/api-drafts/" + publishedDraft.path("id").asText()
+                            + "/publication", adminCookie).body())).isEqualTo(oldVersion);
+                    assertThat(mapper.readTree(get(raw, port, "/api/admin/api-drafts/" + publishedDraft.path("id").asText(), adminCookie).body()))
+                            .isEqualTo(publishedDraft);
+                    assertThat(mapper.readTree(get(raw, port, "/api/catalog/" + oldVersion.path("apiId").asText(), targetCookie).body())).isEqualTo(oldCatalog);
+                    var emptyKeys = get(raw, port, "/api/keys", targetCookie);
+                    assertThat(emptyKeys.statusCode()).isEqualTo(200);
+                    assertThat(keyJson(emptyKeys).equals(mapper.readTree("{\"items\":[],\"nextAfter\":null}"))).isTrue();
+                    String keyId = java.util.UUID.randomUUID().toString();
+                    var key = post(target, port, "/api/keys", "POST", "application/json", "{\"id\":\"" + keyId + "\"}");
+                    assertThat(key.statusCode()).as("V8 ordinary-user Cookie can create a Key after V9; body omitted").isEqualTo(201);
+                    JsonNode keyBody = keyJson(key);
+                    assertThat(keyBody.size() == 2 && keyBody.has("key") && keyBody.has("secret")).isTrue();
+                    var metadata = get(raw, port, "/api/keys/" + keyId, targetCookie);
+                    assertThat(metadata.statusCode()).isEqualTo(200);
+                    assertThat(keyJson(metadata).equals(keyBody.path("key"))).isTrue();
+                }
                 var drafts = get(raw, port, "/api/admin/api-drafts", adminCookie);
                 assertThat(drafts.statusCode()).isEqualTo(200);
                 if (draftDetails.isEmpty()) {
                     assertThat(mapper.readTree(drafts.body())).isEqualTo(mapper.readTree("{\"items\":[],\"nextAfter\":null}"));
                 } else {
-                    assertThat(mapper.readTree(drafts.body()).path("items").size()).isEqualTo(4);
+                    assertThat(mapper.readTree(drafts.body()).path("items").size()).isEqualTo(oldVersion == null ? 4 : 5);
                     for (JsonNode original : draftDetails) {
                         String draftPath = "/api/admin/api-drafts/" + original.path("id").asText();
                         assertThat(mapper.readTree(get(raw, port, draftPath, adminCookie).body())).isEqualTo(original);
                         JsonNode editable = mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body());
                         assertThat(editable.path("draft")).isEqualTo(original);
-                        long revision = baseline.equals("7b83d5f") ? 1 : 0;
+                        long revision = baseline.equals("7b83d5f") || baseline.equals("0b39520") ? 1 : 0;
                         assertThat(editable.path("revision").longValue()).isEqualTo(revision);
                         var absent = get(raw, port, draftPath + "/publication", adminCookie);
                         assertThat(absent.statusCode()).isEqualTo(404);
@@ -191,6 +228,12 @@ class LegacySessionCompatibilityTests {
         }
     }
 
+    // Key 解析错误不附带正文或解析器原因，避免失败报告泄露完整值。
+    private JsonNode keyJson(HttpResponse<String> response) {
+        try { return mapper.readTree(response.body()); }
+        catch (tools.jackson.core.JacksonException failure) { throw new AssertionError("Key response is invalid JSON; body omitted"); }
+    }
+
     // 从固定的已交付提交构建，不依赖机器上预先存在的 JAR 或临时目录。
     private void run(Path directory, Path log, List<String> command) throws Exception {
         Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
@@ -226,7 +269,8 @@ class LegacySessionCompatibilityTests {
 
     // 创建各自保存 Cookie 的独立浏览器客户端。
     private HttpClient browser() {
-        return HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
+        return HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
+                .connectTimeout(java.time.Duration.ofSeconds(15)).build();
     }
 
     // 保留旧程序签发的原始 Cookie，用于升级后的重放。
@@ -237,7 +281,7 @@ class LegacySessionCompatibilityTests {
 
     // 可显式重放旧 Cookie，也可沿用客户端 Cookie 容器。
     private HttpResponse<String> get(HttpClient browser, int port, String path, String cookie) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).timeout(java.time.Duration.ofSeconds(15));
         if (cookie != null) {
             request.header("Cookie", "SESSION=" + cookie);
         }
@@ -257,6 +301,7 @@ class LegacySessionCompatibilityTests {
         assertThat(csrf.statusCode()).isEqualTo(200);
         var token = mapper.readTree(csrf.body());
         return browser.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .timeout(java.time.Duration.ofSeconds(15))
                 .header("Content-Type", mediaType).header(token.path("headerName").asText(), token.path("token").asText())
                 .method(method, HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
     }
