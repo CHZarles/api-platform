@@ -36,7 +36,7 @@ class LegacySessionCompatibilityTests {
 
     @ParameterizedTest
     @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
-            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50", "7b83d5f", "0b39520"})
+            "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50", "7b83d5f", "5b1ac3d"})
     // #2 至 V8 的旧 Cookie、草稿和发布版本迁移至 V9，安全状态变化仍撤销旧会话。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
@@ -91,7 +91,7 @@ class LegacySessionCompatibilityTests {
                 targetIdentity = mapper.readTree(signedIn.body());
                 ((tools.jackson.databind.node.ObjectNode) targetIdentity).put("mustChangePassword", false);
                 targetCookie = cookie(target);
-                if (baseline.equals("4642b50") || baseline.equals("7b83d5f") || baseline.equals("0b39520")) {
+                if (baseline.equals("4642b50") || baseline.equals("7b83d5f") || baseline.equals("5b1ac3d")) {
                     for (String content : List.of("\"name\":\"仅名称\"", "\"name\":\"仅名称\",\"inputFields\":[]",
                             "\"name\":\"空行\",\"inputFields\":[{}, {\"required\":false}]",
                             "\"name\":\"全部配置\",\"description\":\"旧说明\",\"method\":\"GET\",\"upstreamBaseUrl\":\"http://127.0.0.1:1\","
@@ -102,7 +102,7 @@ class LegacySessionCompatibilityTests {
                                 "{\"id\":\"" + java.util.UUID.randomUUID() + "\"," + content + "}");
                         assertThat(createdDraft.statusCode()).isEqualTo(201);
                         JsonNode detail = mapper.readTree(createdDraft.body());
-                        if (baseline.equals("7b83d5f") || baseline.equals("0b39520")) {
+                        if (baseline.equals("7b83d5f") || baseline.equals("5b1ac3d")) {
                             var updated = (tools.jackson.databind.node.ObjectNode) detail.deepCopy();
                             updated.remove("id");
                             updated.remove("status");
@@ -114,7 +114,7 @@ class LegacySessionCompatibilityTests {
                         draftDetails.add(detail);
                     }
                 }
-                if (baseline.equals("0b39520")) {
+                if (baseline.equals("5b1ac3d")) {
                     var created = post(admin, port, "/api/admin/api-drafts", "POST", "application/json",
                             "{\"id\":\"" + java.util.UUID.randomUUID() + "\",\"name\":\"V8 published API\",\"method\":\"GET\","
                                     + "\"upstreamBaseUrl\":\"http://127.0.0.1:1\",\"upstreamPath\":\"/legacy\",\"upstreamAuth\":\"NONE\",\"inputFields\":[]}");
@@ -175,7 +175,7 @@ class LegacySessionCompatibilityTests {
                         assertThat(mapper.readTree(get(raw, port, draftPath, adminCookie).body())).isEqualTo(original);
                         JsonNode editable = mapper.readTree(get(raw, port, draftPath + "/edit", adminCookie).body());
                         assertThat(editable.path("draft")).isEqualTo(original);
-                        long revision = baseline.equals("7b83d5f") || baseline.equals("0b39520") ? 1 : 0;
+                        long revision = baseline.equals("7b83d5f") || baseline.equals("5b1ac3d") ? 1 : 0;
                         assertThat(editable.path("revision").longValue()).isEqualTo(revision);
                         var absent = get(raw, port, draftPath + "/publication", adminCookie);
                         assertThat(absent.statusCode()).isEqualTo(404);
