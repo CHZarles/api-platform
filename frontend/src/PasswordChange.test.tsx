@@ -155,10 +155,13 @@ test.each(['network', 'PASSWORD_RESET_OUTCOME_UNKNOWN'])('重置结果未知 %s 
   await user.click(target.getByRole('button', { name: '重置密码' }))
   await user.type(screen.getByLabelText('临时密码'), 'temporary-password-for-tests')
   await user.click(screen.getByRole('button', { name: '确认重置密码' }))
+  // 结果未知时关闭确认弹窗，改由页面提示说明核对方式；不自动重发写请求。
   await screen.findByText(/暂时无法确认重置结果。列表不能确认密码是否更新/)
-  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认重置密码' }).disabled).toBe(false))
-  expect(screen.getByLabelText<HTMLInputElement>('临时密码').value).toBe('')
+  await waitFor(() => expect(screen.queryByRole('button', { name: '确认重置密码' })).toBeNull())
   expect(fetchMock.mock.calls.filter(([path, options]) => path === '/api/admin/users' && !options)).toHaveLength(2)
   expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
   expect(screen.queryByText(/已重置用户/)).toBeNull()
+  // 再次打开同一用户的确认弹窗时，临时密码必须是空的。
+  await user.click(target.getByRole('button', { name: '重置密码' }))
+  expect(screen.getByLabelText<HTMLInputElement>('临时密码').value).toBe('')
 })

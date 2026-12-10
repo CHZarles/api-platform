@@ -136,6 +136,8 @@ test('刷新读取失败后可手动恢复，普通用户不能读取复制的�
 
   const username = `draft-user-${randomUUID()}`
   const password = randomUUID()
+  await page.getByRole('link', { name: '用户管理', exact: true }).click()
+  await page.getByRole('button', { name: '创建用户', exact: true }).click()
   const form = page.getByRole('form', { name: '创建普通用户', exact: true })
   await form.getByLabel('用户名', { exact: true }).fill(username)
   await form.getByLabel('密码', { exact: true }).fill(password)
@@ -152,7 +154,7 @@ test('刷新读取失败后可手动恢复，普通用户不能读取复制的�
     const response = await context.request.get(`/api/admin/api-drafts/${id}`)
     expect(response.status()).toBe(403)
     expect((await response.json()).code).toBe('ADMIN_REQUIRED')
-    await page.reload()
+    await page.goto(url)
     await expect(page.getByText(name, { exact: true })).toBeVisible()
   } finally { await context.close() }
 })

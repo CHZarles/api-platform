@@ -115,6 +115,8 @@ test.each([
 
 async function fillAccountForm() {
   const user = userEvent.setup()
+  // 开户表单在“创建用户”弹窗内，先打开弹窗再定位表单。
+  await user.click(await screen.findByRole('button', { name: '创建用户' }))
   const form = within(await screen.findByRole('form', { name: '创建普通用户' }))
   const username = form.getByLabelText<HTMLInputElement>('用户名')
   const password = form.getByLabelText<HTMLInputElement>('密码')
@@ -145,7 +147,11 @@ test('开户字段错误指向密码，更新 CSRF 后只在手动提交时开�
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': 'new-token' },
     body: JSON.stringify({ username: colleague.username, password: ' example password ' }),
   })
-  expect(password.value).toBe('')
+  // 创建成功后弹窗关闭；重新打开应得到空白表单。
+  await user.click(screen.getByRole('button', { name: '创建用户' }))
+  const reopened = within(screen.getByRole('form', { name: '创建普通用户' }))
+  expect(reopened.getByLabelText<HTMLInputElement>('用户名').value).toBe('')
+  expect(reopened.getByLabelText<HTMLInputElement>('密码').value).toBe('')
 })
 
 test.each([

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Rebuild the console pages on one header primitive and one section rhythm. Add `components/PageHeader` (small step label, optional primary title, meta badges, description, right-aligned actions) and use it on the catalog, the drafts workspace and user management instead of each page inventing its own header row.
+
+  API catalog: render the list as one divided surface with the name over the monospace API id and whole-row links, and rebuild the document page as a two-column reading layout with a sticky aside carrying the API id, HTTP method, version and the read-only notice. Section headings stop being muted micro-labels.
+
+  API drafts: collapse the nested cards so each sub-page renders its sections directly on the page with one title, promote the draft name to the primary title once it is read, add a field count badge and dashed placeholders for empty values, align the new/edit form with the detail sections, and move the save action into a sticky footer bar so a long form can be submitted without scrolling to the end.
+
+  User management: adopt the shared header and replace the table with a card list below 640 px, driven by one row-action renderer so the disabled conditions cannot drift between layouts.
+
+  Remove the unreferenced vendored `components/tremor/` directory; nothing imported it.
+
+- Define path ownership in [开发指南](docs/api-platform/DEVELOPMENT.md#前端协作边界): `frontend/**` belongs to the frontend owner, `backend/**` and the backend design documents belong to the backend owner, shared files are edited section by section, and a change that must touch both sides is split into two sequential commits. The rule states explicitly that the backend does not modify the official frontend and that backend browser verification uses its own test scope.
+
+  No backend, contract, session or CSRF behaviour changes; all uncertain-write, revision and identity-recovery paths are untouched. Not deployed.
+  Verification (2026-12-11): `npx tsc --noEmit`, the production build and all 329 frontend tests in 8 files pass. All 30 Chromium scenarios pass in 49 s against the real backend proxy at `127.0.0.1:18080`. Screenshots of the catalog list, catalog document, draft list, draft detail, new-draft form and user management were captured at 1440 px and 390 px and visually inspected, with zero horizontal overflow. The sticky save bar was measured with the form extended past the viewport: the button held the same viewport position at scroll offsets 520 and 1200 on both widths.
+
 ## 2026-12-10
 
 - Close the GET invocation test gaps before delivery. Add two synchronized publication cases and nine corrupt-snapshot cases. Pause after the real version insert and observe PostgreSQL advisory-lock blocking: no upstream request occurs before commit. Commit releases the pending call with API version 1; rollback returns `404 INVOCATION_API_NOT_FOUND` with no upstream request. Corrupt persisted JSON, field definitions and target addresses return `503 INVOCATION_READ_FAILED`, omit version headers and never call upstream. Restoring the exact snapshot makes the same Key and API callable again. These additions change test fixtures only, not production behavior.

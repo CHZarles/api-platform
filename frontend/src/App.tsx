@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { AuthError, changePassword, createAccount, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
-import { Button } from './components/ui/button'
-import { Input } from './components/ui/input'
 import { UserManagement } from './UserManagement'
 import { ApiDraftManagement } from './ApiDraftManagement'
 import { ApiCatalog } from './ApiCatalog'
 import { isCatalogRejection } from './apiCatalogs'
+import { AppShell } from './components/AppShell'
+import { AuthLayout } from './components/AuthLayout'
+import { Button, Callout, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, Input, Label } from './components/ui'
 
 function errorCode(error: unknown) {
   return error instanceof AuthError ? error.problem.code : undefined
@@ -25,6 +26,7 @@ export default function App() {
   const [needsResubmit, setNeedsResubmit] = useState(false)
   const [busy, setBusy] = useState(false)
   const [managementBlocked, setManagementBlocked] = useState(false)
+  const [accountDialogOpen, setAccountDialogOpen] = useState(false)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -33,9 +35,12 @@ export default function App() {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [uncertainUsernames, setUncertainUsernames] = useState<string[]>([])
+  // 开户成功后让列表自己重读，页面不再需要一个“刷新”按钮。
+  const [accountsRevision, setAccountsRevision] = useState(0)
   const restricted = identity?.mustChangePassword === true
   const admin = identity?.user.role === 'ADMIN' && !restricted
   const catalogOpen = identity !== null && !restricted && (!admin || hash.startsWith('#/catalog'))
+  const usersOpen = admin && !hash.startsWith('#/drafts') && !hash.startsWith('#/catalog')
   const renderedGeneration = generation.current
 
   async function loadToken(signedIn: boolean, afterRefresh = false, startedGeneration = generation.current) {
@@ -111,6 +116,8 @@ export default function App() {
         setNotice(`已创建普通用户 ${account.username}。`)
         setUsername('')
         setPassword('')
+        setAccountDialogOpen(false)
+        setAccountsRevision(value => value + 1)
       } else {
         const signedIn = await signIn(username, password, csrf)
         if (generation.current !== startedGeneration) return
@@ -136,6 +143,8 @@ export default function App() {
       } else if (admin && (!(failure instanceof AuthError) || failure.problem.code === 'ACCOUNT_CREATE_OUTCOME_UNKNOWN')) {
         setUncertainUsernames(names => names.includes(username) ? names : [...names, username])
         setError(errorMessage(failure, '未收到开户结果，请先核对原账号。'))
+        // 结果未知时重读列表，让用户先看见账号是否已经创建。
+        setAccountsRevision(value => value + 1)
       } else if (admin && errorCode(failure) === 'USERNAME_ALREADY_EXISTS' && uncertainUsernames.includes(username)) {
         setError('该用户名已存在，请先核对原账号。')
       } else if (admin && errorCode(failure) === 'SESSION_READ_FAILED') {
@@ -162,6 +171,7 @@ export default function App() {
     setUncertainUsernames([])
     setBusy(false)
     setManagementBlocked(false)
+    setAccountDialogOpen(false)
     setNotice(message)
     await loadToken(false)
   }
@@ -274,80 +284,115 @@ export default function App() {
     setNotice('')
   }
 
-  return (
-    <main className={`mx-auto flex min-h-dvh ${admin || catalogOpen ? 'max-w-3xl' : 'max-w-md'} flex-col justify-center px-5 py-10`}>
-      <p className="mb-4 text-sm font-semibold tracking-wide text-muted-foreground">API Platform</p>
-      <section aria-labelledby="page-title" className="space-y-5 rounded-xl border border-input bg-white p-6 shadow-sm sm:p-8">
-        <h1 id="page-title" className="text-2xl font-semibold">{restricted ? '设置新密码' : identity ? '控制台' : '登录'}</h1>
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-        {checking ? <p role="status">正在读取登录状态…</p> : checkFailed ? (
-          <Button type="button" onClick={() => void restoreIdentity()}>重试读取登录状态</Button>
-        ) : (
-          <>
-            {identity && (
-              <div className="space-y-5">
-                <dl aria-label="当前身份" className="space-y-2 text-sm">
-                  <div className="flex justify-between gap-4"><dt>用户名</dt><dd className="break-all font-medium">{identity.user.username}</dd></div>
-                  <div className="flex justify-between gap-4"><dt>角色</dt><dd>{identity.user.role === 'ADMIN' ? '管理员' : '普通用户'}</dd></div>
-                </dl>
-                <Button type="button" disabled={!csrf || busy || passwordNeedsCheck} onClick={() => void logout()}>退出登录</Button>
-              </div>
-            )}
-            {(!identity || admin) && (
-              <form className={`space-y-4${admin ? ' border-t border-input pt-5' : ''}`}
-                aria-labelledby={admin ? 'account-title' : 'page-title'} onSubmit={submitCredentials}>
-                {admin && <h2 id="account-title" className="text-lg font-semibold">创建普通用户</h2>}
-                <div className="space-y-2">
-                  <label className="text-sm font-medium" htmlFor="username">用户名</label>
-                  <Input id="username" name="username" autoComplete={admin ? 'section-colleague username' : 'username'}
-                    value={username} required disabled={busy || (admin && managementBlocked)}
-                    aria-invalid={!!fieldErrors.username} aria-describedby={fieldErrors.username ? 'username-error' : undefined}
-                    onChange={event => setUsername(event.target.value)} />
-                  {fieldErrors.username && <p id="username-error" className="text-sm text-destructive">{fieldErrors.username}</p>}
-                </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-medium" htmlFor="password">密码</label>
-                  <Input id="password" name="password" type="password"
-                    autoComplete={admin ? 'section-colleague new-password' : 'current-password'}
-                    value={password} required disabled={busy || (admin && managementBlocked)}
-                    aria-invalid={!!fieldErrors.password} aria-describedby={fieldErrors.password ? 'password-error' : undefined}
-                    onChange={event => setPassword(event.target.value)} />
-                  {fieldErrors.password && <p id="password-error" className="text-sm text-destructive">{fieldErrors.password}</p>}
-                </div>
-                <Button type="submit" disabled={!csrf || busy || (admin && managementBlocked)}>{admin ? '创建账号' : '登录'}</Button>
-              </form>
-            )}
-            {restricted && (
-              <form aria-labelledby="page-title" className="space-y-4" onSubmit={submitNewPassword}>
-                <p className="text-sm text-muted-foreground">请设置与临时密码不同的新密码，完成后重新登录。</p>
-                <div className="space-y-2">
-                  <label htmlFor="new-password" className="text-sm font-medium">新密码</label>
-                  <Input id="new-password" type="password" autoComplete="new-password" required value={newPassword}
-                    disabled={busy || passwordNeedsCheck} onChange={event => setNewPassword(event.target.value)}
-                    aria-invalid={!!fieldErrors.newPassword} aria-describedby={fieldErrors.newPassword ? 'new-password-error' : undefined} />
-                  {fieldErrors.newPassword && <p id="new-password-error" className="text-sm text-destructive">{fieldErrors.newPassword}</p>}
-                </div>
-                <Button type="submit" disabled={!csrf || busy || passwordNeedsCheck}>设置新密码</Button>
-                {passwordNeedsCheck && <Button type="button" disabled={busy}
-                  onClick={() => void checkPasswordOutcome()}>重试核对改密结果</Button>}
-              </form>
-            )}
-            {!csrf && !busy && <Button type="button" onClick={() => void retryToken()}>重试获取验证信息</Button>}
-            {admin && <a href="#/drafts">API 草稿管理</a>}
-            {catalogOpen && <ApiCatalog key={`catalog-${renderedGeneration}-${identity.user.id}`}
-              recoverSession={failure => recoverSession(failure, renderedGeneration)}
-              reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }} />}
-            {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
-              recoverSession={failure => recoverSession(failure, renderedGeneration)}
-              reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}
-              refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
-            {admin && <UserManagement key={`users-${renderedGeneration}`} currentUserId={identity.user.id} csrf={csrf}
-              externalBusy={busy} onWriteBlockedChange={setManagementBlocked}
-              recoverSession={failure => recoverSession(failure, renderedGeneration)} refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
-          </>
-        )}
-      </section>
-    </main>
+  // 反馈条：错误用红、通知用中性灰，与 Tremor Callout 对齐；弹窗打开期间只在弹窗内渲染一份。
+  const feedback = <>
+    {error && <Callout variant="error" role="alert" className="animate-slide-down-and-fade" title={error} />}
+    {notice && <Callout variant="neutral" role="status" className="animate-slide-down-and-fade" title={notice} />}
+  </>
+
+  // 登录与开户共用一组字段；密码输入按 Tremor Input 自带显示/隐藏切换。
+  function credentialFields(forAdmin: boolean) {
+    const disabled = busy || (forAdmin && managementBlocked)
+    return <>
+      <div className="space-y-2">
+        <Label htmlFor="username">用户名</Label>
+        <Input id="username" name="username" autoComplete={forAdmin ? 'section-colleague username' : 'username'}
+          value={username} required disabled={disabled} hasError={!!fieldErrors.username}
+          aria-invalid={!!fieldErrors.username} aria-describedby={fieldErrors.username ? 'username-error' : undefined}
+          onChange={event => setUsername(event.target.value)} />
+        {fieldErrors.username && <p id="username-error" className="text-sm text-destructive">{fieldErrors.username}</p>}
+      </div>
+      <div className="space-y-2">
+        <Label htmlFor="password">密码</Label>
+        <Input id="password" name="password" type="password" autoComplete={forAdmin ? 'section-colleague new-password' : 'current-password'}
+          value={password} required disabled={disabled} hasError={!!fieldErrors.password}
+          aria-invalid={!!fieldErrors.password} aria-describedby={fieldErrors.password ? 'password-error' : undefined}
+          onChange={event => setPassword(event.target.value)} />
+        {fieldErrors.password && <p id="password-error" className="text-sm text-destructive">{fieldErrors.password}</p>}
+      </div>
+    </>
+  }
+
+  const loginForm = <form className="space-y-5" aria-labelledby="page-title" onSubmit={submitCredentials}>
+    {credentialFields(false)}
+    <Button className="w-full" type="submit" disabled={!csrf || busy}>登录</Button>
+  </form>
+
+  const accountForm = <form className="space-y-5" aria-labelledby="account-title" onSubmit={submitCredentials}>
+    {credentialFields(true)}
+    <Button className="w-full" type="submit" disabled={!csrf || busy || managementBlocked}>创建账号</Button>
+  </form>
+
+  // 开户改为 Tremor Dialog：用户管理页不再常驻开户表单，需要时点“创建用户”弹出。
+  const createAccountDialog = admin && (
+    <Dialog open={accountDialogOpen} onOpenChange={setAccountDialogOpen}>
+      <DialogTrigger asChild>
+        <Button>创建用户</Button>
+      </DialogTrigger>
+      <DialogContent aria-labelledby="account-title">
+        <DialogHeader>
+          <DialogTitle id="account-title">创建普通用户</DialogTitle>
+          <DialogDescription>为团队成员创建账号，加入 API 工作空间。</DialogDescription>
+        </DialogHeader>
+        {feedback}
+        <div className="mt-4">{accountForm}</div>
+      </DialogContent>
+    </Dialog>
   )
+
+  if (identity && !restricted && !checking) return <AppShell identity={identity}
+    activeSection={catalogOpen ? 'catalog' : usersOpen ? 'users' : 'drafts'}
+    logoutDisabled={!csrf || busy || passwordNeedsCheck} onLogout={() => void logout()}>
+    <div className="space-y-6">
+      {accountDialogOpen ? null : feedback}
+      {!csrf && !busy && <Button variant="secondary" onClick={() => void retryToken()}>重试获取验证信息</Button>}
+      {usersOpen && <UserManagement key={`users-${renderedGeneration}`} currentUserId={identity.user.id} csrf={csrf} revision={accountsRevision}
+        externalBusy={busy} onWriteBlockedChange={setManagementBlocked}
+        recoverSession={failure => recoverSession(failure, renderedGeneration)} refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice}
+        headerAction={createAccountDialog} />}
+      {catalogOpen && <ApiCatalog key={`catalog-${renderedGeneration}-${identity.user.id}`}
+        recoverSession={failure => recoverSession(failure, renderedGeneration)}
+        reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }} />}
+      {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
+        recoverSession={failure => recoverSession(failure, renderedGeneration)}
+        reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}
+        refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
+    </div>
+  </AppShell>
+
+  return <AuthLayout>
+    <section aria-labelledby="page-title" className="w-full space-y-7">
+      <div className="space-y-2">
+        <h1 id="page-title" className="text-2xl font-semibold tracking-tight">{restricted ? '设置新密码' : '登录'}</h1>
+        {!restricted && <p className="text-sm leading-6 text-muted-foreground">使用团队账号，进入你的 API 工作空间。</p>}
+      </div>
+      {feedback}
+      {checking ? <p role="status" className="text-sm text-muted-foreground">正在读取登录状态…</p> : checkFailed ? (
+        <Button variant="secondary" className="w-full" onClick={() => void restoreIdentity()}>重试读取登录状态</Button>
+      ) : <>
+        {identity && <div className="space-y-3 rounded-lg border bg-muted/40 p-4">
+          <dl aria-label="当前身份" className="space-y-2 text-sm">
+            <div className="flex justify-between gap-4"><dt>用户名</dt><dd className="break-all font-medium">{identity.user.username}</dd></div>
+            <div className="flex justify-between gap-4"><dt>角色</dt><dd>{identity.user.role === 'ADMIN' ? '管理员' : '普通用户'}</dd></div>
+          </dl>
+          <Button variant="secondary" className="w-full" disabled={!csrf || busy || passwordNeedsCheck} onClick={() => void logout()}>退出登录</Button>
+        </div>}
+        {!identity && loginForm}
+        {restricted && <form aria-labelledby="page-title" className="space-y-5" onSubmit={submitNewPassword}>
+          <p className="text-sm leading-6 text-muted-foreground">请设置与临时密码不同的新密码，完成后重新登录。</p>
+          <div className="space-y-2">
+            <Label htmlFor="new-password">新密码</Label>
+            <Input id="new-password" type="password" autoComplete="new-password" required value={newPassword}
+              disabled={busy || passwordNeedsCheck} onChange={event => setNewPassword(event.target.value)} hasError={!!fieldErrors.newPassword}
+              aria-invalid={!!fieldErrors.newPassword} aria-describedby={fieldErrors.newPassword ? 'new-password-error' : undefined} />
+            {fieldErrors.newPassword && <p id="new-password-error" className="text-sm text-destructive">{fieldErrors.newPassword}</p>}
+          </div>
+          <Button className="w-full" type="submit" disabled={!csrf || busy || passwordNeedsCheck}>设置新密码</Button>
+          {passwordNeedsCheck && <Button className="w-full" variant="secondary" disabled={busy}
+            onClick={() => void checkPasswordOutcome()}>重试核对改密结果</Button>}
+        </form>}
+        {!csrf && !busy && <Button variant="secondary" className="w-full" onClick={() => void retryToken()}>重试获取验证信息</Button>}
+      </>}
+    </section>
+  </AuthLayout>
 }

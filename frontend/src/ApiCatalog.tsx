@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
+import { RiArrowRightSLine } from '@remixicon/react'
 import { getCatalogApi, isCatalogId, isCatalogRejection, listCatalog, type CatalogDetail, type CatalogPage } from './apiCatalogs'
-import { Button } from './components/ui/button'
+import { PageHeader } from './components/PageHeader'
+import { Badge, Button, Callout, Card, Table, TableBody, TableCell, TableHead, TableHeaderCell, TableRoot, TableRow } from './components/ui'
 
 type Result<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed' }
 type CatalogView =
@@ -21,23 +23,65 @@ function route(): CatalogView {
   return { kind: 'invalid' }
 }
 
-// 文档值仅作文本展示，保留字段顺序、布尔值和示例空白。
+// 文档页按“概览、字段、示例”的阅读顺序排布：宽屏把编号与版本固定在左栏，
+// 读长示例时仍能对照；示例保持原文，交给浏览器滚动，不重新格式化。
 function Documentation({ detail }: { detail: CatalogDetail }) {
-  const values = [['API 编号', detail.apiId], ['版本号', String(detail.versionNumber)], ['名称', detail.name], ['HTTP 方法', detail.method],
-    ['说明', detail.description], ['请求示例', detail.requestExample], ['响应示例', detail.responseExample]]
-  return <div className="space-y-4">
-    <p>当前仅供查阅，暂不支持通过平台调用</p>
-    <dl className="space-y-3">{values.map(([label, value]) => value !== undefined && <div key={label}>
-      <dt className="text-sm font-medium">{label}</dt><dd className="whitespace-pre-wrap break-all">{value}</dd>
-    </div>)}</dl>
-    <h3 className="font-medium">输入字段定义</h3>
-    {detail.inputFields.length === 0 ? <p>无输入字段</p> : <ol className="space-y-3">{detail.inputFields.map((field, index) =>
-      <li key={index}><h4>字段 {index + 1}</h4><dl>
-        <div><dt>位置</dt><dd>{field.location}</dd></div>
-        <div><dt>字段名称</dt><dd className="whitespace-pre-wrap break-all">{field.name}</dd></div>
-        <div><dt>类型</dt><dd>{field.type}</dd></div>
-        <div><dt>必填</dt><dd>{String(field.required)}</dd></div>
-      </dl></li>)}</ol>}
+  const spec: [string, string][] = [['API 编号', detail.apiId], ['HTTP 方法', detail.method], ['版本号', String(detail.versionNumber)]]
+  const examples: [string, string | undefined][] = [['请求示例', detail.requestExample], ['响应示例', detail.responseExample]]
+  return <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
+    <aside className="space-y-3 lg:sticky lg:top-[calc(var(--header-height)+1.5rem)]">
+      <Card className="p-0">
+        <dl className="divide-y divide-border/60">
+          {spec.map(([label, value]) => <div key={label} className="px-3.5 py-2.5">
+            <dt className="text-[0.6875rem] text-muted-foreground">{label}</dt>
+            <dd className="mt-0.5 font-mono text-[0.8125rem] break-all text-foreground">{value}</dd>
+          </div>)}
+        </dl>
+      </Card>
+      <p className="rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">当前仅供查阅，暂不支持通过平台调用</p>
+    </aside>
+    <div className="min-w-0 space-y-6">
+      {detail.description !== undefined && <section className="space-y-1.5">
+        <h3 className="text-sm font-semibold text-foreground">说明</h3>
+        <p className="text-sm leading-6 break-all text-pretty text-foreground">{detail.description}</p>
+      </section>}
+      <section className="space-y-2">
+        <div className="flex items-baseline justify-between gap-3">
+          <h3 id="catalog-fields-title" className="text-sm font-semibold text-foreground">输入字段定义</h3>
+          <span className="text-xs text-muted-foreground tabular-nums">{detail.inputFields.length} 项</span>
+        </div>
+        {detail.inputFields.length === 0
+          ? <p className="rounded-lg border border-dashed border-input px-4 py-6 text-center text-sm text-muted-foreground">无输入字段</p>
+          : <Card className="overflow-hidden p-0">
+            <TableRoot className="whitespace-normal">
+              <Table aria-labelledby="catalog-fields-title" className="min-w-[26rem]">
+                <TableHead className="bg-muted/40">
+                  <TableRow className="hover:bg-transparent">
+                    <TableHeaderCell scope="col" className="w-10">#</TableHeaderCell>
+                    <TableHeaderCell scope="col" className="w-20">位置</TableHeaderCell>
+                    <TableHeaderCell scope="col">字段名称</TableHeaderCell>
+                    <TableHeaderCell scope="col" className="w-24">类型</TableHeaderCell>
+                    <TableHeaderCell scope="col" className="w-16">必填</TableHeaderCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {detail.inputFields.map((field, index) => <TableRow key={index} className="transition-colors hover:bg-muted/30">
+                    <TableCell className="text-xs text-muted-foreground tabular-nums">{index + 1}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground">{field.location}</TableCell>
+                    <TableCell className="max-w-64 break-all whitespace-normal font-medium">{field.name}</TableCell>
+                    <TableCell><Badge variant="neutral">{field.type}</Badge></TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{String(field.required)}</TableCell>
+                  </TableRow>)}
+                </TableBody>
+              </Table>
+            </TableRoot>
+          </Card>}
+      </section>
+      {examples.map(([label, value]) => value !== undefined && <section key={label} className="space-y-1.5">
+        <h3 className="text-sm font-semibold text-foreground">{label}</h3>
+        <pre className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{value}</pre>
+      </section>)}
+    </div>
   </div>
 }
 
@@ -45,6 +89,7 @@ function Documentation({ detail }: { detail: CatalogDetail }) {
 export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
   const generation = useRef(0)
   const [view, setView] = useState<CatalogView>(route)
+  const detail = view.kind === 'detail' && view.result.kind === 'ready' ? view.result.value : null
 
   // 先撤下上次结果，身份拒绝只在当前页面仍有效时交给 App。
   async function read() {
@@ -92,21 +137,52 @@ export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
     return () => { generation.current += 1; window.removeEventListener('hashchange', changed) }
   }, [])
 
-  return <section aria-label="API 目录" className="space-y-4 border-t border-input pt-5">
-    <h2 className="text-lg font-semibold">{view.kind === 'detail' ? 'API 文档' : 'API 目录'}</h2>
-    {view.kind === 'invalid' ? <p role="alert">目录地址有误，请返回目录。</p> : view.kind === 'revoked' ? <p role="status">正在恢复登录状态…</p> : <>
-      {view.result.kind === 'loading' && <p role="status">正在读取 API 目录…</p>}
-      {view.result.kind === 'failed' && <p role="alert">暂时无法读取 API 目录，请重试。</p>}
-      {view.kind === 'list' && view.result.kind === 'ready' && (view.result.value.items.length === 0 ? <p>暂无已发布 API</p> : <>
-        <ul className="space-y-3">{view.result.value.items.map(item => <li key={item.apiId}>
-          <a className="break-all underline" href={`#/catalog/${item.apiId}`}>{item.name} · {item.apiId}</a>
-        </li>)}</ul>
-        {view.result.value.nextAfter && <a className="underline" href={`#/catalog?after=${view.result.value.nextAfter}`}>下一页</a>}
-      </>)}
-      {view.kind === 'detail' && view.result.kind === 'notFound' && <p role="alert">本次未查到此 API。</p>}
-      {view.kind === 'detail' && view.result.kind === 'ready' && <Documentation detail={view.result.value} />}
-      <Button type="button" onClick={() => void read()}>{view.kind === 'detail' ? '重新读取 API 文档' : '重新读取目录'}</Button>
-    </>}
-    <a className="underline" href="#/catalog">{view.kind === 'list' ? 'API 目录' : '返回目录'}</a>
+  return <section aria-label="API 目录" className="animate-slide-up-and-fade space-y-5">
+    <PageHeader
+      label={view.kind === 'detail' ? 'API 文档' : 'API 目录'}
+      title={detail?.name}
+      meta={detail && <Badge variant="outline" className="font-mono">{detail.method}</Badge>}
+      description={view.kind === 'list' ? '已发布的 API 文档，按编号排列，仅供查阅。' : undefined}
+      actions={<>
+        {(view.kind === 'list' || view.kind === 'detail') && <Button type="button" variant="secondary" size="sm" onClick={() => void read()}>{view.kind === 'detail' ? '重新读取 API 文档' : '重新读取目录'}</Button>}
+        {view.kind !== 'list' && <Button asChild variant="ghost" size="sm"><a href="#/catalog">返回目录</a></Button>}
+      </>}
+    />
+    {view.kind === 'invalid' ? <Callout variant="error" role="alert" title="目录地址有误，请返回目录。" />
+      : view.kind === 'revoked' ? <p role="status" className="text-sm text-muted-foreground">正在恢复登录状态…</p>
+      : <>
+        {view.result.kind === 'loading' && <div className="space-y-2" role="status" aria-label="正在读取 API 目录…">
+          <p className="text-sm text-muted-foreground">正在读取 API 目录…</p>
+          <div className="h-12 w-full animate-pulse rounded-lg bg-muted" />
+          <div className="h-12 w-full animate-pulse rounded-lg bg-muted" />
+          <div className="h-12 w-2/3 animate-pulse rounded-lg bg-muted" />
+        </div>}
+        {view.result.kind === 'failed' && <Callout variant="error" role="alert" title="暂时无法读取 API 目录，请重试。" />}
+        {view.kind === 'list' && view.result.kind === 'ready' && (view.result.value.items.length === 0
+          ? <Card className="px-6 py-14 text-center">
+            <p className="text-sm font-medium text-foreground">暂无已发布 API</p>
+            <p className="mt-1 text-sm text-muted-foreground">管理员发布配置版本后，文档会出现在这里。</p>
+          </Card>
+          : <Card className="overflow-hidden p-0">
+            {/* 整行进入详情，链接可访问名称保持“名称 · 编号”；编号在窄屏仍留在同一行内换行。 */}
+            <ul className="divide-y divide-border/60">{view.result.value.items.map(item => <li key={item.apiId}>
+              <a href={`#/catalog/${item.apiId}`} aria-label={`${item.name} · ${item.apiId}`}
+                className="group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-sm font-medium text-foreground">{item.name}</span>
+                  <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">{item.apiId}</span>
+                </span>
+                <RiArrowRightSLine aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
+              </a>
+            </li>)}</ul>
+            {/* 游标分页没有总页数，只提示本页条数，不虚构统计。 */}
+            <div className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-2">
+              <p className="text-xs text-muted-foreground tabular-nums">本页 {view.result.value.items.length} 条</p>
+              {view.result.value.nextAfter && <Button asChild variant="ghost" size="sm" className="-mr-2"><a href={`#/catalog?after=${view.result.value.nextAfter}`}>下一页</a></Button>}
+            </div>
+          </Card>)}
+        {view.kind === 'detail' && view.result.kind === 'notFound' && <Callout variant="error" role="alert" title="本次未查到此 API。" />}
+        {detail && <Documentation detail={detail} />}
+      </>}
   </section>
 }

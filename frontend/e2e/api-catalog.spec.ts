@@ -140,9 +140,10 @@ test('管理员网页发布后，普通用户找到文档、刷新与直接打�
       await expect(catalog.getByText('sku', { exact: true })).toBeVisible()
       await expect(catalog.getByText('includeEmpty', { exact: true })).toBeVisible()
       await expect(catalog.getByText('false', { exact: true })).toBeVisible()
-      await expect(catalog.locator('ol > li').nth(0)).toContainText('sku')
-      await expect(catalog.locator('ol > li').nth(1)).toContainText('includeEmpty')
-      await expect(catalog.locator('dd').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', responseExample)
+      await expect(catalog.getByRole('table', { name: '输入字段定义', exact: true }).getByRole('row')).toHaveCount(3)
+      await expect(catalog.getByRole('table', { name: '输入字段定义', exact: true }).getByRole('row').nth(1)).toContainText('sku')
+      await expect(catalog.getByRole('table', { name: '输入字段定义', exact: true }).getByRole('row').nth(2)).toContainText('includeEmpty')
+      await expect(catalog.locator('pre').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', responseExample)
       await expect(catalog.locator('b')).toHaveCount(0)
       await expect(catalog.getByText(/当前仅供查阅/)).toBeVisible()
       expect(await catalog.textContent()).not.toContain(origin)
@@ -152,7 +153,7 @@ test('管理员网页发布后，普通用户找到文档、刷新与直接打�
       const url = first.page.url()
       await first.page.reload()
       await expect(catalog.getByText(version.apiId, { exact: true })).toBeVisible()
-      await expect(catalog.locator('dd').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', responseExample)
+      await expect(catalog.locator('pre').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', responseExample)
       await new Promise<void>(resolve => upstream.close(() => resolve()))
       await first.page.reload()
       await expect(catalog.getByText(name, { exact: true })).toBeVisible()
@@ -202,7 +203,7 @@ test('真实目录分页按原地址返回，同名 API 按编号区分且可选
         await expect(catalog.getByText('响应示例', { exact: true })).toHaveCount(0)
       } else {
         await expect(catalog.getByText('null', { exact: true })).toBeVisible()
-        await expect(catalog.locator('dd').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', ' 9007199254740993 ')
+        await expect(catalog.locator('pre').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', ' 9007199254740993 ')
       }
     }
   } finally { await user.context.close() }
