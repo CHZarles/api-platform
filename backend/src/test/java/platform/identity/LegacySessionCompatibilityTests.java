@@ -151,7 +151,11 @@ class LegacySessionCompatibilityTests {
                             + "/publication", adminCookie).body())).isEqualTo(oldVersion);
                     assertThat(mapper.readTree(get(raw, port, "/api/admin/api-drafts/" + publishedDraft.path("id").asText(), adminCookie).body()))
                             .isEqualTo(publishedDraft);
-                    assertThat(mapper.readTree(get(raw, port, "/api/catalog/" + oldVersion.path("apiId").asText(), targetCookie).body())).isEqualTo(oldCatalog);
+                    var expectedCatalog = oldCatalog.deepCopy();
+                    ((tools.jackson.databind.node.ObjectNode) expectedCatalog).put("invocationPath",
+                            "/api/invoke/" + oldVersion.path("apiId").asText());
+                    assertThat(mapper.readTree(get(raw, port, "/api/catalog/" + oldVersion.path("apiId").asText(), targetCookie).body()))
+                            .isEqualTo(expectedCatalog);
                     var emptyKeys = get(raw, port, "/api/keys", targetCookie);
                     assertThat(emptyKeys.statusCode()).isEqualTo(200);
                     assertThat(keyJson(emptyKeys).equals(mapper.readTree("{\"items\":[],\"nextAfter\":null}"))).isTrue();

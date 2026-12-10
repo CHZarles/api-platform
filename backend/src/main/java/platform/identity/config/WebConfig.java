@@ -24,7 +24,7 @@ public class WebConfig implements WebMvcConfigurer {
     }
 
     // 给所有 /api 响应加上两个公共响应头：
-    //   X-Request-ID：本次请求的编号（如果请求已带，就沿用；否则新生成）。
+    //   X-Request-ID：调用入口始终新生成；其他入口沿用已有编号或新生成。
     //   Cache-Control: no-store：禁止浏览器缓存这些接口的响应。
     @Bean
     public FilterRegistrationBean<OncePerRequestFilter> apiHeadersFilter() {
@@ -32,13 +32,16 @@ public class WebConfig implements WebMvcConfigurer {
             @Override
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                     throws ServletException, IOException {
-                String requestId = request.getHeader("X-Request-ID");
+                boolean invocation = request.getServletPath().equals("/api/invoke")
+                        || request.getServletPath().startsWith("/api/invoke/");
+                String requestId = invocation ? null : request.getHeader("X-Request-ID");
                 if (requestId == null || requestId.isBlank()) {
                     requestId = UUID.randomUUID().toString();
                 }
                 request.setAttribute("requestId", requestId);
                 response.setHeader("X-Request-ID", requestId);
                 response.setHeader("Cache-Control", "no-store");
+                if (invocation) response.setHeader("X-API-Response-Source", "platform");
                 chain.doFilter(request, response);
             }
         };

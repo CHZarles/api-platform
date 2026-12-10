@@ -73,7 +73,7 @@ class ApiCatalogService {
             }
             return new CatalogDetail(row.getObject("api_id", UUID.class), row.getInt("version_number"), row.getString("name"),
                     row.getString("description"), row.getString("method"), fields,
-                    row.getString("request_example"), row.getString("response_example"));
+                    row.getString("request_example"), row.getString("response_example"), "/api/invoke/" + row.getObject("api_id", UUID.class));
         } catch (JacksonException | IllegalArgumentException failure) {
             throw new DataRetrievalFailureException("Invalid catalog snapshot", failure);
         }

@@ -131,7 +131,7 @@ class ApiCatalogApiTests {
             assertJsonResponse(catalog, 200);
             assertThat(mapper.readTree(catalog.body())).isEqualTo(expectedList);
 
-            var expectedDetail = mapper.createObjectNode().put("apiId", apiId).put("versionNumber", 1)
+            var expectedDetail = mapper.createObjectNode().put("apiId", apiId).put("versionNumber", 1).put("invocationPath", "/api/invoke/" + apiId)
                     .put("name", "库存查询").put("description", "按商品查询库存").put("method", "GET")
                     .put("requestExample", requestExample).put("responseExample", responseExample);
             expectedDetail.set("inputFields", mapper.readTree("""
@@ -522,7 +522,8 @@ class ApiCatalogApiTests {
 
     // 预期文档从契约字面值构造，不从管理响应删除字段得到。
     private ObjectNode expectedEmptyDetail(String apiId, String name) {
-        var expected = mapper.createObjectNode().put("apiId", apiId).put("versionNumber", 1).put("name", name).put("method", "GET");
+        var expected = mapper.createObjectNode().put("apiId", apiId).put("versionNumber", 1).put("name", name).put("method", "GET")
+                .put("invocationPath", "/api/invoke/" + apiId);
         expected.putArray("inputFields");
         return expected;
     }

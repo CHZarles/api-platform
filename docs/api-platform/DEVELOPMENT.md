@@ -130,9 +130,12 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 ./mvnw -Dtest=ApiDraftApiTests test
 ./mvnw -Dtest=ApiCatalogApiTests test
 ./mvnw -Dtest=ApiKeyApiTests,ApiKeyMaterialTests test
+./mvnw -Dtest=ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests test
 ```
 
 HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言；`ApiKeyMaterialTests` 单独验证随机材料与摘要。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)、[草稿接口](API-HTTP-API.md)和[Key 接口](API-KEY-HTTP-API.md)为准。不得在日志、终端输出或请求附件中保存创建返回的完整 Key。
+
+调用测试用真实管理 HTTP 准备账号、版本和 Key，再以无 Cookie 客户端连接可计数模拟上游，验证原 JSON、资格变化、错误、总截止时间和撤销顺序。手工调用从目录 HTTP 详情读取 `invocationPath`，只携带 Bearer Key，不需要 Cookie 或 CSRF。请求与错误见[调用接口](INVOCATION-HTTP-API.md)，不要在命令行历史或日志中保留完整 Key。
 
 ## 接口示例
 
@@ -173,6 +176,16 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 4. 新浏览器仍可用原凭证登录。查询 `SELECT id, username, role FROM platform_user ORDER BY id;`，应只有原管理员一行。
 
 ## 从需求到交付
+
+### 前端协作边界
+
+现有文档中的前端测试契约、页面状态、hash 路由、组件结构、交互顺序和浏览器断言，只约束本后端开发工作使用的简易验证前端。它用于自动测试和复验，不作为独立正式前端的设计规范或交付门槛。
+
+正式前端可独立选择布局、组件、路由和交互实现，不要求通过简易前端专用测试。两者共同遵循已确认的业务规则、安全要求及后端 HTTP 契约；例如秘密不泄露、权限限制和不自动重发结果未知的写请求仍须满足。不能把某个页面实现方式等同于业务要求。
+
+后端变更以接口和真实服务验证为依据。需要浏览器时维护简易验证前端，不为后端验收修改正式前端，也不把简易前端测试通过表述为正式前端已验收。正式前端的实现与验收由其独立任务负责。
+
+### 交付步骤
 
 1. 从原 Issue 选择一个可独立验收的行为，确认依赖、分支和本次停止点。没有依据且影响用户可见行为的问题先由用户决定。
 2. 按触达范围更新设计，明确正常流程、输入输出和必要失败路径。用具体场景确认可以写出断言。

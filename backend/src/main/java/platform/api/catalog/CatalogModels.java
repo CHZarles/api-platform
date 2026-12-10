@@ -21,7 +21,7 @@ final class CatalogModels {
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record CatalogDetail(UUID apiId, int versionNumber, String name, String description, String method,
-                         List<CatalogInputField> inputFields, String requestExample, String responseExample) {
+                         List<CatalogInputField> inputFields, String requestExample, String responseExample, String invocationPath) {
         // 固定已解码的字段顺序，避免调用方修改版本文档。
         CatalogDetail {
             inputFields = List.copyOf(inputFields);
