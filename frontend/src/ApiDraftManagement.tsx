@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { RiArrowRightSLine } from '@remixicon/react'
 import { AuthError, type Token } from './auth'
 import { createDraft, getDraft, getEditableDraft, updateDraft, getPublication, publishDraft, isDraftId, listDrafts, type CreateDraft, type DraftDetail, type DraftPage, type InputField, type EditableDraftDetail, type PublishedVersion } from './apiDrafts'
-import { Button } from './components/ui/button'
-import { Input } from './components/ui/input'
+import { Button, Callout, Card, Input, Label, SelectNative, Textarea } from './components/ui'
+import { PageHeader } from './components/PageHeader'
 
 type Props = {
   csrf: Token | null
@@ -12,6 +13,8 @@ type Props = {
   refreshToken: () => Promise<void>
   clearNotice: () => void
 }
+// 空值统一用虚线框占位，和填了内容的实线分组区分开。
+const emptyBox = 'rounded-lg border border-dashed border-input px-4 py-4 text-center text-sm text-muted-foreground'
 type Read<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed' } | { kind: 'missing' }
 type PublicationRead = Read<PublishedVersion> | { kind: 'unpublished' }
 type FormValues = Omit<CreateDraft, 'timeoutSeconds' | 'inputFields'> & { timeoutSeconds: string; inputFields: InputField[] | null }
@@ -73,36 +76,69 @@ function editor(baseline: EditableDraftDetail): Page {
   return { kind: 'edit', baseline, latest: null, publication: { kind: 'unpublished' }, form: { ...baseline.draft, timeoutSeconds: baseline.draft.timeoutSeconds === undefined ? '' : String(baseline.draft.timeoutSeconds), inputFields: baseline.draft.inputFields ?? null }, phase: 'editing', errors: {}, notice: '' }
 }
 
-function Detail({ draft, version = false }: { draft: DraftDetail; version?: boolean }) {
-  const values = [
-    ...(!version ? [['编号', draft.id], ['状态', '来源草稿']] : []), ['名称', draft.name], ['说明', draft.description],
-    ['HTTP 方法', draft.method], ['上游地址', draft.upstreamBaseUrl], ['上游路径', draft.upstreamPath],
-    ['上游认证', draft.upstreamAuth], ['超时（秒）', draft.timeoutSeconds],
-    ['请求示例', draft.requestExample], ['响应示例', draft.responseExample],
+// 只读展示保存内容：按“基本信息 / 上游配置 / 输入字段 / 调用示例”分组，
+// 每组用分隔行收拢，长值仍可换行，示例保留原文。
+function Detail({ draft, version = false, omitName = false }: { draft: DraftDetail; version?: boolean; omitName?: boolean }) {
+  const groups: [string, [string, string | number | undefined][]][] = [
+    ['基本信息', [
+      ...(!version ? [['编号', draft.id], ['状态', '来源草稿']] as [string, string][] : []),
+      ...(omitName ? [] : [['名称', draft.name]] as [string, string | undefined][]),
+      ['说明', draft.description], ['HTTP 方法', draft.method],
+    ]],
+    ['上游配置', [['上游地址', draft.upstreamBaseUrl], ['上游路径', draft.upstreamPath], ['上游认证', draft.upstreamAuth], ['超时（秒）', draft.timeoutSeconds]]],
   ]
-  return <div className="space-y-4">
-    <dl className="space-y-3">{values.map(([label, value]) => <div key={label}>
-      <dt className="text-sm font-medium">{label}</dt><dd className="whitespace-pre-wrap break-all">{value ?? '未填写'}</dd>
-    </div>)}</dl>
-    <h3 className="font-medium">输入字段定义</h3>
-    {draft.inputFields === undefined ? <p>未填写</p> : draft.inputFields.length === 0 ? <p>空定义（0 项）</p> : <ol className="space-y-3">{draft.inputFields.map((field, index) =>
-      <li key={index}><h4>字段 {index + 1}</h4><dl>
-        <div><dt>位置</dt><dd>{field.location ?? '未填写'}</dd></div>
-        <div><dt>字段名称</dt><dd className="whitespace-pre-wrap break-all">{field.name ?? '未填写'}</dd></div>
-        <div><dt>类型</dt><dd>{field.type ?? '未填写'}</dd></div>
-        <div><dt>必填</dt><dd>{field.required === undefined ? '未填写' : String(field.required)}</dd></div>
-      </dl></li>)}</ol>}
+  const examples: [string, string | undefined][] = [['请求示例', draft.requestExample], ['响应示例', draft.responseExample]]
+  return <div className="space-y-6">
+    {groups.map(([title, rows]) => <section key={title} className="space-y-2">
+      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <dl className="overflow-hidden rounded-lg border border-border/70 bg-muted/20">
+        {rows.map(([label, value]) => <div key={label} className="grid gap-0.5 border-b border-border/60 px-3.5 py-2 last:border-0 sm:grid-cols-[7rem_minmax(0,1fr)] sm:items-baseline sm:gap-4">
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="min-w-0 break-all text-sm text-foreground">{value ?? '未填写'}</dd>
+        </div>)}
+      </dl>
+    </section>)}
+    <section className="space-y-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <h3 className="text-sm font-semibold text-foreground">输入字段定义</h3>
+        {draft.inputFields !== undefined && draft.inputFields.length > 0 && <span className="text-xs text-muted-foreground tabular-nums">{draft.inputFields.length} 项</span>}
+      </div>
+      {draft.inputFields === undefined ? <p className={emptyBox}>未填写</p> : draft.inputFields.length === 0 ? <p className={emptyBox}>空定义（0 项）</p> : <ol className="space-y-2">
+        {draft.inputFields.map((field, index) => <li key={index} className="rounded-lg border border-border/70 bg-muted/20 px-3.5 py-2.5">
+          <h4 className="text-xs font-medium text-muted-foreground">字段 {index + 1}</h4>
+          <dl className="mt-1.5 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-3">
+            <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">位置</dt><dd className="font-medium">{field.location ?? '未填写'}</dd></div>
+            <div className="flex min-w-0 gap-2"><dt className="shrink-0 text-muted-foreground">字段名称</dt><dd className="min-w-0 break-all font-medium">{field.name ?? '未填写'}</dd></div>
+            <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">类型</dt><dd className="font-medium">{field.type ?? '未填写'}</dd></div>
+            <div className="flex gap-2"><dt className="shrink-0 text-muted-foreground">必填</dt><dd className="font-medium">{field.required === undefined ? '未填写' : String(field.required)}</dd></div>
+          </dl>
+        </li>)}
+      </ol>}
+    </section>
+    {examples.map(([label, value]) => <section key={label} className="space-y-1.5">
+      <h3 className="text-sm font-semibold text-foreground">{label}</h3>
+      {value === undefined ? <p className={emptyBox}>未填写</p>
+        : <pre className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{value}</pre>}
+    </section>)}
   </div>
 }
 
 // 只展示服务端确认的版本及超时来源，不推测是哪次点击形成了版本。
 function Publication({ version }: { version: PublishedVersion }) {
+  const meta: [string, string][] = [
+    ['来源编号', version.sourceDraftId], ['来源修订', String(version.sourceRevision)],
+    ['API 编号', version.apiId], ['版本号', String(version.versionNumber)],
+    ['生效超时', `${version.configuration.timeoutSeconds} 秒（${version.configuration.timeoutDefaulted ? '默认值' : '显式配置'}）`],
+  ]
   return <>
-    <p role="status">此来源已有配置版本 1</p>
-    <dl><dt>来源编号</dt><dd className="break-all">{version.sourceDraftId}</dd><dt>来源修订</dt><dd>{version.sourceRevision}</dd>
-      <dt>API 编号</dt><dd className="break-all">{version.apiId}</dd><dt>版本号</dt><dd>{version.versionNumber}</dd>
-      <dt>生效超时</dt><dd>{version.configuration.timeoutSeconds} 秒（{version.configuration.timeoutDefaulted ? '默认值' : '显式配置'}）</dd></dl>
-    <h4>生效配置</h4><Detail draft={{ ...version.configuration, id: version.sourceDraftId, status: 'DRAFT' }} version />
+    <p role="status" className="text-sm text-muted-foreground">此来源已有配置版本 1</p>
+    <dl className="overflow-hidden rounded-lg border border-border/70 bg-muted/20">
+      {meta.map(([label, value]) => <div key={label} className="grid gap-0.5 border-b border-border/60 px-3.5 py-2 last:border-0 sm:grid-cols-[7rem_minmax(0,1fr)] sm:items-baseline sm:gap-4">
+        <dt className="text-xs text-muted-foreground">{label}</dt>
+        <dd className="min-w-0 break-all text-sm font-medium text-foreground">{value}</dd>
+      </div>)}
+    </dl>
+    <Detail draft={{ ...version.configuration, id: version.sourceDraftId, status: 'DRAFT' }} version />
   </>
 }
 
@@ -349,11 +385,17 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
 
   // 来源只有取得明确未发布状态才显示写入口，其他状态均保持只读。
   function publicationStatus(id: string, publication: PublicationRead | undefined, editing = false) {
-    if (!publication || publication.kind === 'loading') return <p role="status">正在读取发布状态…</p>
-    if (publication.kind === 'ready') return <><p role="status">此来源已有配置版本 1</p><a href={`#/drafts/${id}/publication`}>查看配置版本</a></>
-    if (publication.kind === 'failed') return <p role="alert">暂时无法读取发布结果，请重新读取。当前来源只读。</p>
-    if (publication.kind === 'missing') return <p role="status">未找到此编号的来源草稿。</p>
-    return <>{!editing && <a href={`#/drafts/${id}/edit`}>修改草稿</a>}<a href={`#/drafts/${id}/publish`}>首次发布检查</a></>
+    if (!publication || publication.kind === 'loading') return <p role="status" className="text-sm text-muted-foreground">正在读取发布状态…</p>
+    if (publication.kind === 'ready') return <div className="space-y-3">
+      <p role="status" className="text-sm text-muted-foreground">此来源已有配置版本 1</p>
+      <Button asChild variant="secondary"><a href={`#/drafts/${id}/publication`}>查看配置版本</a></Button>
+    </div>
+    if (publication.kind === 'failed') return <p role="alert" className="text-sm text-destructive">暂时无法读取发布结果，请重新读取。当前来源只读。</p>
+    if (publication.kind === 'missing') return <p role="status" className="text-sm text-muted-foreground">未找到此编号的来源草稿。</p>
+    return <div className="flex flex-wrap gap-2">
+      {!editing && <Button asChild variant="secondary"><a href={`#/drafts/${id}/edit`}>修改草稿</a></Button>}
+      <Button asChild variant="secondary"><a href={`#/drafts/${id}/publish`}>首次发布检查</a></Button>
+    </div>
   }
 
   function fieldError(field: string) {
@@ -364,133 +406,288 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
     return { 'aria-invalid': (page.kind === 'new' || page.kind === 'edit') && !!page.errors[field], 'aria-describedby': (page.kind === 'new' || page.kind === 'edit') && page.errors[field] ? `draft-error-${field}` : undefined }
   }
 
+  // 渲染单个文本表单项：Label 加 Input 或多行 Textarea，错误信息附在控件之后。
   function textField(field: 'name' | 'description' | 'upstreamBaseUrl' | 'upstreamPath' | 'timeoutSeconds' | 'requestExample' | 'responseExample', label: string, multiline = false) {
     if (page.kind !== 'new' && page.kind !== 'edit') return null
     const props = { id: `draft-${field}`, value: page.form[field] ?? '', onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => edit({ [field]: event.target.value }), ...described(field) }
-    return <div className="space-y-2"><label htmlFor={props.id}>{label}</label>
-      {multiline ? <textarea {...props} rows={4} className="w-full rounded-md border border-input p-2" /> : <Input {...props} />}{fieldError(field)}</div>
+    return <div className="min-w-0 space-y-2">
+      <Label htmlFor={props.id}>{label}</Label>
+      {multiline ? <Textarea {...props} rows={4} /> : <Input {...props} />}
+      {fieldError(field)}
+    </div>
   }
 
-  return <section aria-labelledby="drafts-title" className="space-y-4 border-t border-input pt-5">
-    <h2 id="drafts-title" className="text-lg font-semibold">API 草稿</h2>
-    <nav aria-label="草稿导航" className="flex gap-4"><a href="#/drafts">草稿列表</a><a href="#/drafts/new">新建 API 草稿</a></nav>
-    {page.kind === 'invalid' && <p role="alert">草稿地址无效，请返回草稿列表。</p>}
-    {page.kind === 'revoked' && <p role="status">正在恢复登录身份…</p>}
+  // 每个子页只保留一个页面标题：列表是“API 草稿”，其余按当前步骤命名。
+  const pageTitle = page.kind === 'edit' ? '修改 API 草稿'
+    : page.kind === 'new' ? '新建 API 草稿'
+    : page.kind === 'edit-load' ? '读取待修改草稿'
+    : page.kind === 'check-update' ? '核对修改结果'
+    : page.kind === 'detail' ? '草稿详情'
+    : page.kind === 'check' ? '核对草稿'
+    : page.kind === 'publish' ? '首次发布检查'
+    : page.kind === 'publication' ? '配置版本'
+    : 'API 草稿'
+  // 读到内容后，页头用草稿名称做主标题，步骤名退为上方的小标签。
+  const pageName = (page.kind === 'detail' || page.kind === 'edit-load') && page.result.kind === 'ready'
+    ? (page.kind === 'detail' ? page.result.value.name : page.result.value.draft.name)
+    : undefined
+
+  return <section aria-label="API 草稿" className="animate-slide-up-and-fade space-y-5">
+    {page.kind !== 'invalid' && page.kind !== 'revoked' && <PageHeader
+      label={pageTitle}
+      title={pageName}
+      titleId="drafts-title"
+      description={page.kind === 'list' ? '已保存但尚未发布的 API 草稿。' : undefined}
+      actions={<>
+        {page.kind === 'edit' && <Button asChild variant="ghost" size="sm"><a href={`#/drafts/${page.form.id}`}>取消修改</a></Button>}
+        {(page.kind === 'detail' || page.kind === 'check' || page.kind === 'edit-load') && <Button type="button" variant="ghost" size="sm" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>{page.kind === 'check' ? '重新核对' : '重新读取草稿'}</Button>}
+        {page.kind !== 'list' && <Button asChild variant="secondary" size="sm"><a href="#/drafts">草稿列表</a></Button>}
+        {page.kind !== 'new' && <Button asChild size="sm"><a href="#/drafts/new">新建 API 草稿</a></Button>}
+      </>}
+    />}
+    {page.kind === 'invalid' && <Callout variant="error" role="alert" title="草稿地址无效，请返回草稿列表。" />}
+    {page.kind === 'revoked' && <p role="status" className="text-sm text-muted-foreground">正在恢复登录身份…</p>}
     {page.kind === 'list' && <>
-      <h3>草稿列表</h3>
-      <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read({ ...page, after: undefined })}>刷新草稿列表</Button>
-      {page.result.kind === 'loading' && <p>正在读取草稿列表…</p>}
-      {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿列表，请重试。</p>}
-      {page.result.kind === 'ready' && <>
-        {page.result.value.items.length === 0 && <p>{page.after ? '本页没有草稿。' : '暂无草稿'}</p>}
-        <ul className="space-y-3">{page.result.value.items.map(draft => <li key={draft.id}>
-          <a className="break-all" href={`#/drafts/${draft.id}`}>{draft.name} · {draft.id}</a><span> · 来源草稿</span>
-        </li>)}</ul>
-        {page.result.value.nextAfter && <Button type="button" onClick={() => { if (page.result.kind === 'ready') void read({ kind: 'list', after: page.result.value.nextAfter ?? undefined, result: { kind: 'loading' } }) }}>下一页草稿</Button>}
-      </>}
+      {/* 列表就是页面本身：一层表面、整行可点，刷新交给浏览器。 */}
+      {page.result.kind === 'loading' && <Card className="overflow-hidden p-0" role="status">
+        <p className="sr-only">正在读取草稿列表…</p>
+        {[0, 1, 2].map(row => <div key={row} className="flex items-center justify-between gap-4 border-b border-border/60 px-4 py-3 last:border-0">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="h-3.5 w-40 max-w-full animate-pulse rounded bg-muted" />
+            <div className="h-3 w-56 max-w-full animate-pulse rounded bg-muted" />
+          </div>
+          <div className="size-4 shrink-0 animate-pulse rounded bg-muted" />
+        </div>)}
+      </Card>}
+      {page.result.kind === 'failed' && <Card className="flex-row flex-wrap items-center justify-between gap-3">
+        <p role="alert" className="text-sm text-destructive">暂时无法读取草稿列表。</p>
+        <Button type="button" variant="secondary" size="sm" onClick={() => void read({ ...page })}>重新读取</Button>
+      </Card>}
+      {page.result.kind === 'ready' && <Card className="overflow-hidden p-0">
+        {page.result.value.items.length === 0
+          ? <div className="px-6 py-14 text-center">
+            <p className="text-sm font-medium text-foreground">{page.after ? '本页没有草稿' : '暂无草稿'}</p>
+            <p className="mt-1 text-sm text-muted-foreground">{page.after ? '返回第一页继续查看。' : '新建一份草稿，保存后会出现在这里。'}</p>
+            {page.after && <Button type="button" variant="secondary" size="sm" className="mt-4" onClick={() => void read({ kind: 'list', after: undefined, result: { kind: 'loading' } })}>回到第一页</Button>}
+          </div>
+          : <ul className="divide-y divide-border/60">{page.result.value.items.map(draft => <li key={draft.id}>
+            <a href={`#/drafts/${draft.id}`} aria-label={`${draft.name} · ${draft.id}`}
+              className="group flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium text-foreground">{draft.name}</span>
+                <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">{draft.id}</span>
+              </span>
+              <RiArrowRightSLine aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
+            </a>
+          </li>)}</ul>}
+        {/* 游标分页没有总页数，只提示本页条数，不虚构统计。 */}
+        <div className="flex items-center justify-between gap-3 border-t border-border/60 px-4 py-2">
+          <p className="text-xs text-muted-foreground">本页 {page.result.value.items.length} 条</p>
+          {page.result.value.nextAfter && <Button type="button" variant="ghost" size="sm" className="-mr-2" onClick={() => { if (page.result.kind === 'ready') void read({ kind: 'list', after: page.result.value.nextAfter ?? undefined, result: { kind: 'loading' } }) }}>下一页草稿</Button>}
+        </div>
+      </Card>}
     </>}
-    {page.kind === 'edit-load' && <>
-      <h3>读取待修改草稿</h3>
-      {page.result.kind === 'loading' && <p>正在读取草稿…</p>}
-      {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
-      {page.result.kind === 'missing' && <p role="status">未找到此编号的草稿。</p>}
-      {page.result.kind === 'ready' && <><Detail draft={page.result.value.draft} />{publicationStatus(page.id, page.publication)}</>}
-      <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新读取草稿</Button>
-    </>}
-    {(page.kind === 'new' || page.kind === 'edit') && <form aria-labelledby="draft-create-title" onSubmit={save} className="space-y-4">
-      <h3 id="draft-create-title">{page.kind === 'edit' ? '修改 API 草稿' : '新建 API 草稿'}</h3>
-      <p className="break-all">本次编号 {page.form.id}</p>
-      {page.kind === 'edit' && <a href={`#/drafts/${page.form.id}`}>取消修改</a>}
-      {page.notice && <p role="status">{page.notice}</p>}
-      {page.kind === 'edit' && page.phase === 'frozen' && <a href={`#/drafts/${page.form.id}/publication`}>查看配置版本</a>}
-      {page.kind === 'edit' && page.phase === 'conflict' && <>
-        <Button type="button" disabled={page.latest?.kind === 'loading'} onClick={() => void read(page)}>重新读取草稿</Button>
-        <h4>本地未保存输入</h4><pre className="whitespace-pre-wrap break-all">{JSON.stringify(payload(page.form), null, 2)}</pre>
-        {page.latest?.kind === 'loading' && <p>正在读取最新内容…</p>}
-        {page.latest?.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
-        {page.latest?.kind === 'missing' && <p role="status">未找到此编号的草稿。</p>}
-        {page.latest?.kind === 'ready' && <>
-          <h4>当前保存内容</h4><Detail draft={page.latest.value.draft} />
-          <p>按最新内容重新编辑会丢弃本地未保存输入。</p>
-          {publicationStatus(page.form.id, page.publication, true)}
-          <Button type="button" disabled={page.publication?.kind !== 'unpublished'} onClick={() => { if (page.latest?.kind === 'ready' && page.publication?.kind === 'unpublished') setPage(editor(page.latest.value)) }}>按最新内容重新编辑</Button>
-        </>}
-      </>}
-      {page.kind === 'edit' && page.phase === 'missing' && <Button type="button" onClick={() => void read({ kind: 'edit-load', id: page.form.id, result: { kind: 'loading' } })}>重新读取草稿</Button>}
-      <fieldset disabled={page.phase !== 'editing' || externalBusy} className="space-y-4">
-        {textField('name', 'API 名称')}{textField('description', '说明', true)}
-        <div><label htmlFor="draft-method">HTTP 方法</label><select id="draft-method" value={page.form.method ?? ''} onChange={event => edit({ method: event.target.value === 'GET' ? 'GET' : undefined })} {...described('method')}><option value="">未填写</option><option value="GET">GET</option></select>{fieldError('method')}</div>
-        {textField('upstreamBaseUrl', '上游地址')}{textField('upstreamPath', '上游路径')}
-        <fieldset className="space-y-3"><legend>输入字段定义</legend>
-          <label><input type="checkbox" checked={page.form.inputFields !== null} onChange={event => edit({ inputFields: event.target.checked ? [] : null })} />填写输入字段定义</label>
-          {page.form.inputFields?.map((field, index) => {
-            const update = (change: Partial<InputField>) => edit({ inputFields: page.form.inputFields?.map((item, position) => position === index ? { ...item, ...change } : item) ?? [] })
-            const locations: NonNullable<InputField['location']>[] = ['PATH', 'QUERY', 'BODY']
-            const types: NonNullable<InputField['type']>[] = ['STRING', 'NUMBER', 'BOOLEAN', 'ARRAY', 'OBJECT']
-            return <fieldset key={index} className="space-y-2 rounded border border-input p-3"><legend>字段 {index + 1}</legend>
-              <label htmlFor={`draft-location-${index}`}>位置</label><select id={`draft-location-${index}`} value={field.location ?? ''} onChange={event => update({ location: locations.find(value => value === event.target.value) })} {...described(`inputFields[${index}].location`)}><option value="">未填写</option>{locations.map(value => <option key={value}>{value}</option>)}</select>{fieldError(`inputFields[${index}].location`)}
-              <label htmlFor={`draft-field-name-${index}`}>字段名称</label><Input id={`draft-field-name-${index}`} value={field.name ?? ''} onChange={event => update({ name: event.target.value || undefined })} {...described(`inputFields[${index}].name`)} />{fieldError(`inputFields[${index}].name`)}
-              <label htmlFor={`draft-type-${index}`}>类型</label><select id={`draft-type-${index}`} value={field.type ?? ''} onChange={event => update({ type: types.find(value => value === event.target.value) })} {...described(`inputFields[${index}].type`)}><option value="">未填写</option>{types.map(value => <option key={value}>{value}</option>)}</select>{fieldError(`inputFields[${index}].type`)}
-              <label htmlFor={`draft-required-${index}`}>必填</label><select id={`draft-required-${index}`} value={field.required === undefined ? '' : String(field.required)} onChange={event => update({ required: event.target.value === '' ? undefined : event.target.value === 'true' })} {...described(`inputFields[${index}].required`)}><option value="">未填写</option><option value="true">必填</option><option value="false">不必填</option></select>{fieldError(`inputFields[${index}].required`)}
-              {fieldError(`inputFields[${index}]`)}<Button type="button" onClick={() => edit({ inputFields: page.form.inputFields?.filter((_, position) => position !== index) ?? [] })}>移除字段 {index + 1}</Button>
-            </fieldset>
-          })}
-          <Button type="button" onClick={() => edit({ inputFields: [...(page.form.inputFields ?? []), {}] })}>添加输入字段</Button>{fieldError('inputFields')}
-        </fieldset>
-        <div><label htmlFor="draft-auth">上游认证</label><select id="draft-auth" value={page.form.upstreamAuth ?? ''} onChange={event => edit({ upstreamAuth: event.target.value === 'NONE' ? 'NONE' : undefined })} {...described('upstreamAuth')}><option value="">未填写</option><option value="NONE">NONE（无认证）</option></select>{fieldError('upstreamAuth')}</div>
-        {textField('timeoutSeconds', '超时（秒）')}{textField('requestExample', '请求示例', true)}{textField('responseExample', '响应示例', true)}
+    {page.kind === 'edit-load' && <div className="space-y-5">
+      {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取草稿…</p>}
+      {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
+      {page.result.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">未找到此编号的草稿。</p>}
+      {page.result.kind === 'ready' && <><Detail draft={page.result.value.draft} omitName />{publicationStatus(page.id, page.publication)}</>}
+    </div>}
+    {(page.kind === 'new' || page.kind === 'edit') && <form aria-labelledby="drafts-title" onSubmit={save} className="space-y-5">
+      <p className="font-mono text-xs break-all text-muted-foreground">本次编号 {page.form.id}</p>
+      {page.notice && <Callout variant="neutral" role="status" title={page.notice} />}
+      {page.kind === 'edit' && page.phase === 'frozen' && <Button asChild variant="secondary"><a href={`#/drafts/${page.form.id}/publication`}>查看配置版本</a></Button>}
+      {page.kind === 'edit' && page.phase === 'conflict' && <Card>
+        <div className="space-y-4">
+          <Button type="button" variant="secondary" disabled={page.latest?.kind === 'loading'} onClick={() => void read(page)}>重新读取草稿</Button>
+          <div className="space-y-2">
+            <h4 className="text-sm font-semibold">本地未保存输入</h4>
+            <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(payload(page.form), null, 2)}</pre>
+          </div>
+          {page.latest?.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取最新内容…</p>}
+          {page.latest?.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
+          {page.latest?.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">未找到此编号的草稿。</p>}
+          {page.latest?.kind === 'ready' && <div className="space-y-4">
+            <div className="space-y-3">
+              <h4 className="text-sm font-semibold">当前保存内容</h4>
+              <Detail draft={page.latest.value.draft} />
+            </div>
+            <p className="text-sm text-muted-foreground">按最新内容重新编辑会丢弃本地未保存输入。</p>
+            {publicationStatus(page.form.id, page.publication, true)}
+            <Button type="button" variant="secondary" disabled={page.publication?.kind !== 'unpublished'} onClick={() => { if (page.latest?.kind === 'ready' && page.publication?.kind === 'unpublished') setPage(editor(page.latest.value)) }}>按最新内容重新编辑</Button>
+          </div>}
+        </div>
+      </Card>}
+      {page.kind === 'edit' && page.phase === 'missing' && <Button type="button" variant="secondary" onClick={() => void read({ kind: 'edit-load', id: page.form.id, result: { kind: 'loading' } })}>重新读取草稿</Button>}
+      <fieldset disabled={page.phase !== 'editing' || externalBusy} className="space-y-5">
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-foreground">基本信息</h3>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {textField('name', 'API 名称')}
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="draft-method">HTTP 方法</Label>
+              <SelectNative id="draft-method" value={page.form.method ?? ''} onChange={event => edit({ method: event.target.value === 'GET' ? 'GET' : undefined })} {...described('method')}>
+                <option value="">未填写</option><option value="GET">GET</option>
+              </SelectNative>
+              {fieldError('method')}
+            </div>
+            <div className="sm:col-span-2">{textField('description', '说明', true)}</div>
+          </div>
+        </section>
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-foreground">上游配置</h3>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {textField('upstreamBaseUrl', '上游地址')}
+            {textField('upstreamPath', '上游路径')}
+            <div className="min-w-0 space-y-2">
+              <Label htmlFor="draft-auth">上游认证</Label>
+              <SelectNative id="draft-auth" value={page.form.upstreamAuth ?? ''} onChange={event => edit({ upstreamAuth: event.target.value === 'NONE' ? 'NONE' : undefined })} {...described('upstreamAuth')}>
+                <option value="">未填写</option><option value="NONE">NONE（无认证）</option>
+              </SelectNative>
+              {fieldError('upstreamAuth')}
+            </div>
+            <div className="min-w-0">{textField('timeoutSeconds', '超时（秒）')}</div>
+          </div>
+        </section>
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-foreground">输入字段定义</h3>
+          <fieldset className="space-y-3">
+            <legend className="sr-only">输入字段定义</legend>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-primary" checked={page.form.inputFields !== null} onChange={event => edit({ inputFields: event.target.checked ? [] : null })} />填写输入字段定义</label>
+            {page.form.inputFields?.map((field, index) => {
+              const update = (change: Partial<InputField>) => edit({ inputFields: page.form.inputFields?.map((item, position) => position === index ? { ...item, ...change } : item) ?? [] })
+              const locations: NonNullable<InputField['location']>[] = ['PATH', 'QUERY', 'BODY']
+              const types: NonNullable<InputField['type']>[] = ['STRING', 'NUMBER', 'BOOLEAN', 'ARRAY', 'OBJECT']
+              return <fieldset key={index} className="space-y-3 rounded-lg border border-border p-4">
+                <legend className="px-1 text-xs font-medium text-muted-foreground">字段 {index + 1}</legend>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor={`draft-location-${index}`}>位置</Label>
+                    <SelectNative id={`draft-location-${index}`} value={field.location ?? ''} onChange={event => update({ location: locations.find(value => value === event.target.value) })} {...described(`inputFields[${index}].location`)}>
+                      <option value="">未填写</option>{locations.map(value => <option key={value}>{value}</option>)}
+                    </SelectNative>
+                    {fieldError(`inputFields[${index}].location`)}
+                  </div>
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor={`draft-field-name-${index}`}>字段名称</Label>
+                    <Input id={`draft-field-name-${index}`} value={field.name ?? ''} onChange={event => update({ name: event.target.value || undefined })} {...described(`inputFields[${index}].name`)} />
+                    {fieldError(`inputFields[${index}].name`)}
+                  </div>
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor={`draft-type-${index}`}>类型</Label>
+                    <SelectNative id={`draft-type-${index}`} value={field.type ?? ''} onChange={event => update({ type: types.find(value => value === event.target.value) })} {...described(`inputFields[${index}].type`)}>
+                      <option value="">未填写</option>{types.map(value => <option key={value}>{value}</option>)}
+                    </SelectNative>
+                    {fieldError(`inputFields[${index}].type`)}
+                  </div>
+                  <div className="min-w-0 space-y-2">
+                    <Label htmlFor={`draft-required-${index}`}>必填</Label>
+                    <SelectNative id={`draft-required-${index}`} value={field.required === undefined ? '' : String(field.required)} onChange={event => update({ required: event.target.value === '' ? undefined : event.target.value === 'true' })} {...described(`inputFields[${index}].required`)}>
+                      <option value="">未填写</option><option value="true">必填</option><option value="false">不必填</option>
+                    </SelectNative>
+                    {fieldError(`inputFields[${index}].required`)}
+                  </div>
+                </div>
+                {fieldError(`inputFields[${index}]`)}
+                <Button type="button" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => edit({ inputFields: page.form.inputFields?.filter((_, position) => position !== index) ?? [] })}>移除字段 {index + 1}</Button>
+              </fieldset>
+            })}
+            <Button type="button" variant="secondary" onClick={() => edit({ inputFields: [...(page.form.inputFields ?? []), {}] })}>添加输入字段</Button>{fieldError('inputFields')}
+          </fieldset>
+        </section>
+        <section className="space-y-3">
+          <h3 className="text-sm font-semibold text-foreground">调用示例</h3>
+          <div className="grid gap-4">
+            {textField('requestExample', '请求示例', true)}
+            {textField('responseExample', '响应示例', true)}
+          </div>
+        </section>
         {fieldError('id')}{fieldError('$')}
-        <Button type="submit" disabled={!csrf || page.phase !== 'editing' || externalBusy}>保存草稿</Button>
+        {/* 主操作常驻底部：长表单不必滚到最后才能保存，滚动时始终可点。 */}
+        <div className="sticky bottom-0 z-20 -mx-4 border-t border-border/70 bg-background px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:-mx-6 md:px-6">
+          <div className="flex items-center justify-end gap-3">
+            {/* 页面上方的提示滚动后看不见，这里同步一行当前进度，读屏仍由上方提示播报。 */}
+            {page.phase === 'submitting' && <p className="text-xs text-muted-foreground">正在保存…</p>}
+            {page.phase === 'refreshing' && <p className="text-xs text-muted-foreground">正在更新页面验证信息…</p>}
+            <Button type="submit" disabled={!csrf || page.phase !== 'editing' || externalBusy}>保存草稿</Button>
+          </div>
+        </div>
       </fieldset>
     </form>}
-    {page.kind === 'check-update' && <>
-      <h3>核对修改结果</h3><p role="status">{page.notice}</p>
-      <a className="break-all" href={`#/drafts/${page.id}/check-update`}>核对链接 · {page.id}</a>
-      {page.input && <details><summary>对照本次输入</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(page.input, null, 2)}</pre></details>}
-      {page.result.kind === 'loading' && <p>正在读取草稿…</p>}
-      {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
-      {page.result.kind === 'missing' && <p role="status">本次尚未查到此编号，请稍后重新核对。</p>}
-      {page.result.kind === 'ready' && <><h4>当前保存内容</h4><Detail draft={page.result.value.draft} />{publicationStatus(page.id, page.publication)}</>}
-      <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对</Button>
-    </>}
-    {(page.kind === 'detail' || page.kind === 'check') && <>
-      <h3>{page.kind === 'detail' ? '草稿详情' : '核对草稿'}</h3>
+    {page.kind === 'check-update' && <Card className="space-y-4">
+      <Callout variant="neutral" role="status" title={page.notice} />
+      <div className="flex flex-wrap items-center gap-3">
+        <a className="font-mono text-xs break-all text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" href={`#/drafts/${page.id}/check-update`}>核对链接 · {page.id}</a>
+        <Button type="button" variant="ghost" size="sm" className="-mr-2 ml-auto" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对</Button>
+      </div>
+      {page.input && <details className="rounded-lg border border-border px-3 py-2">
+        <summary className="cursor-pointer text-sm font-medium">对照本次输入</summary>
+        <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input, null, 2)}</pre>
+      </details>}
+      {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取草稿…</p>}
+      {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
+      {page.result.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">本次尚未查到此编号，请稍后重新核对。</p>}
+      {page.result.kind === 'ready' && <>
+        <h4 className="text-xs font-medium text-muted-foreground">当前保存内容</h4>
+        <Detail draft={page.result.value.draft} />
+        {publicationStatus(page.id, page.publication)}
+      </>}
+    </Card>}
+    {(page.kind === 'detail' || page.kind === 'check') && <div className="space-y-5">
       {page.kind === 'check' && <>
-        <p role="status">{page.notice}</p><a className="break-all" href={`#/drafts/check/${page.id}`}>核对链接 · {page.id}</a>
-        <p>离开前请保留原编号。另行新建会使用新编号，不会重发此次保存。</p>
-        {page.input && <details><summary>对照本次输入</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(page.input, null, 2)}</pre></details>}
-      </>}
-      {page.result.kind === 'loading' && <p>正在读取草稿…</p>}
-      {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
-      {page.result.kind === 'missing' && <p role="status">{page.kind === 'check' ? '本次尚未查到此编号，请稍后重新核对。' : '未找到此编号的草稿。'}</p>}
-      {page.result.kind === 'ready' && <>{page.kind === 'check' && <p>已查到此编号的草稿。</p>}<Detail draft={page.result.value} /></>}
-      {page.kind === 'detail' && page.result.kind === 'ready' && publicationStatus(page.id, page.publication)}
-      <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>{page.kind === 'check' ? '重新核对' : '重新读取草稿'}</Button>
-    </>}
-    {page.kind === 'publish' && <>
-      <h3>首次发布检查</h3><p className="break-all">来源编号 {page.id}</p>
-      {page.notice && <p role="status">{page.notice}</p>}
-      {!['conflict', 'needs-read'].includes(page.phase) && page.result.kind === 'loading' && <p>正在读取已保存内容…</p>}
-      {page.result.kind === 'failed' && <p role="alert">暂时无法读取草稿，请重试。</p>}
-      {page.result.kind === 'missing' && <p role="status">未找到此编号的草稿。</p>}
-      {page.result.kind === 'ready' && <><p>来源修订 {page.result.value.revision}</p><h4>已保存内容</h4><Detail draft={page.result.value.draft} />
-        {page.publication?.kind !== 'unpublished' && publicationStatus(page.id, page.publication)}
-        {page.publication?.kind === 'unpublished' && <><p>仅发布上述已保存配置。保存与发布不会访问上游。</p><a href={`#/drafts/${page.id}/edit`}>修改来源草稿</a></>}
-      </>}
-      {Object.entries(page.errors).length > 0 && <ul role="alert">{Object.entries(page.errors).map(([field, message]) => <li key={field}>{field}：{message}</li>)}</ul>}
-      <Button type="button" disabled={!csrf || externalBusy || page.phase !== 'checking' || page.result.kind !== 'ready' || page.publication?.kind !== 'unpublished'} onClick={() => void publish()}>首次发布</Button>
-      <Button type="button" disabled={page.phase === 'submitting' || page.phase === 'refreshing' || (!['conflict', 'needs-read'].includes(page.phase) && page.result.kind === 'loading')} onClick={() => void read({ ...page, phase: 'checking', errors: {}, notice: '' })}>重新查看已保存内容</Button>
-    </>}
-    {page.kind === 'publication' && <>
-      <h3>配置版本</h3>{page.notice && <p role="status">{page.notice}</p>}
-      <a className="break-all" href={`#/drafts/${page.id}/publication`}>发布结果核对链接 · {page.id}</a>
-      {page.result.kind === 'loading' && <p>正在读取发布结果…</p>}
-      {page.result.kind === 'failed' && <p role="alert">暂时无法读取发布结果，请重试。</p>}
-      {page.result.kind === 'missing' && <p role="status">未找到此编号的来源草稿。</p>}
-      {page.result.kind === 'unpublished' && <p role="status">本次尚未查到配置版本，请稍后重新核对。</p>}
+          <Callout variant="neutral" role="status" title={page.notice} />
+          <a className="font-mono text-xs break-all text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" href={`#/drafts/check/${page.id}`}>核对链接 · {page.id}</a>
+          <p className="text-sm text-muted-foreground">离开前请保留原编号。另行新建会使用新编号，不会重发此次保存。</p>
+          {page.input && <details className="rounded-lg border border-border px-3 py-2">
+            <summary className="cursor-pointer text-sm font-medium">对照本次输入</summary>
+            <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input, null, 2)}</pre>
+          </details>}
+        </>}
+        {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取草稿…</p>}
+        {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
+        {page.result.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">{page.kind === 'check' ? '本次尚未查到此编号，请稍后重新核对。' : '未找到此编号的草稿。'}</p>}
+        {page.result.kind === 'ready' && <>{page.kind === 'check' && <p className="text-sm text-muted-foreground">已查到此编号的草稿。</p>}<Detail draft={page.result.value} omitName={page.kind === 'detail'} /></>}
+        {page.kind === 'detail' && page.result.kind === 'ready' && publicationStatus(page.id, page.publication)}
+    </div>}
+    {page.kind === 'publish' && <div className="space-y-5">
+      <p className="font-mono text-xs break-all text-muted-foreground">来源编号 {page.id}</p>
+      {page.notice && <Callout variant="neutral" role="status" title={page.notice} />}
+        {!['conflict', 'needs-read'].includes(page.phase) && page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取已保存内容…</p>}
+        {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
+        {page.result.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">未找到此编号的草稿。</p>}
+        {page.result.kind === 'ready' && <>
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h4 className="text-xs font-medium text-muted-foreground">已保存内容</h4>
+            <p className="text-xs text-muted-foreground">来源修订 <span className="font-medium text-foreground tabular-nums">{page.result.value.revision}</span></p>
+          </div>
+          <Detail draft={page.result.value.draft} />
+          {page.publication?.kind !== 'unpublished' && publicationStatus(page.id, page.publication)}
+          {page.publication?.kind === 'unpublished' && <p className="text-sm text-muted-foreground">仅发布上述已保存配置。保存与发布不会访问上游。</p>}
+        </>}
+        {Object.entries(page.errors).length > 0 && <ul role="alert" className="space-y-1 rounded-md border border-destructive/25 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          {Object.entries(page.errors).map(([field, message]) => <li key={field}>{field}：{message}</li>)}
+        </ul>}
+      {/* 发布操作按主次分组：左侧次操作，右下角以主操作“首次发布”收尾。 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+        <div className="flex flex-wrap gap-2">
+            {page.result.kind === 'ready' && page.publication?.kind === 'unpublished' && <Button asChild variant="secondary"><a href={`#/drafts/${page.id}/edit`}>修改来源草稿</a></Button>}
+            <Button type="button" variant="secondary" disabled={page.phase === 'submitting' || page.phase === 'refreshing' || (!['conflict', 'needs-read'].includes(page.phase) && page.result.kind === 'loading')} onClick={() => void read({ ...page, phase: 'checking', errors: {}, notice: '' })}>重新查看已保存内容</Button>
+          </div>
+        <Button type="button" disabled={!csrf || externalBusy || page.phase !== 'checking' || page.result.kind !== 'ready' || page.publication?.kind !== 'unpublished'} onClick={() => void publish()}>首次发布</Button>
+      </div>
+    </div>}
+    {page.kind === 'publication' && <div className="space-y-5">
+      {page.notice && <Callout variant="neutral" role="status" title={page.notice} />}
+      <a className="font-mono text-xs break-all text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" href={`#/drafts/${page.id}/publication`}>发布结果核对链接 · {page.id}</a>
+      {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取发布结果…</p>}
+      {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取发布结果，请重试。</p>}
+      {page.result.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">未找到此编号的来源草稿。</p>}
+      {page.result.kind === 'unpublished' && <p role="status" className="text-sm text-muted-foreground">本次尚未查到配置版本，请稍后重新核对。</p>}
       {page.result.kind === 'ready' && <Publication version={page.result.value} />}
-      <Button type="button" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对发布结果</Button>
-      <a href={`#/drafts/${page.id}/publish`}>重新查看发布检查</a>
-    </>}
+      <div className="flex flex-wrap gap-2 border-t border-border/60 pt-3">
+        <Button type="button" variant="ghost" size="sm" className="-ml-2" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对发布结果</Button>
+        <Button asChild variant="ghost" size="sm"><a href={`#/drafts/${page.id}/publish`}>重新查看发布检查</a></Button>
+      </div>
+    </div>}
   </section>
 }

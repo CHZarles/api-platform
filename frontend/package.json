@@ -2,7 +2,10 @@
   "name": "api-platform-web",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.12 <23", "npm": "10.x" },
+  "engines": {
+    "node": ">=22.12 <23",
+    "npm": "10.x"
+  },
   "packageManager": "npm@10.9.8",
   "scripts": {
     "dev": "vite",
@@ -11,8 +14,15 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@remixicon/react": "^4.9.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^1.89.0",
+    "radix-ui": "^1.8.4",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "tailwind-merge": "^3.7.3",
+    "tailwind-variants": "^3.3.1"
   },
   "devDependencies": {
     "@playwright/test": "1.60.0",

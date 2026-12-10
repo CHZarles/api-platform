@@ -21,12 +21,12 @@ test('管理员网页禁用与启用用户，已访问和未访问的旧会话�
 
   const username = `status-${randomUUID()}`
   const password = randomUUID()
+  await page.getByRole('button', { name: '创建用户' }).click()
   const form = page.getByRole('form', { name: '创建普通用户' })
   await form.getByLabel('用户名').fill(username)
-  await form.getByLabel('密码').fill(password)
+  await form.getByLabel('密码', { exact: true }).fill(password)
   await form.getByRole('button', { name: '创建账号' }).click()
   await expect(page.getByRole('status')).toHaveText(`已创建普通用户 ${username}。`)
-  await management.getByRole('button', { name: '刷新用户列表' }).click()
   const row = management.getByRole('row').filter({ hasText: username })
   await expect(row.getByText('已启用', { exact: true })).toBeVisible()
 

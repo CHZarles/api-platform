@@ -68,18 +68,26 @@ test('角色修改显示目标和前后角色，确认后才写入，取消不�
   ])
 })
 
-test('列表读取失败可手动刷新，普通用户不显示管理区域', async () => {
-  const fetchMock = managementPage(async () => Response.json(colleague))
+test('列表读取失败可重新读取，普通用户不显示管理区域', async () => {
+  let failing = true
+  const fetchMock = vi.fn(async (path: string) => {
+    if (path === '/api/auth/me') return Response.json({ user: administrator, expiresAt: '2026-12-07T00:00:00Z', mustChangePassword: false })
+    if (path === '/api/auth/csrf') return Response.json(token)
+    if (path === '/api/admin/users' && failing) {
+      failing = false
+      return Response.json({ code: 'ACCOUNT_STATUS_READ_FAILED', message: '暂时无法读取账号状态，请重试。' }, { status: 503 })
+    }
+    return Response.json({ users: [administrator, colleague] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
   const user = userEvent.setup()
   const management = within(await screen.findByRole('region', { name: '用户管理' }))
+  expect((await management.findByRole('alert')).textContent).toContain('暂时无法读取账号状态，请重试。')
+  expect(management.queryByRole('row', { name: /alice/ })).toBeNull()
+  await user.click(management.getByRole('button', { name: '重新读取' }))
   await management.findByRole('row', { name: /alice/ })
-  fetchMock.mockResolvedValueOnce(Response.json({ code: 'ACCOUNT_STATUS_READ_FAILED', message: '暂时无法读取账号状态，请重试。' }, { status: 503 }))
-  await user.click(management.getByRole('button', { name: '刷新用户列表' }))
-  await management.findByRole('alert')
-  expect(management.getByRole('row', { name: /alice/ })).toBeTruthy()
-  await user.click(management.getByRole('button', { name: '刷新用户列表' }))
   await waitFor(() => expect(management.queryByRole('alert')).toBeNull())
-  expect(management.getByRole('row', { name: /alice/ })).toBeTruthy()
 
   cleanup()
   fetchMock.mockImplementation(async path => Response.json(path === '/api/auth/csrf' ? token
@@ -101,26 +109,33 @@ test.each(['unknown', 'network'])('角色结果 %s 只读核对，读取失败�
   await screen.findByText('读取失败')
   expect(screen.queryByRole('form', { name: '修改 alice 的角色' })).toBeNull()
   expect(target.getByRole<HTMLButtonElement>('button', { name: '授予管理员' }).disabled).toBe(true)
+  // 开户表单在“创建用户”弹窗内，打开后检查提交按钮随写入受限停用。
+  await user.click(screen.getByRole('button', { name: '创建用户' }))
   const creation = within(screen.getByRole('form', { name: '创建普通用户' }))
   expect(creation.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(true)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('form', { name: '创建普通用户' })).toBeNull())
   fetchMock.mockResolvedValueOnce(Response.json({ users: [administrator, { ...colleague, role: 'ADMIN' }] }))
-  await user.click(screen.getByRole('button', { name: '刷新用户列表' }))
+  await user.click(screen.getByRole('button', { name: '重新读取' }))
   await target.findByRole('button', { name: '撤销管理员' })
-  expect(creation.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(false)
+  await user.click(screen.getByRole('button', { name: '创建用户' }))
+  expect(within(screen.getByRole('form', { name: '创建普通用户' })).getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(false)
   expect(screen.getByText(/暂时无法确认角色修改结果/)).toBeTruthy()
   expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
   expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/admin/users')
   expect(screen.queryByText(/已修改用户/)).toBeNull()
 })
 
-test('角色请求执行期间停用开户，明确失败后保留确认并允许手动重提', async () => {
+test('角色写入期间停用确认与取消，明确失败后保留确认并允许手动重提', async () => {
   let finish!: (response: Response) => void
   const fetchMock = managementPage(() => new Promise(resolve => { finish = resolve }))
   const user = userEvent.setup()
   const target = within(await screen.findByRole('row', { name: /alice/ }))
   await user.click(target.getByRole('button', { name: '授予管理员' }))
   await user.click(screen.getByRole('button', { name: '确认修改角色' }))
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(true)
+  // 写入进行中：弹窗保持打开，确认与取消都停用，避免重复提交或中途放弃。
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '确认修改角色' }).disabled).toBe(true)
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '取消' }).disabled).toBe(true)
   finish(Response.json({ code: 'ROLE_UPDATE_FAILED', message: '角色修改未完成' }, { status: 503 }))
   await screen.findByText('角色修改未完成')
   expect(target.getByText('普通用户')).toBeTruthy()
@@ -182,7 +197,7 @@ test('结果未知后列表仍失败时，先成功核对才允许再次写入',
   await user.click(target.getByRole('button', { name: '禁用' }))
   await screen.findByText('暂时无法读取账号状态，请重试。')
   expect(target.getByRole<HTMLButtonElement>('button', { name: '禁用' }).disabled).toBe(true)
-  await user.click(screen.getByRole('button', { name: '刷新用户列表' }))
+  await user.click(screen.getByRole('button', { name: '重新读取' }))
   await waitFor(() => expect(target.getByRole<HTMLButtonElement>('button', { name: '禁用' }).disabled).toBe(false))
   expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
 })
@@ -232,6 +247,8 @@ test.each([
       }
       return Response.json({ users: [administrator, colleague] })
     }
+    // 'list' 用例让状态写入以网络错误结束，由组件自动发起的核对读取进入挂起状态。
+    if (path.startsWith('/api/admin/users/') && operation === 'list') return Promise.reject(new TypeError('network error'))
     return new Promise<Response>(resolve => { finish = resolve })
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -248,9 +265,13 @@ test.each([
     await user.type(screen.getByLabelText('临时密码'), 'temporary-password')
     await user.click(screen.getByRole('button', { name: '确认重置密码' }))
   } else {
+    // 写入结果未知后组件自己重读列表；这次读取挂起，模拟登出之后才返回。
     delayList = true
-    await user.click(screen.getByRole('button', { name: '刷新用户列表' }))
+    await user.click(target.getByRole('button', { name: '禁用' }))
+    await screen.findByText(/暂时无法确认操作结果/)
   }
+  // 写入确认以模态弹窗呈现，先关闭弹窗才能操作页头。
+  if (operation === 'role' || operation === 'reset-password') await user.keyboard('{Escape}')
   await user.click(screen.getByRole('button', { name: '退出登录' }))
   await screen.findByRole('heading', { name: '登录' })
   await user.type(screen.getByLabelText('用户名'), 'admin')
@@ -262,6 +283,7 @@ test.each([
     finish(Response.json(code === 'SUCCESS' ? { ...colleague, role: 'ADMIN' } : { code, message: '旧请求错误' }, { status: Number(status) }))
   })
   expect(screen.queryByRole('heading', { name: '控制台' })).not.toBeNull()
+  await user.click(screen.getByRole('button', { name: '创建用户' }))
   expect(screen.getByRole<HTMLButtonElement>('button', { name: '创建账号' }).disabled).toBe(false)
   expect(screen.queryByText('旧请求错误')).toBeNull()
   expect(fetchMock.mock.calls).toHaveLength(requestsBeforeOldResponse)
