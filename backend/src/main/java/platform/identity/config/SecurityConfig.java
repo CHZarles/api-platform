@@ -15,6 +15,9 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CsrfTokenRequestHandler;
+import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
 import org.springframework.security.web.util.matcher.NegatedRequestMatcher;
@@ -74,10 +77,30 @@ public class SecurityConfig {
         http
                 // 启用 CSRF 防护，令牌保存在会话里（默认方式）。
                 .csrf(csrf -> {
+                    csrf.csrfTokenRequestHandler(new CsrfTokenRequestHandler() {
+                        private final XorCsrfTokenRequestAttributeHandler delegate = new XorCsrfTokenRequestAttributeHandler();
+
+                        // 所有路由继续使用框架的 XOR 令牌发布语义。
+                        @Override
+                        public void handle(jakarta.servlet.http.HttpServletRequest request, jakarta.servlet.http.HttpServletResponse response,
+                                           java.util.function.Supplier<CsrfToken> token) {
+                            delegate.handle(request, response, token);
+                        }
+
+                        // Key 写入仅接受请求头，避免 CSRF 的表单回退提前消费待校验正文。
+                        @Override
+                        public String resolveCsrfTokenValue(jakarta.servlet.http.HttpServletRequest request, CsrfToken token) {
+                            String path = request.getServletPath();
+                            if (request.getMethod().equals("POST") && (path.equals("/api/keys") || path.startsWith("/api/keys/"))
+                                    && request.getHeader(token.getHeaderName()) == null) return null;
+                            return delegate.resolveCsrfTokenValue(request, token);
+                        }
+                    });
                 })
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(publicRequests).permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers("/api/keys", "/api/keys/**").hasRole("USER")
                         .anyRequest().authenticated())
                 .addFilterBefore(sessionValidation, CsrfFilter.class)
                 .addFilterAfter(new PasswordChangeRequiredFilter(objectMapper), CsrfFilter.class)

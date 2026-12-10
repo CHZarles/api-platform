@@ -82,8 +82,35 @@ final class AuthDocumentation {
         write(name, exchange, session, "", null, mapper);
     }
 
+    // Key 的断言通过后先在内存脱敏，再交给公共示例写入器。
+    static void documentKey(String name, HttpResponse<String> exchange, String session, String requestBody,
+                            ObjectMapper mapper) throws Exception {
+        String responseBody = exchange.body();
+        String secret = null;
+        try {
+            var body = mapper.readTree(responseBody);
+            if (body != null && body.has("secret")) {
+                assertThat(body.isObject() && body.path("secret").isString()).as("Key example has a string secret; body omitted").isTrue();
+                secret = body.path("secret").asText();
+                ((ObjectNode) body).put("secret", "REDACTED_API_KEY");
+                responseBody = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(body);
+                assertThat(!secret.isEmpty() && !responseBody.contains(secret)).as("Key example secret is redacted").isTrue();
+            }
+        } catch (tools.jackson.core.JacksonException failure) {
+            throw new AssertionError("Key example response is invalid JSON; body omitted");
+        }
+        write(name, exchange, session, requestBody, secret, mapper, responseBody);
+    }
+
+    // 既有示例保持原来源，Key 示例使用已脱敏的响应副本。
     private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
                               String password, ObjectMapper mapper) throws Exception {
+        write(name, exchange, session, requestBody, password, mapper, exchange.body());
+    }
+
+    // 只有脱敏后的头和正文才交给 REST Docs，写盘前检查全部秘密标记。
+    private static void write(String name, HttpResponse<String> exchange, String session, String requestBody,
+                              String password, ObjectMapper mapper, String responseBody) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();
         HttpHeaders responseHeaders = new HttpHeaders();
         exchange.request().headers().firstValue("Content-Type").ifPresent(value -> requestHeaders.set("Content-Type", value));
@@ -101,11 +128,10 @@ final class AuthDocumentation {
         exchange.headers().firstValue("X-Request-ID").ifPresent(value -> responseHeaders.set("X-Request-ID", value));
         exchange.headers().firstValue("Location").ifPresent(value -> responseHeaders.set("Location", value));
         for (String cookie : exchange.headers().allValues("Set-Cookie")) {
-            assertThat(cookie).startsWith("SESSION=").contains(";");
+            assertThat(cookie.startsWith("SESSION=") && cookie.contains(";")).as("Session Cookie has expected format; value omitted").isTrue();
             responseHeaders.add(HttpHeaders.SET_COOKIE, cookie.replaceFirst("^SESSION=[^;]+", "SESSION=REDACTED_SESSION_ID"));
         }
 
-        String responseBody = exchange.body();
         if (name.equals("csrf")) {
             ObjectNode json = (ObjectNode) mapper.readTree(responseBody);
             token = json.get("token").asText();

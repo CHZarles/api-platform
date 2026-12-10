@@ -127,7 +127,8 @@ class AccountStatusController {
 
 // 开户和状态写入共用锁内权限失败响应。
 @RestControllerAdvice(assignableTypes = {AccountStatusController.class, AccountCreationController.class,
-        PasswordController.class, AccountRoleController.class, platform.api.draft.ApiDraftController.class})
+        PasswordController.class, AccountRoleController.class, platform.api.draft.ApiDraftController.class,
+        platform.api.key.ApiKeyController.class})
 class ManagementFailureHandler {
     // 锁内发现期限或权限失效时，开户和状态接口统一拒绝写入。
     @ExceptionHandler(ManagementAuthority.Rejected.class)
