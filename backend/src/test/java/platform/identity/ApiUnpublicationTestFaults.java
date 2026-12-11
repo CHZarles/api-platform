@@ -100,25 +100,25 @@ class ApiUnpublicationTestFaults {
         };
     }
 
-    // 写入故障在真实 INSERT 后注入，读取故障在执行查询前注入。
+    // 写入故障在真实 UPDATE 后注入，读取故障在执行查询前注入。
     private static Object database(InvocationOnMock invocation) throws Throwable {
         if (invocation.getArguments().length > 0 && invocation.getArgument(0) instanceof String sql) {
             if ("pause-lock".equals(marker()) && sql.contains("pg_advisory_xact_lock(348345, 1)")) {
                 gate.block((JdbcTemplate) invocation.getMock());
             }
-            if ("read".equals(marker()) && sql.contains("FROM api_config_version v LEFT JOIN api_unpublication")) {
+            if ("read".equals(marker()) && sql.contains("FROM platform_api a JOIN api_config_version v")) {
                 throw new DataAccessResourceFailureException("test admin state read failed");
             }
-            if ("insert".equals(marker()) && sql.startsWith("INSERT INTO api_unpublication")) {
+            if ("update".equals(marker()) && sql.startsWith("UPDATE platform_api SET status=")) {
                 invocation.callRealMethod();
-                throw new DataAccessResourceFailureException("test rollback after unpublish insert");
+                throw new DataAccessResourceFailureException("test rollback after unpublish update");
             }
-            if ("pause-unpublish".equals(marker()) && sql.startsWith("INSERT INTO api_unpublication")) {
+            if ("pause-unpublish".equals(marker()) && sql.startsWith("UPDATE platform_api SET status=")) {
                 Object result = invocation.callRealMethod();
                 gate.block((JdbcTemplate) invocation.getMock());
                 return result;
             }
-            if ("pause-admission".equals(marker()) && sql.startsWith("SELECT api_id, version_number, method,")) {
+            if ("pause-admission".equals(marker()) && sql.startsWith("SELECT a.api_id, v.version_number, v.method,")) {
                 Object result = invocation.callRealMethod();
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     // 在输入校验与版本绑定完成后、事务提交前暂停。
@@ -126,7 +126,7 @@ class ApiUnpublicationTestFaults {
                 });
                 return result;
             }
-            if ("visibility-read".equals(marker()) && sql.contains("FROM api_config_version")) {
+            if ("visibility-read".equals(marker()) && sql.contains("JOIN api_config_version v")) {
                 throw new DataAccessResourceFailureException("test visible version read failed");
             }
         }

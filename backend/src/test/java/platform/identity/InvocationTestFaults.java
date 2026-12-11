@@ -87,7 +87,7 @@ class InvocationTestFaults {
                 return result;
             }
             if (fault.equals("key-read") && sql.contains("FROM api_key")
-                    || fault.equals("version-read") && sql.contains("FROM api_config_version")) {
+                    || fault.equals("version-read") && sql.contains("JOIN api_config_version v")) {
                 throw new DataAccessResourceFailureException("test invocation database read failed");
             }
         }

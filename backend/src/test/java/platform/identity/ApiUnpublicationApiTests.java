@@ -47,9 +47,7 @@ class ApiUnpublicationApiTests {
     @BeforeEach
     void clearApiFixtures() {
         jdbc.update("DELETE FROM api_key");
-        jdbc.update("DELETE FROM api_unpublication");
-        jdbc.update("DELETE FROM api_config_version");
-        jdbc.update("DELETE FROM api_draft");
+        jdbc.execute("TRUNCATE platform_api, api_config_version, api_draft");
     }
 
     // 仅使用隔离库和该库的初始化管理员。
@@ -120,7 +118,7 @@ class ApiUnpublicationApiTests {
             assertThat(invoke(caller, api, secret).statusCode()).isEqualTo(200);
             assertThat(invoke(caller, otherApi, secret).statusCode()).isEqualTo(200);
             assertThat(calls).containsExactly("/stock-a", "/stock-b");
-            assertProblem(admin.faultWrite(APIS + api + "/unpublish", "POST", "", "insert"), 503, "API_UNPUBLISH_FAILED");
+            assertProblem(admin.faultWrite(APIS + api + "/unpublish", "POST", "", "update"), 503, "API_UNPUBLISH_FAILED");
             assertThat(json(admin.get(APIS + api), 200).get("status").asText()).isEqualTo("PUBLISHED");
             assertThat(json(owner.get("/api/catalog/" + api), 200).get("apiId").asText()).isEqualTo(api);
             assertThat(invoke(caller, api, secret).statusCode()).isEqualTo(200);
@@ -167,7 +165,7 @@ class ApiUnpublicationApiTests {
             assertProblem(caller.send(invocationRequest(api, secret, "visibility-read"), HttpResponse.BodyHandlers.ofString()),
                     503, "INVOCATION_READ_FAILED");
             assertThat(calls).containsExactly("/stock-a", "/stock-b", "/stock-a", "/stock-b");
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_unpublication WHERE api_id=?", Integer.class,
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api WHERE status='UNPUBLISHED' AND api_id=?", Integer.class,
                     UUID.fromString(api))).isEqualTo(1);
             HttpResponse<String> malformed = admin.get(APIS + api + "?extra=1");
             assertProblem(malformed, 400, "INVALID_REQUEST");
@@ -191,7 +189,7 @@ class ApiUnpublicationApiTests {
             assertProblem(ordinary.write(APIS + api + "/unpublish", "POST", ""), 403, "ADMIN_REQUIRED");
             assertProblem(ordinary.get(APIS + api), 403, "ADMIN_REQUIRED");
             assertProblem(admin.write(APIS + "not-an-id/unpublish", "POST", ""), 400, "INVALID_REQUEST");
-            var rolledBack = admin.faultWrite(APIS + api + "/unpublish", "POST", "", "insert");
+            var rolledBack = admin.faultWrite(APIS + api + "/unpublish", "POST", "", "update");
             assertProblem(rolledBack, 503, "API_UNPUBLISH_FAILED");
             assertThat(json(admin.get(APIS + api), 200).path("status").asText()).isEqualTo("PUBLISHED");
             assertThat(json(observer.get("/api/catalog/" + api), 200).path("apiId").asText()).isEqualTo(api);
@@ -375,7 +373,7 @@ class ApiUnpublicationApiTests {
             assertThat(json(second.get(10, TimeUnit.SECONDS), 200)).isEqualTo(firstState);
             assertThat(json(secondAdmin.get(APIS + api), 200)).isEqualTo(firstState);
             assertThat(json(secondAdmin.write(APIS + api + "/unpublish", "POST", ""), 200)).isEqualTo(firstState);
-            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_unpublication WHERE api_id=?", Integer.class,
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api WHERE status='UNPUBLISHED' AND api_id=?", Integer.class,
                     UUID.fromString(api))).isEqualTo(1);
 
             gate = ApiUnpublicationTestFaults.pause();

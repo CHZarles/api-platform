@@ -37,9 +37,10 @@ class ApiCatalogService {
     // 多取一项判断下一页，只读取列表允许公开的两列。
     CatalogPage list(UUID after) {
         return reads.execute(status -> {
-            String sql = "SELECT api_id, name FROM api_config_version v WHERE version_number = 1"
-                    + " AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id=v.api_id)"
-                    + (after == null ? "" : " AND api_id > ?") + " ORDER BY api_id LIMIT 51";
+            String sql = "SELECT a.api_id, v.name FROM platform_api a JOIN api_config_version v"
+                    + " ON v.api_id=a.api_id AND v.version_number=a.current_version_number"
+                    + " WHERE a.status='PUBLISHED'"
+                    + (after == null ? "" : " AND a.api_id > ?") + " ORDER BY a.api_id LIMIT 51";
             var items = jdbc.query(sql, (row, index) -> new CatalogSummary(row.getObject("api_id", UUID.class), row.getString("name")),
                     after == null ? new Object[0] : new Object[]{after});
             return new CatalogPage(items.subList(0, Math.min(50, items.size())), items.size() > 50 ? items.get(49).apiId() : null);
@@ -49,10 +50,11 @@ class ApiCatalogService {
     // 按平台编号直接投影已发布版本，不读取来源草稿或上游配置。
     Optional<CatalogDetail> find(UUID apiId) {
         return reads.execute(status -> jdbc.query("""
-                SELECT api_id, version_number, name, description, method,
-                       input_fields_json, request_example, response_example
-                FROM api_config_version v WHERE api_id = ? AND version_number = 1
-                  AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id=v.api_id)
+                SELECT a.api_id, v.version_number, v.name, v.description, v.method,
+                       v.input_fields_json, v.request_example, v.response_example
+                FROM platform_api a JOIN api_config_version v
+                  ON v.api_id=a.api_id AND v.version_number=a.current_version_number
+                WHERE a.api_id = ? AND a.status='PUBLISHED'
                 """, (row, index) -> detail(row), apiId).stream().findFirst());
     }
 
