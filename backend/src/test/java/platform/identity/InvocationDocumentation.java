@@ -34,6 +34,16 @@ final class InvocationDocumentation {
 
     // 仅在行为断言通过后记录交互，秘密在交给文档写入器前替换。
     static void document(String name, HttpResponse<byte[]> exchange, String secret) throws Exception {
+        document(name, exchange, exchange.body(), secret);
+    }
+
+    // HTTP 边界已解析的 UTF-8 JSON 同样使用 Bearer 脱敏和原回执头。
+    static void documentText(String name, HttpResponse<String> exchange, String secret) throws Exception {
+        document(name, exchange, exchange.body().getBytes(StandardCharsets.UTF_8), secret);
+    }
+
+    // 仅凭已断言回执构造示例，不另发调用。
+    private static void document(String name, HttpResponse<?> exchange, byte[] body, String secret) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();
         exchange.request().headers().firstValue("Accept").ifPresent(value -> requestHeaders.set("Accept", value));
         if (exchange.request().headers().firstValue("Authorization").isPresent()) {
@@ -48,7 +58,7 @@ final class InvocationDocumentation {
         URI uri = URI.create("https://api.example.invalid" + original.getRawPath()
                 + (original.getRawQuery() == null ? "" : "?" + original.getRawQuery()));
         String sanitized = uri + requestHeaders.toString() + responseHeaders
-                + new String(exchange.body(), StandardCharsets.UTF_8);
+                + new String(body, StandardCharsets.UTF_8);
         if (secret != null && !secret.isEmpty()) {
             assertThat(!sanitized.contains(secret)).as("Invocation example omits the original credential").isTrue();
         }
@@ -57,7 +67,7 @@ final class InvocationDocumentation {
         OperationRequest request = new OperationRequestFactory().create(uri,
                 HttpMethod.valueOf(exchange.request().method()), new byte[0], requestHeaders, List.of());
         OperationResponse response = new OperationResponseFactory().create(HttpStatusCode.valueOf(exchange.statusCode()),
-                responseHeaders, exchange.body());
+                responseHeaders, body);
         ManualRestDocumentation documentation = new ManualRestDocumentation();
         documentation.beforeTest(ApiInvocationBoundaryTests.class, name);
         try {

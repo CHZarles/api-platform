@@ -37,7 +37,8 @@ class ApiCatalogService {
     // 多取一项判断下一页，只读取列表允许公开的两列。
     CatalogPage list(UUID after) {
         return reads.execute(status -> {
-            String sql = "SELECT api_id, name FROM api_config_version WHERE version_number = 1"
+            String sql = "SELECT api_id, name FROM api_config_version v WHERE version_number = 1"
+                    + " AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id=v.api_id)"
                     + (after == null ? "" : " AND api_id > ?") + " ORDER BY api_id LIMIT 51";
             var items = jdbc.query(sql, (row, index) -> new CatalogSummary(row.getObject("api_id", UUID.class), row.getString("name")),
                     after == null ? new Object[0] : new Object[]{after});
@@ -50,7 +51,8 @@ class ApiCatalogService {
         return reads.execute(status -> jdbc.query("""
                 SELECT api_id, version_number, name, description, method,
                        input_fields_json, request_example, response_example
-                FROM api_config_version WHERE api_id = ? AND version_number = 1
+                FROM api_config_version v WHERE api_id = ? AND version_number = 1
+                  AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id=v.api_id)
                 """, (row, index) -> detail(row), apiId).stream().findFirst());
     }
 

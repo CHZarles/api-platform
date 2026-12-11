@@ -37,8 +37,16 @@ class LegacySessionCompatibilityTests {
     @ParameterizedTest
     @ValueSource(strings = {"98b1144a3e97f5a6cbcbee4b9699858bf3c8d361", "43220fee5f796af1d31db22bcca5e53ecd63682d",
             "6d8f589d699291ef44119beabdbbc7163892a798", "52c6e8664284e260b5e857c8eb9827acb8de5353", "4642b50", "7b83d5f", "5b1ac3d"})
-    // #2 至 V8 的旧 Cookie、草稿和发布版本迁移至 V9，安全状态变化仍撤销旧会话。
+    // 旧 Cookie、草稿和发布版本迁移后，安全状态变化仍撤销旧会话。
     void oldCookiesSurviveMigrationUntilSecurityStateChanges(String baseline) throws Exception {
+        Path directory = buildBaseline(baseline);
+        Path oldLog = directory.resolve("application.log");
+        Process old = launchBaseline(directory, oldLog);
+        verifyOldSessions(baseline, old, oldLog);
+    }
+
+    // 清空当前临时库，从固定提交构建其旧应用。
+    private Path buildBaseline(String baseline) throws Exception {
         try (var connection = java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              var statement = connection.createStatement()) {
             statement.execute("DROP SCHEMA public CASCADE");
@@ -54,11 +62,19 @@ class LegacySessionCompatibilityTests {
         run(directory.resolve("backend"), directory.resolve("build.log"), List.of("./mvnw", "-q", "-DskipTests",
                 "-Dasciidoctor.skip=true", "package"));
 
-        Path oldLog = directory.resolve("application.log");
+        return directory;
+    }
+
+    // 启动旧应用进程供测试在同一数据库上写入真实数据。
+    private Process launchBaseline(Path directory, Path oldLog) throws Exception {
         var command = new java.util.ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
                 "-jar", directory.resolve("backend/target/identity-0.1.0.jar").toString(), "--server.port=0"));
         command.addAll(List.of(arguments()));
-        Process old = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(oldLog.toFile()).start();
+        return new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(oldLog.toFile()).start();
+    }
+
+    // 各历史基线通过 HTTP 建立会话，核对新应用延续的身份与配置。
+    private void verifyOldSessions(String baseline, Process old, Path oldLog) throws Exception {
         try (var admin = browser(); var target = browser()) {
             JsonNode adminIdentity;
             JsonNode targetIdentity;
@@ -230,6 +246,118 @@ class LegacySessionCompatibilityTests {
                 assertThat(get(raw, port, "/api/auth/me", newCookie).statusCode()).isEqualTo(401);
             }
         }
+    }
+
+    // V9 的 A/B、未发布草稿、Cookie 和 Key 在 V10 迁移及重启后按原编号工作。
+    @Test
+    void v9ApiAndKeySurviveUnpublicationMigrationAndRestart() throws Exception {
+        var directory = buildBaseline("f458abff943c718d59ea2bb20a358a74aec0340f");
+        var log = directory.resolve("application.log");
+        var upstream = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var paths = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        upstream.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().getPath());
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, 2);
+                exchange.getResponseBody().write(new byte[]{'{', '}'});
+            }
+        });
+        upstream.start();
+        try (var admin = browser(); var alice = browser(); var raw = HttpClient.newHttpClient()) {
+            var versions = new java.util.ArrayList<JsonNode>();
+            var details = new java.util.ArrayList<JsonNode>();
+            var drafts = new java.util.ArrayList<JsonNode>();
+            String oldAdminCookie, oldAliceCookie, secret;
+            Process old = launchBaseline(directory, log);
+            try {
+                int port = waitForPort(old, log);
+                assertThat(login(admin, port, "admin").statusCode()).isEqualTo(200);
+                assertThat(post(admin, port, "/api/admin/users", "POST", "application/json",
+                        "{\"username\":\"alice\",\"password\":\"" + PASSWORD + "\"}").statusCode()).isEqualTo(201);
+                assertThat(login(alice, port, "alice").statusCode()).isEqualTo(200);
+                oldAdminCookie = cookie(admin);
+                oldAliceCookie = cookie(alice);
+                var key = post(alice, port, "/api/keys", "POST", "application/json",
+                        "{\"id\":\"" + java.util.UUID.randomUUID() + "\"}");
+                assertThat(key.statusCode()).isEqualTo(201);
+                secret = keyJson(key).get("secret").asText();
+                for (String path : List.of("/stock-a", "/stock-b", "/draft-c")) {
+                    String id = java.util.UUID.randomUUID().toString();
+                    var config = mapper.createObjectNode().put("id", id).put("name", "库存查询").put("method", "GET")
+                            .put("upstreamBaseUrl", "http://127.0.0.1:" + upstream.getAddress().getPort())
+                            .put("upstreamPath", path).put("upstreamAuth", "NONE");
+                    config.set("inputFields", mapper.readTree("[{\"name\":\"sku\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":true}]"));
+                    var draft = post(admin, port, "/api/admin/api-drafts", "POST", "application/json", config.toString());
+                    assertThat(draft.statusCode()).isEqualTo(201);
+                    drafts.add(mapper.readTree(draft.body()));
+                    if (path.equals("/draft-c")) continue;
+                    var version = post(admin, port, "/api/admin/api-drafts/" + id + "/publication", "POST", "application/json", "{\"revision\":0}");
+                    assertThat(version.statusCode()).isEqualTo(200);
+                    var published = mapper.readTree(version.body());
+                    versions.add(published);
+                    var detail = get(alice, port, "/api/catalog/" + published.get("apiId").asText(), null);
+                    assertThat(detail.statusCode()).isEqualTo(200);
+                    details.add(mapper.readTree(detail.body()));
+                }
+                assertThat(invokeStock(raw, port, details.getFirst(), secret).statusCode()).isEqualTo(200);
+                assertThat(paths).containsExactly("/stock-a");
+            } finally {
+                old.destroy();
+                if (!old.waitFor(10, TimeUnit.SECONDS)) old.destroyForcibly().waitFor();
+            }
+            String api = versions.getFirst().get("apiId").asText();
+            String management = "/api/admin/apis/" + api;
+            for (boolean restarted : List.of(false, true)) {
+                try (var app = new SpringApplicationBuilder(IdentityApplication.class).registerShutdownHook(false)
+                        .properties("server.port=0").run(arguments())) {
+                    int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+                    for (var draft : drafts) {
+                        String path = "/api/admin/api-drafts/" + draft.get("id").asText();
+                        assertThat(mapper.readTree(get(raw, port, path, oldAdminCookie).body())).isEqualTo(draft);
+                    }
+                    for (int index = 0; index < versions.size(); index++) {
+                        var version = versions.get(index);
+                        String history = "/api/admin/api-drafts/" + version.get("sourceDraftId").asText() + "/publication";
+                        assertThat(mapper.readTree(get(raw, port, history, oldAdminCookie).body())).isEqualTo(version);
+                        String id = version.get("apiId").asText();
+                        var state = mapper.readTree(get(raw, port, "/api/admin/apis/" + id, oldAdminCookie).body());
+                        boolean hidden = restarted && index == 0;
+                        assertThat(state.get("status").asText()).isEqualTo(hidden ? "UNPUBLISHED" : "PUBLISHED");
+                        var catalog = get(raw, port, "/api/catalog/" + id, oldAliceCookie);
+                        assertThat(catalog.statusCode()).isEqualTo(hidden ? 404 : 200);
+                        if (hidden) assertThat(mapper.readTree(catalog.body()).get("code").asText()).isEqualTo("CATALOG_API_NOT_FOUND");
+                        else assertThat(mapper.readTree(catalog.body())).isEqualTo(details.get(index));
+                    }
+                    var draftOnly = get(raw, port, "/api/admin/api-drafts/" + drafts.get(2).get("id").asText() + "/publication", oldAdminCookie);
+                    assertThat(draftOnly.statusCode()).isEqualTo(404);
+                    assertThat(mapper.readTree(draftOnly.body()).get("code").asText()).isEqualTo("DRAFT_NOT_PUBLISHED");
+                    var call = invokeStock(raw, port, details.getFirst(), secret);
+                    if (restarted) {
+                        assertThat(call.statusCode()).isEqualTo(404);
+                        assertThat(mapper.readTree(call.body()).get("code").asText()).isEqualTo("INVOCATION_API_NOT_FOUND");
+                        assertThat(invokeStock(raw, port, details.get(1), secret).statusCode()).isEqualTo(200);
+                        assertThat(paths).containsExactly("/stock-a", "/stock-a", "/stock-b");
+                    } else {
+                        assertThat(call.statusCode()).isEqualTo(200);
+                        assertThat(paths).containsExactly("/stock-a", "/stock-a");
+                        var removed = post(admin, port, management + "/unpublish", "POST", "application/json", "");
+                        assertThat(removed.statusCode()).isEqualTo(200);
+                        assertThat(mapper.readTree(removed.body()).get("status").asText()).isEqualTo("UNPUBLISHED");
+                    }
+                }
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    // 只使用 V9 保存的相对调用地址与原始 Key，普通用户 Cookie 不参与受理。
+    private HttpResponse<String> invokeStock(HttpClient client, int port, JsonNode oldDetail, String secret) throws Exception {
+        var path = oldDetail.get("invocationPath").asText() + "?sku=A1";
+        return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .timeout(java.time.Duration.ofSeconds(15)).header("Authorization", "Bearer " + secret).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     // Key 解析错误不附带正文或解析器原因，避免失败报告泄露完整值。

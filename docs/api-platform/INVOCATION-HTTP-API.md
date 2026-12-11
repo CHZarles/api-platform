@@ -4,7 +4,7 @@
 
 ## 入口与凭证
 
-`GET /api/invoke/{apiId}` 调用已发布的版本。`apiId` 使用现有小写规范 UUID v4。调用地址不包含版本号；本片按编号选择已提交的版本 `1`，具体绑定点见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
+`GET /api/invoke/{apiId}` 调用尚未下架的已发布版本。`apiId` 使用现有小写规范 UUID v4。调用地址不包含版本号；本片按编号选择已提交的版本 `1`，具体绑定点见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
 
 请求必须携带一个 `Authorization: Bearer <完整 Key>`。认证方案名不区分大小写，方案与凭证间允许 HTTP 空格分隔；凭证本身不可带空白、逗号或多余材料。拒绝重复 Authorization 头、多个凭证和非规范 Key。凭证须符合[既有格式](API-KEY-DATABASE-DESIGN.md#凭证材料)，包括 Base64url 解码与重新编码的一致性。公开编号不能代替秘密。
 
@@ -52,7 +52,7 @@
 | `401 API_KEY_INVALID` | 缺少、畸形、不存在或已撤销的 Key，或归属账号未启用。统一响应，不泄露是哪一步不符合资格。带 `WWW-Authenticate: Bearer`，不带提交值。 |
 | `400 INVALID_INVOCATION_REQUEST` | 路径编号、查询编码、重复或未知字段、非空正文有误。 |
 | `406 INVOCATION_NOT_ACCEPTABLE` | Accept 不接受 JSON。 |
-| `404 INVOCATION_API_NOT_FOUND` | 本次没有读到此编号的已发布配置，不区分仅有草稿和不存在。 |
+| `404 INVOCATION_API_NOT_FOUND` | 本次没有读到此编号的可用配置，不区分已下架、仅有草稿和不存在。 |
 | `422 INVOCATION_INPUT_INVALID` | 已定义字段缺失或基本类型不符。字段错误引用公开字段名与稳定类别，不回显输入值。 |
 | `503 INVOCATION_READ_FAILED` | 主库、受理锁、事务或版本解码失败。未受理，不请求上游。 |
 | `502 UPSTREAM_CONNECTION_FAILED` | DNS、连接、TLS 或连接在完整响应前中断。无法承诺上游未处理。 |
@@ -69,8 +69,13 @@
 
 此片没有调用结果查询或恢复端点；用户主动重发是新调用，不提供去重或恰好执行一次的承诺。
 
+<a id="下架后的调用计划"></a>
+## 下架后的调用
+
+请求格式、凭证及前置检查沿用上述顺序。合法请求持有效 Key，若 API 在受理前已下架，使用与编号不存在完全相同的 `404 INVOCATION_API_NOT_FOUND` 消息及错误结构。来源头为 `platform`，省略 `X-API-ID` 与 `X-API-Version`，上游请求数不增加。数据库或事务故障仍为 `503 INVOCATION_READ_FAILED`。下架先后由[受理事务与下架](INVOCATION-IMPLEMENTATION.md#受理与下架的时序计划)决定。已受理调用仍返回实际结果和原绑定版本头。
+
 ## 目录接入
 
 `GET /api/catalog/{apiId}` 的详情白名单包含字符串 `invocationPath`，值为 `/api/invoke/{apiId}`，由已读取的 API 编号确定，不依赖上游地址、Host 或代理头。不新增目录表，也不访问上游。
 
-它是相对于平台站点的真实路径，HTTP 使用说明将其与部署站点地址组合，不把管理路径或上游地址当作调用地址。目录列表和分页保持不变，详情仅新增此成员。验证网页尚未接入调用展示，可能仍显示“当前仅供查阅，暂不支持通过平台调用”；前端任务负责接入并验收显示行为。不存在或尚未提交的版本不产生可用目录路径。
+它是相对于平台站点的真实路径，HTTP 使用说明将其与部署站点地址组合，不把管理路径或上游地址当作调用地址。验证网页尚未接入调用展示，可能仍显示“当前仅供查阅，暂不支持通过平台调用”；前端任务负责接入并验收显示行为。不存在、已下架或尚未提交的版本不返回目录详情。曾经读取到调用路径不保证 API 仍可用，每次调用须通过当前受理检查。
