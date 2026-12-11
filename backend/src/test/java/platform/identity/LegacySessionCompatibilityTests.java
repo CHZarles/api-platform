@@ -442,11 +442,27 @@ class LegacySessionCompatibilityTests {
                 old.destroy();
                 if (!old.waitFor(10, TimeUnit.SECONDS)) old.destroyForcibly().waitFor();
             }
+            var oldData = persistentDataFingerprint();
+            verifyFailedMigrationRollsBack(oldData);
             String newApi = null;
             for (boolean restarted : List.of(false, true)) {
                 try (var app = new SpringApplicationBuilder(IdentityApplication.class).registerShutdownHook(false)
                         .properties("server.port=0").run(arguments())) {
                     int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+                    if (!restarted) {
+                        assertThat(persistentDataFingerprint()).as("V11 preserves all old configuration, user and Key rows")
+                                .isEqualTo(oldData);
+                        var jdbc = app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(2L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api WHERE status='UNPUBLISHED'", Long.class))
+                                .isEqualTo(1L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(2L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_draft", Long.class)).isEqualTo(4L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM flyway_schema_history WHERE version='11' AND success", Long.class))
+                                .isEqualTo(1L);
+                        assertThat(jdbc.queryForObject("SELECT to_regclass('public.api_unpublication') IS NULL", Boolean.class))
+                                .isTrue();
+                    }
                     assertThat(get(raw, port, "/api/auth/me", adminCookie).statusCode()).isEqualTo(200);
                     assertThat(get(raw, port, "/api/auth/me", aliceCookie).statusCode()).isEqualTo(200);
                     for (var draft : drafts) {
@@ -526,12 +542,173 @@ class LegacySessionCompatibilityTests {
                                 .isZero();
                         assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version v LEFT JOIN platform_api a "
                                 + "ON a.api_id=v.api_id WHERE a.api_id IS NULL", Long.class)).isZero();
+                        verifyIdentityConstraints(
+                                java.util.UUID.fromString(versions.getFirst().get("apiId").asText()),
+                                java.util.UUID.fromString(versions.getFirst().get("sourceDraftId").asText()),
+                                java.util.UUID.fromString(drafts.get(2).get("draft").get("id").asText()));
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(3L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(3L);
                     }
                 }
             }
         } finally {
             upstream.stop(0);
         }
+    }
+
+    // 比较完整持久行的稳定摘要，诊断不输出 Key、密码哈希或配置原文。
+    private java.util.Map<String, String> persistentDataFingerprint() throws Exception {
+        var result = new java.util.LinkedHashMap<String, String>();
+        try (var connection = legacyDatabase(); var statement = connection.createStatement()) {
+            for (String table : List.of("api_draft", "api_config_version", "platform_user", "api_key")) {
+                try (var rows = statement.executeQuery("SELECT md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' "
+                        + "ORDER BY row_to_json(t)::text),'')) FROM " + table + " t")) {
+                    assertThat(rows.next()).isTrue();
+                    result.put(table, rows.getString(1));
+                }
+            }
+        }
+        return result;
+    }
+
+    // 在真实旧库上让实际 V11 的最后一步失败，证明 DDL、回填和迁移历史整体回滚。
+    private void verifyFailedMigrationRollsBack(java.util.Map<String, String> oldData) throws Exception {
+        var oldState = migrationStateFingerprint();
+        try (var connection = legacyDatabase(); var statement = connection.createStatement()) {
+            statement.execute("""
+                    CREATE FUNCTION test_reject_legacy_drop() RETURNS event_trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF EXISTS (SELECT 1 FROM pg_event_trigger_dropped_objects()
+                                   WHERE object_type='table' AND schema_name='public'
+                                     AND object_name='api_unpublication') THEN
+                            RAISE EXCEPTION 'test reject legacy unpublication drop';
+                        END IF;
+                    END;
+                    $$
+                    """);
+            statement.execute("CREATE EVENT TRIGGER test_reject_legacy_drop ON sql_drop "
+                    + "EXECUTE FUNCTION test_reject_legacy_drop()");
+        }
+        try {
+            var failure = org.junit.jupiter.api.Assertions.assertThrows(org.flywaydb.core.api.FlywayException.class,
+                    () -> org.flywaydb.core.Flyway.configure()
+                            .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
+                            .locations("classpath:db/migration").load().migrate());
+            boolean injected = false;
+            for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+                if (cause.getMessage() != null && cause.getMessage().contains("test reject legacy unpublication drop")) {
+                    injected = true;
+                    break;
+                }
+            }
+            assertThat(injected).as("migration failure reached the final legacy DROP TABLE").isTrue();
+            assertThat(migrationStateFingerprint()).as("failed V11 preserves the V10 schema history and legacy state")
+                    .isEqualTo(oldState);
+            assertThat(persistentDataFingerprint()).isEqualTo(oldData);
+            try (var connection = legacyDatabase(); var statement = connection.createStatement();
+                 var rows = statement.executeQuery("SELECT to_regclass('public.platform_api') IS NULL, "
+                         + "to_regclass('public.api_unpublication') IS NOT NULL, "
+                         + "NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='fk_api_config_version_api')")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBoolean(1)).isTrue();
+                assertThat(rows.getBoolean(2)).isTrue();
+                assertThat(rows.getBoolean(3)).isTrue();
+            }
+        } finally {
+            try (var connection = legacyDatabase(); var statement = connection.createStatement()) {
+                statement.execute("DROP EVENT TRIGGER test_reject_legacy_drop");
+                statement.execute("DROP FUNCTION test_reject_legacy_drop()");
+            }
+        }
+    }
+
+    // 失败迁移前后旧状态、Flyway 记录及会话原行均保持不变。
+    private String migrationStateFingerprint() throws Exception {
+        try (var connection = legacyDatabase(); var statement = connection.createStatement();
+             var rows = statement.executeQuery("""
+                     SELECT md5(
+                         COALESCE((SELECT string_agg(row_to_json(u)::text, ',' ORDER BY api_id) FROM api_unpublication u),'')
+                         || COALESCE((SELECT string_agg(row_to_json(h)::text, ',' ORDER BY installed_rank) FROM flyway_schema_history h),'')
+                         || COALESCE((SELECT string_agg(row_to_json(s)::text, ',' ORDER BY primary_id) FROM spring_session s),'')
+                         || COALESCE((SELECT string_agg(row_to_json(a)::text, ',' ORDER BY session_primary_id, attribute_name) FROM spring_session_attributes a),'')
+                     )
+                     """)) {
+            assertThat(rows.next()).isTrue();
+            return rows.getString(1);
+        }
+    }
+
+    // 在隔离库用实际约束拒绝孤儿、跨 API 引用、非法状态、重复来源和 V2。
+    private void verifyIdentityConstraints(java.util.UUID apiId, java.util.UUID publishedSource,
+                                           java.util.UUID unusedSource) throws Exception {
+        var orphan = java.util.UUID.randomUUID();
+        String insertSubject = "INSERT INTO platform_api(api_id,current_version_number,status) VALUES (?,?,?)";
+        String copyVersion = """
+                INSERT INTO api_config_version
+                    (api_id,version_number,source_draft_id,source_revision,name,description,method,
+                     upstream_base_url,upstream_path,input_fields_json,upstream_auth,timeout_seconds,
+                     timeout_defaulted,request_example,response_example)
+                SELECT ?,?,?,0,name,description,method,upstream_base_url,upstream_path,input_fields_json,
+                       upstream_auth,timeout_seconds,timeout_defaulted,request_example,response_example
+                FROM api_config_version WHERE api_id=? AND version_number=1
+                """;
+        rejectsConstraint("23503", "fk_platform_api_current_version", connection ->
+                executeIdentitySql(connection, insertSubject, orphan, 1, "PUBLISHED"));
+        rejectsConstraint("23502", null, connection ->
+                executeIdentitySql(connection, insertSubject, orphan, null, "PUBLISHED"));
+        rejectsConstraint("23514", null, connection ->
+                executeIdentitySql(connection, insertSubject, orphan, 1, "DRAFT"));
+        rejectsConstraint("23503", "fk_api_config_version_api", connection ->
+                executeIdentitySql(connection, copyVersion, orphan, 1, unusedSource, apiId));
+        rejectsConstraint("23514", null, connection ->
+                executeIdentitySql(connection, copyVersion, apiId, 2, unusedSource, apiId));
+        rejectsConstraint("23505", "uq_api_config_version_source_draft", connection -> {
+            executeIdentitySql(connection, insertSubject, orphan, 1, "PUBLISHED");
+            executeIdentitySql(connection, copyVersion, orphan, 1, publishedSource, apiId);
+        });
+        rejectsConstraint("23503", "fk_platform_api_current_version", connection ->
+                executeIdentitySql(connection, "DELETE FROM api_config_version WHERE api_id=? AND version_number=1", apiId));
+        rejectsConstraint("23503", "fk_api_config_version_api", connection ->
+                executeIdentitySql(connection, "DELETE FROM platform_api WHERE api_id=?", apiId));
+    }
+
+    @FunctionalInterface
+    private interface IdentitySql {
+        void execute(java.sql.Connection connection) throws Exception;
+    }
+
+    // 验证 SQLSTATE 及具名外键，并在失败后显式回滚本次测试事务。
+    private void rejectsConstraint(String sqlState, String constraint, IdentitySql action) throws Exception {
+        try (var connection = legacyDatabase()) {
+            connection.setAutoCommit(false);
+            try {
+                var failure = org.junit.jupiter.api.Assertions.assertThrows(java.sql.SQLException.class, () -> {
+                    action.execute(connection);
+                    connection.commit();
+                });
+                assertThat(failure.getSQLState()).isEqualTo(sqlState);
+                if (constraint != null) {
+                    assertThat(failure).isInstanceOf(org.postgresql.util.PSQLException.class);
+                    assertThat(((org.postgresql.util.PSQLException) failure).getServerErrorMessage().getConstraint())
+                            .isEqualTo(constraint);
+                }
+            } finally {
+                connection.rollback();
+            }
+        }
+    }
+
+    // 只在本类的隔离 PostgreSQL 连接中执行用于约束断言的参数化语句。
+    private void executeIdentitySql(java.sql.Connection connection, String sql, Object... values) throws Exception {
+        try (var statement = connection.prepareStatement(sql)) {
+            for (int index = 0; index < values.length; index++) statement.setObject(index + 1, values[index]);
+            assertThat(statement.executeUpdate()).isOne();
+        }
+    }
+
+    // 使用真实旧应用所用的同一个隔离数据库。
+    private java.sql.Connection legacyDatabase() throws java.sql.SQLException {
+        return java.sql.DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
     }
 
     // 先核对 HTTP 状态，再解析契约对象；不把错误正文当成功回执。
