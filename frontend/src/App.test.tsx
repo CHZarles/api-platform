@@ -11,7 +11,7 @@ const json = (body: unknown, status = 200) => Response.json(body, { status })
 const problem = (code: string, message: string, status: number) => json({ code, message }, status)
 const catalogApiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const reader = { user: { id: '2', username: 'reader', role: 'USER' }, mustChangePassword: false, expiresAt: identity.expiresAt }
-const catalogDocument = { apiId: catalogApiId, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [] }
+const catalogDocument = { apiId: catalogApiId, invocationPath: `/api/invoke/${catalogApiId}`, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [] }
 
 afterEach(() => {
   cleanup()
@@ -22,7 +22,7 @@ afterEach(() => {
 test('普通用户从目录打开已发布 API，详情地址可直接读取并在刷新后保留', async () => {
   const apiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
   const ordinary = { user: { id: '2', username: 'reader', role: 'USER' }, mustChangePassword: false, expiresAt: identity.expiresAt }
-  const detail = { apiId, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [], responseExample: ' { "count":9007199254740993 } ' }
+  const detail = { apiId, invocationPath: `/api/invoke/${apiId}`, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [], responseExample: ' { "count":9007199254740993 } ' }
   const fetchMock = vi.fn((path: string) => {
     if (path === '/api/auth/me') return Promise.resolve(json(ordinary))
     if (path === '/api/auth/csrf') return Promise.resolve(json(token))
@@ -36,7 +36,10 @@ test('普通用户从目录打开已发布 API，详情地址可直接读取并�
   await screen.findByRole('heading', { name: 'API 文档' })
   expect(window.location.hash).toBe(`#/catalog/${apiId}`)
   expect((await screen.findByText(detail.responseExample, { normalizer: value => value })).textContent).toBe(detail.responseExample)
-  expect(screen.getByText('当前仅供查阅，暂不支持通过平台调用')).toBeTruthy()
+  expect(screen.getByText('当前仅供查阅，本页面不直接发起 API 调用。')).toBeTruthy()
+  expect(screen.getByText(detail.invocationPath, { exact: true })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /保存|发布|调用/ })).toBeNull()
+  expect(fetchMock.mock.calls.some(([path]) => path.startsWith('/api/invoke/'))).toBe(false)
   first.unmount()
   fetchMock.mockClear()
   render(<App />)
