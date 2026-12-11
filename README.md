@@ -47,6 +47,7 @@ cd frontend && npm ci && npm run dev
 | 查首次 GET 调用设计 | [调用 HTTP 接口](docs/api-platform/INVOCATION-HTTP-API.md) · [实施设计](docs/api-platform/INVOCATION-IMPLEMENTATION.md) |
 | 理解组件与关键时序 | [登录](docs/api-platform/IDENTITY-IMPLEMENTATION.md) · [账号状态](docs/api-platform/ACCOUNT-STATUS-IMPLEMENTATION.md) · [密码](docs/api-platform/ACCOUNT-PASSWORD-IMPLEMENTATION.md) · [角色](docs/api-platform/ACCOUNT-ROLE-IMPLEMENTATION.md) · [API 配置与目录](docs/api-platform/API-CONFIGURATION-IMPLEMENTATION.md) |
 | 查技术选择的原因 | [架构决策 ADR](docs/api-platform/adr/) |
+| 查后续 API 生命周期设计（尚未实施） | [领域规则](docs/api-platform/API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现) · [ADR-0022](docs/api-platform/adr/0022-api-identity-and-publication-lifecycle.md) |
 
 完整构建后的后端 JAR 在 `/docs/` 提供由 HTTP 契约测试生成的请求与响应示例。[构建方法](docs/api-platform/DEVELOPMENT.md#接口示例)
 

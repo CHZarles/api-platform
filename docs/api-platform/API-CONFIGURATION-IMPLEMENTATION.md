@@ -402,3 +402,9 @@ sequenceDiagram
 [ApiUnpublicationTestFaults](../../backend/src/test/java/platform/identity/ApiUnpublicationTestFaults.java) 按单请求标记在真实 INSERT 后、提交后确认及受理提交前暂停或抛错。`Gate` 保存持锁连接的 PostgreSQL PID，测试用 `pg_locks` 和 `pg_blocking_pids` 确认本用例的阻塞关系。等待有超时，夹具仅在测试类路径。丢失回执用例在真实提交后关闭客户端套接字，再 GET 状态，不重发 POST。
 
 成功管理 GET/POST、管理读取故障、下架后的目录和调用拒绝由同一次断言过的 HTTP 交互生成脱敏 REST Docs。`AuthDocumentation` 生成管理和目录片段，`InvocationDocumentation.documentText` 生成调用片段，AsciiDoc 首页引用这些示例。完整构建及最终 JAR 连接独立 PostgreSQL、可计数模拟上游的复验已通过；命令、环境和实际结果见原 Issue 和[开发日志](../../CHANGELOG.md)。这不代表生产部署已验收。
+
+## API 主体与后续发布的实施边界（计划）
+
+先完成保持现行 HTTP 行为的基础切片：使首次发布、管理状态、下架及目录读取以同一 API 主体和选择版本为依据，同时保持原草稿接口及回执。既有发布校验、权限复核、管理事务锁和错误处理继续使用；不提前交付后续版本端点。迁移要求见[数据库计划](API-DATABASE-DESIGN.md#api-主实体与多版本迁移计划)。
+
+后续独立切片再实现关联既有 API 的共享工作草稿、修订与基线确认、按来源核对发布结果及原子版本切换。先复核当前权限；已有发布结果按来源返回；尚无结果才检查修订、API 状态、基线及完整性。下架拒绝新发布，不能使历史回执恢复服务。事务提交确认后才返回成功。具体类、SQL、HTTP 状态及测试入口在详细设计与契约中确定，不能以本计划代替现行实现。验收场景见[产品范围](PRODUCT-SCOPE.md#api-生命周期与多版本计划)。
