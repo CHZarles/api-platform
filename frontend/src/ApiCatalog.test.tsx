@@ -293,7 +293,7 @@ test('键盘复制真实路径，成功与失败均不请求后端或导航', as
   vi.stubGlobal('fetch', fetchMock)
   window.history.replaceState(null, '', `#/catalog/${apiId}`)
   mount()
-  const button = await screen.findByRole('button', { name: '复制路径', exact: true })
+  const button = await screen.findByRole('button', { name: /^复制路径$/ })
   expect(screen.getByText(detail.invocationPath, { exact: true })).toBeTruthy()
   button.focus()
   await user.keyboard('{Enter}')
