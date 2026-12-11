@@ -3,7 +3,7 @@
 
 # API 配置与目录实施设计
 
-本页说明草稿创建、查阅、修改、首次发布和[目录阅读](#目录阅读设计计划)的组件职责、调用顺序与测试入口。业务规则见[领域模型](API-DOMAIN-MODEL.md)，字段及恢复见 [HTTP 契约](API-HTTP-API.md)，数据字典与提交边界见[数据库设计](API-DATABASE-DESIGN.md)。操作步骤见[使用指南](USER-GUIDE.md)。
+本页说明草稿创建、查阅、修改、首次发布、[目录阅读](#目录阅读设计计划)和[下架](#管理员下架计划)的组件职责、调用顺序与测试入口。业务规则见[领域模型](API-DOMAIN-MODEL.md)，字段及恢复见 [HTTP 契约](API-HTTP-API.md)，数据字典与提交边界见[数据库设计](API-DATABASE-DESIGN.md)。操作步骤见[使用指南](USER-GUIDE.md)。
 
 <a id="记录与编号选择"></a>
 ## 数据与编号
@@ -18,7 +18,7 @@
 
 | 组件 | 职责 |
 | --- | --- |
-| [ApiDraftController](../../backend/src/main/java/platform/api/draft/ApiDraftController.java) | `create`、`list`、`detail`、`editable`、`update`、`publish`、`publication` 对应管理端点。检查路径、媒体类型、字节上限和严格 JSON，将服务结果映射为 HTTP 响应。 |
+| [ApiDraftController](../../backend/src/main/java/platform/api/draft/ApiDraftController.java) | `create`、`list`、`detail`、`editable`、`update`、`publish`、`publication` 对应草稿管理端点。`apiState` 和 `unpublish` 见[管理员下架](#管理员下架计划)。检查路径、媒体类型、字节上限和严格 JSON，将服务结果映射为 HTTP 响应。 |
 | [DraftValidation](../../backend/src/main/java/platform/api/draft/DraftValidation.java) | `validateCreate`、`validateUpdate`、`validatePublish` 解析命令。创建与修改共享 `validateContent`；`forPublication` 检查已保存内容并构造生效配置。示例只按 JSON 词法验证，保留大数、顺序和空白。 |
 | [DraftModels](../../backend/src/main/java/platform/api/draft/DraftModels.java) | `DraftContent` 由创建、修改命令组合。`EditableDraftDetail` 在原详情外携带修订；`PublishedVersion` 携带来源与完整 `PublishableContent`，复制字段列表以保护快照。 |
 | [ApiDraftService](../../backend/src/main/java/platform/api/draft/ApiDraftService.java) 与 [ApiDraft](../../backend/src/main/java/platform/api/draft/ApiDraft.java) | 服务管理创建、整体修改、发布和主库读取。实体映射草稿，修订由条件 UPDATE 管理。写回执在事务内用本次目标值构造，提交确认后返回，不另开查询拼接回执。 |
@@ -338,3 +338,65 @@ sequenceDiagram
 [AccountStatusTestFaults](../../backend/src/test/java/platform/identity/AccountStatusTestFaults.java) 识别三个草稿管理事务，在锁前、写入后与提交边界注入故障或暂停，用于验证回滚、未知提交、失权交错及在途读取。[ApiDraftTestFaults](../../backend/src/test/java/platform/identity/ApiDraftTestFaults.java) 注入草稿 JPA SQL 故障。夹具只位于测试代码，不进入生产 JAR。
 
 [AuthDocumentation](../../backend/src/test/java/platform/identity/AuthDocumentation.java) 从已断言的同一次 HTTP 交互生成请求与响应片段，生成前脱敏 Cookie、CSRF 和会话值。[AsciiDoc 首页](../../backend/src/docs/asciidoc/index.adoc)引用创建、修改、发布、目录及失败示例，[Maven 构建](../../backend/pom.xml)清理旧片段并在测试后编译 HTML，缺少引用时失败。[ADR-0021](adr/0021-test-generated-api-docs.md)
+
+<a id="管理员下架计划"></a>
+## 管理员下架
+
+管理端按 `apiId` 执行命令和核对结果。沿用现有 `platform.api.draft` 包及事务设施。状态的存储和目录谓词见[下架记录与可见性](API-DATABASE-DESIGN.md#下架记录与可见性计划)，字段和错误见[管理接口](API-HTTP-API.md#api-下架与状态读取计划)。
+
+| 类型或方法 | 职责 |
+| --- | --- |
+| `DraftModels.AdminApiState(UUID apiId, String invocationPath, UUID sourceDraftId, long sourceRevision, int versionNumber, ApiStatus status)` | 表示一个已形成版本的 API。`ApiStatus` 取 `PUBLISHED` 或 `UNPUBLISHED`。相对路径从 API 编号派生。完整版本继续使用 `PublishedVersion`。 |
+| `ApiDraftController.apiState(String id, HttpServletRequest request, SessionPrincipal actor)`、`unpublish(String id, HttpServletRequest request, SessionPrincipal actor)` | 映射管理 GET 和 POST，`validStateRequest` 复用 `DraftValidation.isId`，拒绝查询参数和非空正文，至多读取一个字节。控制器已在 `ManagementFailureHandler` 的适用范围内。`ApiAccessDeniedHandler` 为 `/api/admin/apis/**` 使用 API 管理文案，保留原 `ADMIN_REQUIRED` 码。`logApiState` 只记录请求号、路由模板、身份及 API 编号、结果和耗时。 |
+| `ApiDraftService.findApiState(UUID id): Optional<AdminApiState>` | 在现有只读模板执行管理投影。私有 `findApiStateInTransaction(UUID id)` 也供写事务调用，使锁内读取参加该事务。只有查询成功且无版本才返回 empty。 |
+| `ApiDraftService.unpublish(SessionPrincipal actor, Instant expiresAt, UUID id): UnpublishResult` | 负责锁内权限、读取、条件插入和事务结束分类。`Unpublished(AdminApiState state)` 与 `UnpublishRejected(UnpublishFailure failure)` 表示结果，失败枚举为 `NOT_FOUND`、`ROLLED_BACK`、`OUTCOME_UNKNOWN`。权限拒绝沿用原异常处理器。 |
+| `ApiCatalogService.list(UUID after)`、`find(UUID apiId)` 及 `InvocationAdmission.admit(KeyDigest, UUID, List<QueryValue>)` | 对版本查询增加同一个排除下架记录的条件，每个读取者保留原投影。调用端保持[受理与网络请求的顺序](INVOCATION-IMPLEMENTATION.md#受理与下架的时序计划)。 |
+
+```mermaid
+sequenceDiagram
+    actor Admin as 管理员
+    participant API as ApiDraftController
+    participant Service as ApiDraftService
+    participant DB as PostgreSQL
+    Admin->>API: 以管理会话和 CSRF 请求下架
+    API->>Service: unpublish(actor, expiresAt, apiId)
+    Service->>DB: 开启事务，取得现有管理锁并复核权限
+    Service->>DB: 按 API 编号读取版本元数据及下架记录
+    opt 有版本且尚在提供
+        Service->>DB: 插入下架记录
+    end
+    Service->>DB: 结束事务
+    alt 确认提交且读到版本
+        Service-->>API: 已下架状态
+        API-->>Admin: 200 及来源和版本编号
+    else 无版本且事务正常结束
+        API-->>Admin: 404 ADMIN_API_NOT_FOUND
+    else 已确认回滚
+        API-->>Admin: 503 API_UNPUBLISH_FAILED
+    else 提交确认丢失
+        API-->>Admin: 503 API_UNPUBLISH_OUTCOME_UNKNOWN
+        Admin->>API: GET 原 API 编号核对当前状态
+    end
+```
+
+<a id="下架验收夹具计划"></a>
+### 下架验收夹具
+
+[ApiUnpublicationApiTests](../../backend/src/test/java/platform/identity/ApiUnpublicationApiTests.java) 使用真实 HTTP、独立 Cookie 客户端和 Testcontainers PostgreSQL。各用例通过管理 HTTP 创建身份、发布配置和 Key。主流程准备两个同名“库存查询”API A/B，分别指向可计数模拟上游的 `/stock-a` 和 `/stock-b`，必填查询为 `sku`。A 在修订 1 发布，重复发布同时使用修订 1 和旧修订 0。无 Cookie 客户端持同一 Key 调用，按步骤核对路径和请求数。
+
+| 验收与测试方法 | 断言范围 |
+| --- | --- |
+| D-A1 · `anotherAdministratorReadsUnpublishedStateAndOriginalVersion` | 比较下架前后的编号、路径、来源修订和版本号，第二位管理员读取相同状态，原完整快照不变。 |
+| D-A2、D-A3、D-A9 · `unpublishingHidesCatalogAndInvocationWithoutChangingOtherApisOrHistory` | A 的目录及调用拒绝与不存在编号相同。B 保持可读可调，Key 不变。重复首次发布返回原快照，来源冻结且只有原版本，不能恢复 A。也覆盖下架回滚后可继续调用和版本读取故障不请求上游。 |
+| D-A2 · `catalogPaginationCountsOnlyVisibleApisAfterUnpublish` | 通过 HTTP 发布 52 项，隐藏排序首项后首页仍有 50 个可见项，游标取末项，下一页只有 1 项。 |
+| D-A4 · `admissionAndUnpublishSerializeAtTheManagementLock` | 分别暂停下架 INSERT 后和受理提交前，确认竞争事务真实等锁。下架先提交时上游零请求；受理先结束时按原绑定版本完成一次调用。 |
+| D-A5 · `unpublishCompletesWhileAnAdmittedUpstreamResponseIsPaused` | 上游已接收请求并暂停响应时，下架及状态 GET 仍完成，新调用拒绝。释放后原调用透传 `409`、原 JSON 和原版本头，上游总计一次。 |
+| D-A6 · `concurrentUnpublishIsIdempotentAndRechecksTheWaitingAdministrator` | 两名管理员并发及重复下架返回同一对象，数据库仅一行。重复命令在取锁前失权仍被拒绝。 |
+| D-A7 · `oldOrRestrictedAdministratorIdentitiesCannotUnpublish` 及主流程、故障用例 | 覆盖匿名、普通用户、撤权及禁用旧会话、待改密管理员、缺失或错误形式 CSRF、非法请求和无目标编号。仅有草稿的编号仍未发布。 |
+| D-A8 · `rollbackAndUnknownCommitRequireReadingCurrentState`、`readsCommittedStateAfterLosingTheHttpReceipt` | 真实 INSERT 后故障回滚保留原状态。提交确认异常和客户端丢失回执后只 GET 核对；管理读取故障返回读取失败，不推断状态。 |
+
+升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行 V10。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
+
+[ApiUnpublicationTestFaults](../../backend/src/test/java/platform/identity/ApiUnpublicationTestFaults.java) 按单请求标记在真实 INSERT 后、提交后确认及受理提交前暂停或抛错。`Gate` 保存持锁连接的 PostgreSQL PID，测试用 `pg_locks` 和 `pg_blocking_pids` 确认本用例的阻塞关系。等待有超时，夹具仅在测试类路径。丢失回执用例在真实提交后关闭客户端套接字，再 GET 状态，不重发 POST。
+
+成功管理 GET/POST、管理读取故障、下架后的目录和调用拒绝由同一次断言过的 HTTP 交互生成脱敏 REST Docs。`AuthDocumentation` 生成管理和目录片段，`InvocationDocumentation.documentText` 生成调用片段，AsciiDoc 首页引用这些示例。完整构建及最终 JAR 连接独立 PostgreSQL、可计数模拟上游的复验已通过；命令、环境和实际结果见原 Issue 和[开发日志](../../CHANGELOG.md)。这不代表生产部署已验收。

@@ -51,6 +51,9 @@ final class DraftModels {
 
     record PublishedVersion(UUID apiId, int versionNumber, UUID sourceDraftId, long sourceRevision,
                             PublishableContent configuration) { }
+    enum ApiStatus { PUBLISHED, UNPUBLISHED }
+    record AdminApiState(UUID apiId, String invocationPath, UUID sourceDraftId, long sourceRevision,
+                         int versionNumber, ApiStatus status) { }
     record EditableDraftDetail(DraftDetail draft, long revision) { }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

@@ -45,7 +45,8 @@ class InvocationAdmission {
                 var versions = jdbc.query("""
                         SELECT api_id, version_number, method, upstream_base_url, upstream_path,
                                input_fields_json, upstream_auth, timeout_seconds
-                        FROM api_config_version WHERE api_id = ? AND version_number = 1
+                        FROM api_config_version v WHERE api_id = ? AND version_number = 1
+                          AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id=v.api_id)
                         """, (row, index) -> published(row), apiId);
                 if (versions.isEmpty()) return new InvocationProblem(404, "INVOCATION_API_NOT_FOUND");
                 PublishedGet version = versions.getFirst();

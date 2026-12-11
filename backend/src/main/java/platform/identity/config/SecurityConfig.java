@@ -89,11 +89,12 @@ public class SecurityConfig {
                             delegate.handle(request, response, token);
                         }
 
-                        // Key 写入仅接受请求头，避免 CSRF 的表单回退提前消费待校验正文。
+                        // Key 写入和下架只接受请求头，保留完整正文供各路由验证。
                         @Override
                         public String resolveCsrfTokenValue(jakarta.servlet.http.HttpServletRequest request, CsrfToken token) {
                             String path = request.getServletPath();
-                            if (request.getMethod().equals("POST") && (path.equals("/api/keys") || path.startsWith("/api/keys/"))
+                            if (request.getMethod().equals("POST") && (path.equals("/api/keys") || path.startsWith("/api/keys/")
+                                    || path.startsWith("/api/admin/apis/") && path.endsWith("/unpublish"))
                                     && request.getHeader(token.getHeaderName()) == null) return null;
                             return delegate.resolveCsrfTokenValue(request, token);
                         }

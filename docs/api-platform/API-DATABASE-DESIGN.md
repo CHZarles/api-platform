@@ -1,6 +1,6 @@
 # API 配置数据库设计
 
-本页定义草稿和首次配置版本的数据字典、索引、迁移及事务。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
+本页定义草稿、首次配置版本和下架记录的数据字典、索引、迁移及事务。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
 
 <a id="首次保存的迁移与映射"></a>
 ## 草稿表
@@ -91,28 +91,30 @@
 <a id="目录读取计划"></a>
 ## 目录读取
 
-目录直接投影 `api_config_version`，没有独立目录表、API 主表、状态列或物化副本。目录读取不增加迁移、回填、索引或实体；V8 中已有的全部已提交版本可被目录读取，无须重新发布。部署目录后端须已有 V8，先更新后端再开放前端入口。既有 V8 来源冻结要求不变。
+目录直接投影 `api_config_version`，并排除下架记录，没有独立目录表、API 主表或物化副本。V8 中已有且未下架的已提交版本无须重新发布。当前后端依赖 V10 下架表；迁移及切换要求见[旧应用升级](#旧应用升级计划)。既有 V8 来源冻结要求不变。
 
-当前表只允许每个 API 的版本 `1`，每一行均是一次已提交的首次发布。尚无下架、归档或生效版本切换，因此目录条件使用 `version_number = 1`，不从草稿的 `status:DRAFT` 推断是否发布。将来支持其他版本或生命周期时，须同步修改目录选择规则，不能直接放开过滤后返回多个版本。
+当前表只允许每个 API 的版本 `1`，每一行均是一次已提交的首次发布。目录条件使用 `version_number = 1` 和[下架排除条件](#下架记录与可见性计划)，不从草稿的 `status:DRAFT` 推断是否发布。将来支持其他版本或生命周期时，须同步修改目录选择规则，不能直接放开过滤后返回多个版本。
 
 | 读取 | 投影与索引 |
 | --- | --- |
-| 首屏或下一页 | 只取 `api_id`、`name`，条件为版本 `1`，可带 `api_id > :after`，按 `api_id` 升序取 51 行。返回前 50 行，第 51 行仅用于决定游标，不读取示例或上游列。 |
-| 独立详情 | 以 `api_id = :apiId AND version_number = 1` 查询，只取 HTTP 文档白名单对应的列。复合主键保证至多一行。无记录返回未找到，不连接或查询 `api_draft`。 |
+| 首屏或下一页 | 只取 `api_id`、`name`，条件为尚未下架的版本 `1`，可带 `api_id > :after`，按 `api_id` 升序取 51 行。返回前 50 行，第 51 行仅用于决定游标，不读取示例或上游列。 |
+| 独立详情 | 按 `api_id = :apiId AND version_number = 1` 及下架排除条件查询，只取 HTTP 文档白名单对应的列。复合主键保证至多一行。无记录返回未找到，不连接或查询 `api_draft`。 |
 
 查询形状如下，`JdbcTemplate` 的 `?` 分别绑定列表游标 `after` 或详情编号 `apiId`，不拼接客户端输入。
 
 ```sql
 SELECT api_id, name
-FROM api_config_version
+FROM api_config_version v
 WHERE version_number = 1 AND api_id > ?
+  AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id = v.api_id)
 ORDER BY api_id
 LIMIT 51;
 
 SELECT api_id, version_number, name, description, method,
        input_fields_json, request_example, response_example
-FROM api_config_version
-WHERE api_id = ? AND version_number = 1;
+FROM api_config_version v
+WHERE api_id = ? AND version_number = 1
+  AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id = v.api_id);
 ```
 
 首屏省略 `api_id > :after`。既有主键 B-tree 的首列为 `api_id`，覆盖目录编号排序和范围查找；详情使用完整主键。本设计不新增搜索或名称排序索引。
@@ -121,4 +123,26 @@ WHERE api_id = ? AND version_number = 1;
 
 `input_fields_json` 在数据访问边界解码为完整字段列表，保留顺序和显式 `false`；解码失败、缺失必需成员或无效枚举不能补默认值后返回成功。将这类损坏数据归为读取失败，不重跑全量草稿校验。示例列直接复制文本，未提供的可选列仍为空。读取或事务结束失败均传播至目录的 `503 CATALOG_READ_FAILED`，不返回部分结果。
 
-发布提交前目录查询不可见该行，提交后新查询可见；已有版本不可变，详情不会混用不同修订。分页不持有跨请求事务，与并发发布交错时可重新从首页浏览。普通用户目录不调用管理服务的完整版本读取再删字段，而是从查询和返回对象两处限制字段。
+发布提交前目录查询不可见该行，提交后且未下架时新查询可见；已有版本不可变，详情不会混用不同修订。分页不持有跨请求事务，与并发发布交错时可重新从首页浏览。普通用户目录不调用管理服务的完整版本读取再删字段，而是从查询和返回对象两处限制字段。
+
+<a id="下架记录与可见性计划"></a>
+## 下架记录与可见性
+
+版本快照记录已发布配置，下架记录表示 API 已停止提供。本片只有版本 1，且下架是单向操作。只为已下架 API 插入记录，因此现有和新发布的版本默认可用，无须回填或更改首次发布事务。
+
+[Flyway V10](../../backend/src/main/resources/db/migration/V10__create_api_unpublication.sql) 新建空表 `api_unpublication`。`api_id uuid PRIMARY KEY` 让每个 API 至多有一条下架记录。`version_number integer NOT NULL DEFAULT 1 CHECK (version_number = 1)` 用于与 `api_id` 组成外键，引用 V8 已有的 `api_config_version(api_id, version_number) ON DELETE RESTRICT`。无需给版本表再添唯一索引。状态投影只需主键，不记录原因、操作者、时间戳或操作流水。以后若支持多版本，需要另行设计；本片不以版本号作为下架命令参数。
+
+管理 GET 在主库只读事务内从版本 1 按 API 编号查来源等元数据，`LEFT JOIN api_unpublication u ON u.api_id = v.api_id`，有版本时由 `u.api_id IS NOT NULL` 得到下架状态。查无版本才返回未找到。管理侧按来源读取完整版本、来源冻结检查和重复首次发布仍按 V8 的来源唯一键查**全部**版本，不使用目录条件。命中历史快照即返回原版本，不写下架表。
+
+下架的 `api-unpublish` 短事务复用主库事务管理器、`READ_COMMITTED` 和 5 秒超时。步骤如下。
+
+1. 在同一物理事务先 `ManagementAuthority.lockAndCheck(actor, expiresAt)`。锁内复核前不得按编号读状态，即使重复命令也如此。
+2. 用管理 GET 相同的单条投影取得版本及状态。没有版本就结束为未找到；已下架就返回读到的状态；仅对 `PUBLISHED` 执行 `INSERT INTO api_unpublication(api_id) VALUES (?)`。插入一行后以本次读取的版本元数据构造 `UNPUBLISHED` 回执。管理锁串行化所有此类写入。约束异常按写入失败处理。
+3. `TransactionTemplate.execute` 正常返回才交付预备结果。锁内身份拒绝按现有管理异常处理。回调中的数据库故障设置 `rollbackOnly`，待结束结果确认后答复。无法开启事务或确认回滚为 `API_UNPUBLISH_FAILED`；结束异常且提交或回滚未经确认时，未知结果优先于回调里的任何预备结果。[命令与恢复](API-HTTP-API.md#api-下架与状态读取计划)
+
+目录列表、目录详情及受理事务读取各自既有投影，以 `v` 表示 `api_config_version`，均在原版本 1 条件上增加 `NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id = v.api_id)`。列表在排序和 `LIMIT 51` 之前过滤，两页之间游标指向的 API 即使下架也能继续分页。目录的每条查询各用一个主库语句快照，不锁管理操作。下架提交前已经取到的旧文档可读完，提交后新查询不返回该编号。读取失败仍为各接口原有读取错误。
+
+<a id="旧应用升级计划"></a>
+### 旧应用升级
+
+保留 V1 至 V9 原文件。新表为空时，旧版本、草稿、Key 和 Cookie 全部沿用，无须重新发布。切换时先停止旧后端流量和实例，再由新应用迁移并提供服务。即使新表存在，V9 应用也会忽略其中的记录，不能与新后端混服或在下架发生后接回目录和调用流量。升级失败保持入口关闭，修正后以识别下架记录的版本继续。无需实现降级脚本、双写或恢复接口。[升级测试](API-CONFIGURATION-IMPLEMENTATION.md#下架验收夹具计划)

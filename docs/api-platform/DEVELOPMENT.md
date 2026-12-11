@@ -131,11 +131,15 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 ./mvnw -Dtest=ApiCatalogApiTests test
 ./mvnw -Dtest=ApiKeyApiTests,ApiKeyMaterialTests test
 ./mvnw -Dtest=ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests test
+./mvnw -Dtest=ApiUnpublicationApiTests test
+./mvnw -Dtest=LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart test
 ```
 
 HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言；`ApiKeyMaterialTests` 单独验证随机材料与摘要。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)、[草稿接口](API-HTTP-API.md)和[Key 接口](API-KEY-HTTP-API.md)为准。不得在日志、终端输出或请求附件中保存创建返回的完整 Key。
 
 调用测试用真实管理 HTTP 准备账号、版本和 Key，再以无 Cookie 客户端连接可计数模拟上游，验证原 JSON、资格变化、错误、总截止时间和撤销顺序。手工调用从目录 HTTP 详情读取 `invocationPath`，只携带 Bearer Key，不需要 Cookie 或 CSRF。请求与错误见[调用接口](INVOCATION-HTTP-API.md)，不要在命令行历史或日志中保留完整 Key。
+
+下架测试覆盖状态重读、目录及调用隐藏、锁顺序、在途请求、权限复核、回滚及回执丢失。V9 升级定向测试构建真实旧应用，迁移同一测试库并在下架后重启新应用。它需要 Docker 和上述完整 Git 历史；与原参数化旧 Cookie 回归分别运行。用例及故障注入范围见[下架验收夹具](API-CONFIGURATION-IMPLEMENTATION.md#下架验收夹具计划)。命令列出复验入口，实际执行结果见原 Issue 和[开发日志](../../CHANGELOG.md)。
 
 ## 接口示例
 
@@ -147,7 +151,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 迁移由 Flyway 在启动时执行，已执行的迁移文件不修改。需要变更表结构时新增迁移。[ADR-0008](adr/0008-flyway-migrations.md)
 
-当前代码包含 V1–V9。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订及配置版本见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。
+当前代码包含 V1 至 V10。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订、配置版本及下架记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。
 
 升级时按跨越的版本执行：
 
@@ -155,6 +159,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 - 从 V4 前升级：同样先停旧实例。旧应用不执行待改密限制，不能与新版本混用。[待改密迁移](IDENTITY-DATABASE-DESIGN.md#密码写入事务与待改密迁移)
 - 升级 V8：先更新后端，再更新前端；所有管理写入进入新后端。旧 V7 不检查来源冻结，不能在已形成版本后恢复写入。[发布迁移](API-DATABASE-DESIGN.md#首次发布)
 - 升级 V9：新后端新增空的 Key 表和索引，不回填账号、会话或 API 配置。先部署后端并确认迁移成功，再开放未来的 Key 网页；本轮没有 Key 网页。[Key 迁移](API-KEY-DATABASE-DESIGN.md#只读与部署)
+- 升级 V10：先停止旧后端流量及实例，再由新应用迁移并提供服务。旧 V9 忽略下架记录，不能混服，也不能在下架后接回目录或调用流量。升级失败时保持入口关闭，修正后继续使用支持下架的版本；不提供降级或恢复系统。[下架升级](API-DATABASE-DESIGN.md#旧应用升级计划)
 
 旧 Cookie 或旧响应兼容测试不代表可以混用新旧应用部署。
 

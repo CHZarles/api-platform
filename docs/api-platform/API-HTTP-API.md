@@ -191,6 +191,35 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 错误均沿用 `code`、`message`、`request_id` 和 `X-Request-ID`。配置问题只返回字段路径与修正提示。日志只记请求号、路由模板、操作者及来源编号、结果与耗时，省略上游地址、示例、Cookie、令牌和配置正文。身份恢复或 CSRF 刷新不触发任何写入。
 
+<a id="api-下架与状态读取计划"></a>
+## API 下架与状态读取
+
+管理员从首次发布回执取得 `apiId`。以下两个端点按该编号定位 API。管理侧仍可通过 `sourceDraftId` 读取来源和完整发布快照。现行首次发布的 GET、POST 回执都只表示该来源形成过版本；它们不能证明现在可调用。[已确认规则](API-DOMAIN-MODEL.md#下架规则已确认待实现)
+
+| 端点 | 成功结果 |
+| --- | --- |
+| `GET /api/admin/apis/{apiId}` | 正常管理员凭会话读取当前状态。无需 CSRF。返回 `200` 和下表对象。 |
+| `POST /api/admin/apis/{apiId}/unpublish` | 正常管理员凭会话和 CSRF 主动下架。首次及重复下架均在事务确认结束后返回 `200` 和同一形状的对象，`status` 为 `UNPUBLISHED`。 |
+
+| 必返成员 | 含义 |
+| --- | --- |
+| `apiId`, `invocationPath` | 请求的 API 编号及原相对路径 `/api/invoke/{apiId}`。下架后保留该路径用于核对。 |
+| `sourceDraftId`, `sourceRevision`, `versionNumber` | 首次发布的来源编号、来源修订和版本号（整数 `1`）。按 `GET /api/admin/api-drafts/{sourceDraftId}/publication` 查完整配置。 |
+| `status` | `PUBLISHED` 表示正在提供，`UNPUBLISHED` 表示已下架。草稿的 `status=DRAFT` 属于另一资源。 |
+
+两端点只接受小写规范 UUID v4 路径、无查询参数、空正文。无需 `Content-Type`。先经过既有会话、写请求 CSRF、待改密及管理员检查，再检查请求格式。成功与失败沿用 `Cache-Control: no-store` 和 `X-Request-ID`，错误使用 `code`、`message`、`request_id`。凭证、配置正文和提交值不进入错误或日志。[公共身份及 CSRF 拒绝顺序](IDENTITY-HTTP-API.md#错误及处理顺序)
+
+| 情况 | HTTP / code 与恢复 |
+| --- | --- |
+| 身份或权限拒绝 | 沿用 `401 AUTHENTICATION_REQUIRED` / `SESSION_EXPIRED`，`403 CSRF_TOKEN_INVALID` / `PASSWORD_CHANGE_REQUIRED` / `ADMIN_REQUIRED`。锁内失权或认证版本过期沿用 `401 AUTHENTICATION_REQUIRED`。会话或账号读取故障沿用原 `503`；身份或令牌恢复后只重读。 |
+| 路径编号、参数或正文错误 | `400 INVALID_REQUEST`。 |
+| 该编号没有已发布版本（包括仅存在同编号草稿） | 两端点均 `404 ADMIN_API_NOT_FOUND`。不以草稿编号代替 API 编号。 |
+| 无法开启写事务或已确认回滚 | `503 API_UNPUBLISH_FAILED`。说明本次命令未完成，其他管理员仍可能下架该 API。 |
+| 不能确认提交或回滚 | `503 API_UNPUBLISH_OUTCOME_UNKNOWN`。保留 `apiId`，只 GET 管理状态核对。断连、无效 `200`（含编号或状态不符）、未识别的写响应也按未知处理，不自动重发。 |
+| 管理 GET 查询或事务失败 | `503 ADMIN_API_READ_FAILED`。只重读；不能由失败、无效成功正文或非契约 404 推断状态。GET 成功仅说明读取时的状态，不证明由哪次命令变更。 |
+
+下架确认后，普通目录的新列表省略该编号，新详情与不存在时使用完全相同的 `404 CATALOG_API_NOT_FOUND` 文案和字段。管理状态只从管理端点返回。原调用地址的拒绝见[调用契约](INVOCATION-HTTP-API.md#下架后的调用计划)。
+
 <a id="目录阅读接口计划"></a>
 ## 目录阅读接口
 
@@ -200,8 +229,8 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 | 方法和路径 | 契约 |
 | --- | --- |
-| `GET /api/catalog` | 返回 `200 {"items":[…],"nextAfter":null}`。每项只有 `apiId`、`name`；只列已提交版本，按 API UUID 升序，最多 50 项。还有数据时 `nextAfter` 是本页最后一项的 API 编号，下次用 `?after={apiId}`。空目录返回空数组。 |
-| `GET /api/catalog/{apiId}` | 按平台 API 编号独立读取，返回下述详情，不依赖先读列表。不存在或仅有未发布草稿时统一返回 `404 CATALOG_API_NOT_FOUND`，不查询或区分草稿存在性。 |
+| `GET /api/catalog` | 返回 `200 {"items":[…],"nextAfter":null}`。每项只有 `apiId`、`name`；只列尚未下架的已提交版本，按 API UUID 升序，最多 50 项。还有数据时 `nextAfter` 是本页最后一项的 API 编号，下次用 `?after={apiId}`。空目录返回空数组。 |
+| `GET /api/catalog/{apiId}` | 按平台 API 编号独立读取，返回下述详情，不依赖先读列表。不存在、已下架或仅有未发布草稿时统一返回 `404 CATALOG_API_NOT_FOUND`，不查询或区分草稿存在性。 |
 
 `apiId` 与 `after` 均使用上文的小写规范 UUID v4 格式，但不是来源草稿编号。列表只接受一个非空 `after`，游标不要求对应记录存在；详情不接受查询参数。格式错误、多余或重复参数统一返回 `400 INVALID_REQUEST`。并发新增的 API 可能排在已读游标之前，用户可重新读取首页；各页不承诺跨请求的固定快照。
 

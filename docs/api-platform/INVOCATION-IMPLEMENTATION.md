@@ -48,15 +48,16 @@
 
 ## 受理事务与数据读取
 
-没有新增持久化对象，不需要 V10 或数据回填。V1–V9、Key 摘要和会话序列化保持不变；部署要求 V8、V9 已成功执行。依赖现有索引如下。
+调用模块不单独写入持久化对象。当前受理查询依赖 V10 的下架表，结构及升级见[下架记录与可见性](API-DATABASE-DESIGN.md#下架记录与可见性计划)。V1 至 V9、Key 摘要和会话序列化保持不变，无须数据回填。依赖索引及读取关系如下。
 
 | 数据关系 | 读取与用途 |
 | --- | --- |
 | `api_key.owner_id -> platform_user.id` | 用现有摘要唯一索引定位 Key，再检查 `revoked_at IS NULL` 和账号 `enabled`。不检查 role、must_change_password、auth_version 或网页登录期限。 |
 | `api_config_version(api_id, version_number)` | 用现有复合主键读取版本 `1` 的目标原点、路径、字段定义、生效超时和固定方法、认证方式。无需读取来源草稿、说明或示例。 |
+| `api_unpublication.api_id` | 用主键排除已下架 API，不改变已发布快照。完整可见性条件见[数据库设计](API-DATABASE-DESIGN.md#下架记录与可见性计划)。 |
 | `AdmittedCall` | 只存在本次请求内，绑定 Key、用户和实际配置版本，供本次响应及未来调用记录集成。后续任务不能改为根据结束时的配置反推版本。 |
 
-受理使用具名 `invocation-admit` 的 TransactionTemplate，READ_COMMITTED、5 秒超时，参加现有主数据源事务管理器。它取得 `pg_advisory_xact_lock(348345, 1)`，与当前禁用、启用、Key 撤销和发布使用相同顺序。事务不是只读模式，避免只读事务与数据库咨询锁的兼容问题。
+受理使用具名 `invocation-admit` 的 TransactionTemplate，READ_COMMITTED、5 秒超时，参加现有主数据源事务管理器。它取得 `pg_advisory_xact_lock(348345, 1)`，与当前禁用、启用、Key 撤销、发布和下架使用相同顺序。事务不是只读模式，避免只读事务与数据库咨询锁的兼容问题。
 
 ```sql
 SELECT k.id, k.owner_id
@@ -66,8 +67,9 @@ WHERE k.secret_digest = ? AND k.revoked_at IS NULL AND u.enabled;
 
 SELECT api_id, version_number, method, upstream_base_url, upstream_path,
        input_fields_json, upstream_auth, timeout_seconds
-FROM api_config_version
-WHERE api_id = ? AND version_number = 1;
+FROM api_config_version v
+WHERE api_id = ? AND version_number = 1
+  AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id = v.api_id);
 ```
 
 第一条只绑定本请求完整 Key 的 SHA-256 字节，查到即证明提交凭证的摘要与唯一验证材料一致。没有行即统一凭证拒绝；数据库异常不能当成没有行。不将摘要读取出来再做字符串比较，不用公开 Key 编号查询调用资格。
@@ -75,7 +77,7 @@ WHERE api_id = ? AND version_number = 1;
 受理顺序如下。
 
 1. 获取事务锁。等待超时或数据库故障返回读取失败，无上游请求。
-2. 在锁内查询有效 Key 与启用账号，再查询已提交版本。校验存储的 GET、NONE、目标 URI、超时范围、字段类型与名称唯一性；不补缺失默认值，不把坏快照当成未发布。
+2. 在锁内查询有效 Key 与启用账号，再查询尚未下架的已提交版本。校验存储的 GET、NONE、目标 URI、超时范围、字段类型与名称唯一性；不补缺失默认值，不把坏快照当成未发布。
 3. 按版本字段校验本请求输入。合法时构造不可变 AdmittedCall；任何拒绝都在本事务结束后返回。
 4. TransactionTemplate 正常返回后记为已受理。结束异常一律不启动上游，即使没有业务写入也不把回调里的预备成功当成最终受理。
 5. 释放锁和数据库连接后才开始网络请求。之后不重新检查网页身份或角色，也不因随后撤销、禁用而取消本次已受理调用。
@@ -152,6 +154,37 @@ sequenceDiagram
 
 禁用账号使用相同顺序。重置密码和角色变化仍撤销原网页会话，但不会让上述 Key 检查失败，不为它们增加调用暂停或恢复状态。
 
+<a id="受理与下架的时序计划"></a>
+## 受理与下架的时序
+
+`InvocationAdmission.admit` 取现有事务咨询锁 `(348345, 1)` 并验证 Key 与账号，再按[版本可见性条件](API-DATABASE-DESIGN.md#下架记录与可见性计划)读取版本 1。SQL 异常和事务结束异常沿用 `503 INVOCATION_READ_FAILED`。只有取得版本、通过输入校验且事务正常结束才交付 `AdmittedCall`。`UpstreamClient.execute` 仅使用该对象里的配置。
+
+```mermaid
+sequenceDiagram
+    participant Admin as 下架事务
+    participant DB as PostgreSQL
+    participant Call as 调用受理
+    participant Net as 上游
+    alt 下架先取得锁并提交
+        Admin->>DB: 复核权限，插入下架记录
+        Call->>DB: 等同一把事务锁
+        Admin->>DB: 提交，释放锁
+        DB-->>Call: 获锁，验证 Key，版本查询无可用行
+        Call->>DB: 结束事务
+        Note over Call: 返回原有 404，上游零请求
+    else 受理先取得锁且正常结束
+        Call->>DB: 复核 Key 和账号，取得可用版本 1
+        Call->>Call: 校验输入并绑定目标、超时与版本
+        Call->>DB: 正常结束，释放锁
+        Call->>Net: 发出已绑定的 GET
+        Admin->>DB: 取锁并下架，正常提交
+        Net-->>Call: 返回实际状态码与 JSON
+        Note over Call: 按本次绑定版本完成响应
+    end
+```
+
+第二种顺序也适用于下架恰好在受理完成与发送 GET 之间提交的情况。网络等待期间可以完成下架，之后到达的调用另开受理事务。同步点和上游计数见[下架验收夹具](API-CONFIGURATION-IMPLEMENTATION.md#下架验收夹具计划)。
+
 ## 验收数据与测试入口
 
 真实 HTTP [ApiInvocationApiTests](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java) 使用真实应用时钟、独立 Cookie 客户端和 Testcontainers PostgreSQL，通过现有 HTTP 接口准备发布与 Key，无生产模拟或直接 SQL 准备数据。原契约先观察到 401，再由实现通过相同的 200、原字节及上游断言，测试原文未改。
@@ -177,7 +210,7 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 2. 补 Key、账号、方法、输入及发布可见性拒绝，逐项断言零上游请求；补旧或待改密 Cookie 不干扰调用，Key 不可用于管理接口，Cookie 不可替代 Key。
 3. 补上游状态、来源头、大数原文、超时和断连测试；对重置连接、500 和客户端丢回执计数，证明没有自动重发。
 4. 用同步点分别证明撤销、禁用先提交时拒绝，受理先完成时在途继续；上游暂停期间撤销或禁用仍能提交。不要只用最终状态或 sleep 猜测先后。
-5. 目录详情契约增加 invocationPath，核对原字段、分页与权限未变。运行完整后端构建，保留旧 Cookie 与 V1–V9 迁移回归；正式 JAR 不含测试夹具，生成文档对秘密脱敏。
+5. 目录详情契约增加 invocationPath，核对原字段、分页与权限未变。运行完整后端构建，保留旧 Cookie 及 V1 至 V10 迁移回归；正式 JAR 不含测试夹具，生成文档对秘密脱敏。
 6. 最终 JAR 连接独立 PostgreSQL 与可计数模拟上游，通过 HTTP 完成发布、创建 Key、读取真实调用路径、成功调用及必要失败流程。可用命令行客户端完成，不依赖正式前端，不重复前端视觉验收。
 
 本片不验收调用记录、性能目标、平台级保护或生产部署。接口变更说明供独立前端接入使用；不修改当前网页布局或宣称网页已有调用入口。实际测试执行数和未覆盖场景见[开发日志](../../CHANGELOG.md)。

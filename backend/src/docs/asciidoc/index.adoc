@@ -310,6 +310,31 @@ include::{snippets}/draft-publish-outcome-unknown/http-response.adoc[]
 include::{snippets}/draft-already-published/http-request.adoc[]
 include::{snippets}/draft-already-published/http-response.adoc[]
 
+== 管理 API 状态与下架
+
+管理员按 API 编号读取当前服务状态。下架结果确认后返回原来源、修订、版本和调用路径。
+重复下架返回相同状态。下架保留首次发布快照，不会恢复目录或调用资格。
+
+include::{snippets}/admin-api-state/http-request.adoc[]
+include::{snippets}/admin-api-state/http-response.adoc[]
+include::{snippets}/api-unpublish/http-request.adoc[]
+include::{snippets}/api-unpublish/http-response.adoc[]
+
+提交确认丢失时，管理员通过 GET 核对当前状态。遇到 `ADMIN_API_READ_FAILED` 时可再次读取。
+
+include::{snippets}/admin-api-read-failed/http-request.adoc[]
+include::{snippets}/admin-api-read-failed/http-response.adoc[]
+
+普通用户重新读取已下架 API 的原目录地址时，会收到与不存在编号一致的 `CATALOG_API_NOT_FOUND`。
+
+include::{snippets}/catalog-unpublished/http-request.adoc[]
+include::{snippets}/catalog-unpublished/http-response.adoc[]
+
+有效 Key 再次请求原调用地址时，平台返回 `INVOCATION_API_NOT_FOUND`。
+
+include::{snippets}/invoke-unpublished/http-request.adoc[]
+include::{snippets}/invoke-unpublished/http-response.adoc[]
+
 == 阅读已发布 API 目录
 
 正常登录会话可读取目录，无需 API Key 或 CSRF 令牌。列表按 API UUID 升序，每页最多 50 项。

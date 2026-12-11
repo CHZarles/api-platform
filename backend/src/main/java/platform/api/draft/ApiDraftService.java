@@ -7,6 +7,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataAccessException;
@@ -38,6 +39,10 @@ class ApiDraftService {
     record InvalidContent(List<FieldError> errors) implements PublishResult { }
     record PublishRejected(PublishFailure failure) implements PublishResult { }
     record PublicationRead(boolean sourceExists, PublishedVersion version) { }
+    enum UnpublishFailure { NOT_FOUND, ROLLED_BACK, OUTCOME_UNKNOWN }
+    sealed interface UnpublishResult permits Unpublished, UnpublishRejected { }
+    record Unpublished(AdminApiState state) implements UnpublishResult { }
+    record UnpublishRejected(UnpublishFailure failure) implements UnpublishResult { }
     private final EntityManager entities;
     private final JdbcTemplate jdbc;
     private final ManagementAuthority authority;
@@ -46,6 +51,7 @@ class ApiDraftService {
     private final TransactionTemplate reads;
     private final TransactionTemplate updates;
     private final TransactionTemplate publications;
+    private final TransactionTemplate unpublications;
 
     // 主数据源上的 JDBC 权限检查与 JPA 插入共用同一物理事务。
     ApiDraftService(EntityManager entities, JdbcTemplate jdbc, ManagementAuthority authority,
@@ -69,6 +75,10 @@ class ApiDraftService {
         publications.setName("api-draft-publish");
         publications.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         publications.setTimeout(5);
+        unpublications = new TransactionTemplate(manager);
+        unpublications.setName("api-unpublish");
+        unpublications.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        unpublications.setTimeout(5);
     }
 
     // 只执行插入，事务完成后才把详情作为成功结果返回。
@@ -204,6 +214,49 @@ class ApiDraftService {
                     (row, index) -> new PublicationRead(true, row.getObject("api_id") == null ? null : version(row)), id);
             return results.isEmpty() ? new PublicationRead(false, null) : results.getFirst();
         });
+    }
+
+    // 管理状态投影与写事务内读取共用同一来源，故障不会伪装成缺失。
+    Optional<AdminApiState> findApiState(UUID id) {
+        return reads.execute(status -> findApiStateInTransaction(id));
+    }
+
+    // 管理锁内复核权限，再依据版本与稀疏记录产生幂等回执。
+    UnpublishResult unpublish(SessionPrincipal actor, Instant expiresAt, UUID id) {
+        try {
+            return unpublications.execute(status -> {
+                try {
+                    authority.lockAndCheck(actor, expiresAt);
+                    var current = findApiStateInTransaction(id);
+                    if (current.isEmpty()) return new UnpublishRejected(UnpublishFailure.NOT_FOUND);
+                    AdminApiState state = current.get();
+                    if (state.status() == ApiStatus.PUBLISHED) {
+                        jdbc.update("INSERT INTO api_unpublication (api_id) VALUES (?)", id);
+                        state = new AdminApiState(state.apiId(), state.invocationPath(), state.sourceDraftId(),
+                                state.sourceRevision(), state.versionNumber(), ApiStatus.UNPUBLISHED);
+                    }
+                    return new Unpublished(state);
+                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                    status.setRollbackOnly();
+                    return new UnpublishRejected(UnpublishFailure.ROLLED_BACK);
+                }
+            });
+        } catch (CannotCreateTransactionException | UnexpectedRollbackException failure) {
+            return new UnpublishRejected(UnpublishFailure.ROLLED_BACK);
+        } catch (TransactionException | DataAccessException | PersistenceException failure) {
+            return new UnpublishRejected(UnpublishFailure.OUTCOME_UNKNOWN);
+        }
+    }
+
+    // 单语句投影保证版本来源和当前状态来自同一主库快照。
+    private Optional<AdminApiState> findApiStateInTransaction(UUID id) {
+        return jdbc.query("SELECT v.api_id, v.source_draft_id, v.source_revision, v.version_number, u.api_id IS NOT NULL AS unpublished "
+                        + "FROM api_config_version v LEFT JOIN api_unpublication u ON u.api_id=v.api_id "
+                        + "WHERE v.api_id=? AND v.version_number=1",
+                (row, index) -> new AdminApiState(row.getObject("api_id", UUID.class), "/api/invoke/" + id,
+                        row.getObject("source_draft_id", UUID.class), row.getLong("source_revision"),
+                        row.getInt("version_number"), row.getBoolean("unpublished") ? ApiStatus.UNPUBLISHED : ApiStatus.PUBLISHED), id)
+                .stream().findFirst();
     }
 
     // 冻结判断只依赖来源唯一版本的存在。
