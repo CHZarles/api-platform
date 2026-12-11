@@ -352,6 +352,194 @@ class LegacySessionCompatibilityTests {
         }
     }
 
+    // 真实 V10 应用产生下架历史；升级与重启后先复验原 HTTP 行为，再核对主体结构。
+    @Test
+    void v10ApiIdentitySurvivesMigrationAndRestart() throws Exception {
+        var directory = buildBaseline("54cbed146ed114b9935c9e78d3937742c994b6b0");
+        var log = directory.resolve("application.log");
+        var upstream = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var calls = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        upstream.createContext("/", exchange -> {
+            calls.add(exchange.getRequestURI().getPath());
+            try (exchange) {
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, 2);
+                exchange.getResponseBody().write(new byte[]{'{', '}'});
+            }
+        });
+        upstream.start();
+        try (var admin = browser(); var alice = browser(); var raw = HttpClient.newHttpClient()) {
+            var drafts = new java.util.ArrayList<JsonNode>();
+            var versions = new java.util.ArrayList<JsonNode>();
+            var states = new java.util.ArrayList<JsonNode>();
+            var details = new java.util.ArrayList<JsonNode>();
+            var secrets = new java.util.ArrayList<String>();
+            String adminCookie, aliceCookie;
+            String origin = "http://127.0.0.1:" + upstream.getAddress().getPort();
+            Process old = launchBaseline(directory, log);
+            try {
+                int port = waitForPort(old, log);
+                assertThat(login(admin, port, "admin").statusCode()).isEqualTo(200);
+                assertThat(post(admin, port, "/api/admin/users", "POST", "application/json",
+                        "{\"username\":\"alice\",\"password\":\"" + PASSWORD + "\"}").statusCode()).isEqualTo(201);
+                assertThat(login(alice, port, "alice").statusCode()).isEqualTo(200);
+                adminCookie = cookie(admin);
+                aliceCookie = cookie(alice);
+                for (int index = 0; index < 2; index++) {
+                    var key = post(alice, port, "/api/keys", "POST", "application/json",
+                            "{\"id\":\"" + java.util.UUID.randomUUID() + "\"}");
+                    assertThat(key.statusCode()).isEqualTo(201);
+                    secrets.add(keyJson(key).get("secret").asText());
+                }
+                for (int index = 0; index < 4; index++) {
+                    String id = java.util.UUID.randomUUID().toString();
+                    String source = "/api/admin/api-drafts/" + id;
+                    var config = mapper.createObjectNode().put("id", id).put("name", "库存查询");
+                    if (index != 2) {
+                        config.put("method", "GET").put("upstreamBaseUrl", origin)
+                                .put("upstreamPath", "/stock-" + index).put("upstreamAuth", "NONE")
+                                .put("requestExample", "null")
+                                .put("responseExample", " { \"count\":9007199254740993 } ");
+                        config.set("inputFields", mapper.readTree(
+                                "[{\"name\":\"sku\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":true},"
+                                + "{\"name\":\"hint\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":false}]"));
+                        if (index == 1) config.put("timeoutSeconds", 30);
+                    }
+                    assertThat(post(admin, port, "/api/admin/api-drafts", "POST", "application/json",
+                            config.toString()).statusCode()).isEqualTo(201);
+                    int revision = 0;
+                    if (index == 0 || index == 3) {
+                        config.remove("id");
+                        config.put("revision", 0).put("description", "修订后的配置");
+                        var updated = post(admin, port, source, "PUT", "application/json", config.toString());
+                        assertThat(checkedJson(updated, 200).get("revision").asLong()).isEqualTo(1);
+                        revision = 1;
+                    }
+                    drafts.add(checkedJson(get(admin, port, source + "/edit", null), 200));
+                    assertThat(drafts.get(index).get("revision").asLong()).isEqualTo(revision);
+                    if (index >= 2) continue;
+                    var version = checkedJson(post(admin, port, source + "/publication", "POST", "application/json",
+                            "{\"revision\":" + revision + "}"), 200);
+                    assertThat(version.get("versionNumber").asInt()).isEqualTo(1);
+                    assertThat(version.get("sourceRevision").asLong()).isEqualTo(revision);
+                    assertThat(version.get("configuration").get("timeoutDefaulted").asBoolean()).isEqualTo(index == 0);
+                    versions.add(version);
+                    String api = version.get("apiId").asText();
+                    details.add(checkedJson(get(alice, port, "/api/catalog/" + api, null), 200));
+                    String management = "/api/admin/apis/" + api;
+                    if (index == 1) {
+                        assertThat(checkedJson(post(admin, port, management + "/unpublish", "POST", "application/json", ""),
+                                200).get("status").asText()).isEqualTo("UNPUBLISHED");
+                    }
+                    states.add(checkedJson(get(admin, port, management, null), 200));
+                    assertThat(states.get(index).get("status").asText())
+                            .isEqualTo(index == 0 ? "PUBLISHED" : "UNPUBLISHED");
+                }
+                assertThat(invokeStock(raw, port, details.getFirst(), secrets.getFirst()).statusCode()).isEqualTo(200);
+                assertThat(invokeStock(raw, port, details.get(1), secrets.getFirst()).statusCode()).isEqualTo(404);
+                assertThat(calls).containsExactly("/stock-0");
+            } finally {
+                old.destroy();
+                if (!old.waitFor(10, TimeUnit.SECONDS)) old.destroyForcibly().waitFor();
+            }
+            String newApi = null;
+            for (boolean restarted : List.of(false, true)) {
+                try (var app = new SpringApplicationBuilder(IdentityApplication.class).registerShutdownHook(false)
+                        .properties("server.port=0").run(arguments())) {
+                    int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+                    assertThat(get(raw, port, "/api/auth/me", adminCookie).statusCode()).isEqualTo(200);
+                    assertThat(get(raw, port, "/api/auth/me", aliceCookie).statusCode()).isEqualTo(200);
+                    for (var draft : drafts) {
+                        String source = "/api/admin/api-drafts/" + draft.get("draft").get("id").asText();
+                        assertThat(checkedJson(get(raw, port, source + "/edit", adminCookie), 200)).isEqualTo(draft);
+                    }
+                    for (int index = 0; index < versions.size(); index++) {
+                        var version = versions.get(index);
+                        String source = "/api/admin/api-drafts/" + version.get("sourceDraftId").asText();
+                        String api = version.get("apiId").asText();
+                        assertThat(checkedJson(get(raw, port, source + "/publication", adminCookie), 200)).isEqualTo(version);
+                        assertThat(checkedJson(post(admin, port, source + "/publication", "POST", "application/json",
+                                "{\"revision\":0}"), 200)).isEqualTo(version);
+                        assertThat(checkedJson(post(admin, port, source, "PUT", "application/json",
+                                "{\"revision\":0,\"name\":\"不能修改冻结来源\"}"), 409).get("code").asText())
+                                .isEqualTo("DRAFT_ALREADY_PUBLISHED");
+                        var expectedState = states.get(index).deepCopy();
+                        if (restarted && index == 0) ((tools.jackson.databind.node.ObjectNode) expectedState).put("status", "UNPUBLISHED");
+                        assertThat(checkedJson(get(raw, port, "/api/admin/apis/" + api, adminCookie), 200))
+                                .isEqualTo(expectedState);
+                        boolean hidden = restarted || index == 1;
+                        var catalog = get(raw, port, "/api/catalog/" + api, aliceCookie);
+                        if (hidden) {
+                            assertThat(checkedJson(catalog, 404).get("code").asText()).isEqualTo("CATALOG_API_NOT_FOUND");
+                        } else {
+                            assertThat(checkedJson(catalog, 200)).isEqualTo(details.get(index));
+                        }
+                        int before = calls.size();
+                        for (String secret : secrets) {
+                            var call = invokeStock(raw, port, details.get(index), secret);
+                            if (hidden) {
+                                assertThat(checkedJson(call, 404).get("code").asText()).isEqualTo("INVOCATION_API_NOT_FOUND");
+                                assertThat(call.headers().firstValue("X-API-Version")).isEmpty();
+                            } else {
+                                assertThat(call.statusCode()).isEqualTo(200);
+                                assertThat(call.headers().firstValue("X-API-ID")).contains(api);
+                                assertThat(call.headers().firstValue("X-API-Version")).contains("1");
+                            }
+                        }
+                        assertThat(calls.size() - before).isEqualTo(hidden ? 0 : 2);
+                    }
+                    String onlySource = "/api/admin/api-drafts/" + drafts.get(2).get("draft").get("id").asText();
+                    assertThat(checkedJson(get(raw, port, onlySource + "/publication", adminCookie), 404)
+                            .get("code").asText()).isEqualTo("DRAFT_NOT_PUBLISHED");
+                    assertThat(checkedJson(post(admin, port, onlySource + "/publication", "POST", "application/json",
+                            "{\"revision\":0}"), 422).get("code").asText()).isEqualTo("DRAFT_NOT_PUBLISHABLE");
+                    String editedSource = "/api/admin/api-drafts/" + drafts.get(3).get("draft").get("id").asText();
+                    if (!restarted) {
+                        assertThat(checkedJson(post(admin, port, editedSource + "/publication", "POST", "application/json",
+                                "{\"revision\":0}"), 409).get("code").asText()).isEqualTo("DRAFT_REVISION_CONFLICT");
+                        var published = checkedJson(post(admin, port, editedSource + "/publication", "POST",
+                                "application/json", "{\"revision\":1}"), 200);
+                        newApi = published.get("apiId").asText();
+                        assertThat(published.get("versionNumber").asInt()).isEqualTo(1);
+                        assertThat(published.get("sourceRevision").asLong()).isEqualTo(1);
+                        assertThat(checkedJson(post(admin, port, "/api/admin/apis/" + versions.getFirst().get("apiId").asText()
+                                + "/unpublish", "POST", "application/json", ""), 200).get("status").asText())
+                                .isEqualTo("UNPUBLISHED");
+                    } else {
+                        var published = checkedJson(get(raw, port, editedSource + "/publication", adminCookie), 200);
+                        assertThat(published.get("apiId").asText()).isEqualTo(newApi);
+                        assertThat(published.get("versionNumber").asInt()).isEqualTo(1);
+                        var detail = checkedJson(get(raw, port, "/api/catalog/" + newApi, aliceCookie), 200);
+                        assertThat(invokeStock(raw, port, detail, secrets.getFirst()).statusCode()).isEqualTo(200);
+                        var jdbc = app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+                        // 仅在 HTTP 回归全部完成后检查新结构；V10 基线应在此断言失败。
+                        assertThat(jdbc.queryForObject("SELECT to_regclass('public.platform_api') IS NOT NULL", Boolean.class))
+                                .as("foundation schema contains platform_api").isTrue();
+                        assertThat(jdbc.queryForObject("SELECT to_regclass('public.api_unpublication') IS NULL", Boolean.class))
+                                .as("legacy sparse state is no longer authoritative").isTrue();
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(3L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api WHERE status='UNPUBLISHED'", Long.class))
+                                .isEqualTo(2L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(3L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api a LEFT JOIN api_config_version v "
+                                + "ON v.api_id=a.api_id AND v.version_number=a.current_version_number WHERE v.api_id IS NULL", Long.class))
+                                .isZero();
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version v LEFT JOIN platform_api a "
+                                + "ON a.api_id=v.api_id WHERE a.api_id IS NULL", Long.class)).isZero();
+                    }
+                }
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    // 先核对 HTTP 状态，再解析契约对象；不把错误正文当成功回执。
+    private JsonNode checkedJson(HttpResponse<String> response, int status) {
+        assertThat(response.statusCode()).isEqualTo(status);
+        return mapper.readTree(response.body());
+    }
+
     // 只使用 V9 保存的相对调用地址与原始 Key，普通用户 Cookie 不参与受理。
     private HttpResponse<String> invokeStock(HttpClient client, int port, JsonNode oldDetail, String secret) throws Exception {
         var path = oldDetail.get("invocationPath").asText() + "?sku=A1";
