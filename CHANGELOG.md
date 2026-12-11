@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026-12-11
 
 - Rebuild the console pages on one header primitive and one section rhythm. Add `components/PageHeader` (small step label, optional primary title, meta badges, description, right-aligned actions) and use it on the catalog, the drafts workspace and user management instead of each page inventing its own header row.
 
@@ -17,12 +17,12 @@
   No backend, contract, session or CSRF behaviour changes; all uncertain-write, revision and identity-recovery paths are untouched. Not deployed.
   Verification (2026-12-11): `npx tsc --noEmit`, the production build and all 329 frontend tests in 8 files pass. All 30 Chromium scenarios pass in 49 s against the real backend proxy at `127.0.0.1:18080`. Screenshots of the catalog list, catalog document, draft list, draft detail, new-draft form and user management were captured at 1440 px and 390 px and visually inspected, with zero horizontal overflow. The sticky save bar was measured with the form extended past the viewport: the button held the same viewport position at scroll offsets 520 and 1200 on both widths.
 
-## 2026-12-11
-
 - Implement the Issue #5 backend unpublishing slice. Add V10's sparse unpublication marker, administrative state reads and idempotent unpublishing under the existing management lock. Catalog and admission queries exclude unpublished IDs without changing immutable publication snapshots. In-flight calls keep their admitted version. Repeated first publication cannot restore availability. Reuse existing authorization, CSRF and transaction-result handling, and add structured state/outcome logs without credentials or request bodies.
   Verification: the original D-A1 real HTTP contract failed on unchanged production, expecting 200 and receiving 401 for the missing administrative state endpoint. Final focused verification passes nine unpublishing tests plus the named real V9 upgrade/restart test. Final `./mvnw -B clean verify` passes 307 tests across 17 suites with zero failures, errors or skips on Java 21.0.11, Maven Wrapper 3.9.16, OrbStack Docker 29.8.2 and Testcontainers PostgreSQL 16.16. All 108 frozen source/build inputs match after the run. The existing Surefire shutdown timeout warning also occurs in the passing baseline; this run exits 0 and packages successfully. Independent GPT-6.2 review found a missing outcome log, now added, and response assertions were strengthened. The final suite covers header-only CSRF, forbidden form bodies, exact advisory-lock ordering, rollback, unknown commit and a lost HTTP receipt. Evidence is local at `/tmp/api-unpublish-backend/`.
   Packaged acceptance: the final JAR runs against isolated PostgreSQL and a counted mock HTTP upstream. Real HTTP publication, Key creation, successful invocation, unpublishing, repeated commands, hidden catalog/detail/invocation, unchanged same-name peer and repeated first publication all pass. Restarting the same JAR and database preserves sessions, Key usability, history and unpublication. Four expected calls reach upstream with no forwarded credentials; hidden API requests add none. Served documentation matches the JAR, V1–V10 are packaged and test fixtures are absent. JAR SHA-256 is `490b99c572c3b9ca49e48cc5591038d30f6c0e92293652eb9c786733142d6389`.
   Delivery: branch `issue-5-unpublish`, based on `f458abf`; commit and PR status are tracked in Issue #5. V1–V9 and the official frontend are unchanged. Stop old backend instances before upgrading; V9 does not enforce unpublication. No merge or production deployment; Issue #5 remains open. Re-publication, restoration, archiving and call records remain outside this slice.
+
+- Remove the read-only footnote under the sidebar navigation. The account block is now the last element of the desktop sidebar, matching the mobile drawer, so the navigation ends on the signed-in user instead of on explanatory copy. Verification (2026-12-11): `npx tsc --noEmit` and all 329 frontend tests in 8 files pass. Not deployed.
 
 ## 2026-12-10
 
