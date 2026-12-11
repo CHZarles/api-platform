@@ -2,6 +2,8 @@
 
 ## 2026-12-11
 
+- Detail the proposed API identity foundation (Issue #35): a non-null composite current-version reference, one authoritative lifecycle state, transactional V10 data migration, short management/admission transactions and unchanged V1 HTTP contract. Specify the upgrade, rollback, strict-client compatibility and concurrency test plan; defer public multi-version decisions to their own contract task. Documentation only; no code, migration, executable test or dependency changes. No runtime validation or migration performed.
+
 - Record the confirmed API identity and publication lifecycle design (ADR-0022, Issue #33). Preserve first-publication identity and immutable receipts; define a shared working draft, lifecycle-gated publication, version selection and compatibility boundaries for future implementation. Documentation only; no runtime tests or migration executed.
 
 - Remediate the Vitest development-toolchain security advisories (FE-S001, #30). Pin Vitest and its companion packages to 4.1.12 and refresh only the related development dependencies in the npm lockfile; production dependencies, application code and existing test assertions remain unchanged. Use a temporary npm 11.21.2 resolver to work around npm 10 Arborist's peer-resolution crash while retaining the project's Node.js 22 and npm 10.9.8 installation baseline.
