@@ -2,6 +2,8 @@
 
 ## 2026-12-11
 
+- Record the confirmed API identity and publication lifecycle design (ADR-0022, Issue #33). Preserve first-publication identity and immutable receipts; define a shared working draft, lifecycle-gated publication, version selection and compatibility boundaries for future implementation. Documentation only; no runtime tests or migration executed.
+
 - Establish Frontend Standards v1.0 and the official frontend roadmap. Preserve the existing frontend collaboration rules; add scoped product, design, UI/UX, architecture, engineering and testing standards, plus milestone targets and issue-planning references. Planned tooling and features remain distinct from implemented capabilities.
   Verification: original frontend agent rules and confirmed documents preserved; prepared archive, Markdown reference and whitespace checks completed. No application, dependency, contract or executable test changes; runtime tests not run. Delivery: Issue #27 (FE-I001).
 
