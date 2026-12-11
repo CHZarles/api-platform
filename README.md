@@ -37,7 +37,7 @@ cd frontend && npm ci && npm run dev
 | 你要做什么 | 阅读入口 |
 | --- | --- |
 | 前后端对接、确认字段和错误行为 | [API 契约入口](docs/api-platform/API-CONTRACTS.md) |
-| 使用管理页面或阅读 API 文档 | [用户操作指南](docs/api-platform/USER-GUIDE.md) |
+| 对照后端历史验证页面复验流程 | [后端验证客户端操作指南](docs/api-platform/USER-GUIDE.md)，不是正式前端用户手册 |
 | 启动、测试或修改项目 | [开发指南](docs/api-platform/DEVELOPMENT.md) |
 | 理解业务规则与后续范围 | [产品范围](docs/api-platform/PRODUCT-SCOPE.md) · [术语表](docs/api-platform/GLOSSARY.md) |
 | 使用或修改 GET API 调用 | [已确认规则](docs/api-platform/PRODUCT-SCOPE.md#首个-get-api-调用的需求分析) · [调用 HTTP 接口](docs/api-platform/INVOCATION-HTTP-API.md) |
@@ -63,7 +63,7 @@ cd frontend && npm ci && npm run dev
 <a id="网页授予和撤销管理员角色"></a>
 <a id="网页重置密码与强制改密"></a>
 
-原 README 中的页面操作已移至[用户操作指南](docs/api-platform/USER-GUIDE.md)；环境准备见[本地启动](docs/api-platform/DEVELOPMENT.md#本地启动)。
+原 README 中的历史页面操作见[后端验证客户端操作指南](docs/api-platform/USER-GUIDE.md)，不保证与当前正式前端一致；环境准备见[本地启动](docs/api-platform/DEVELOPMENT.md#本地启动)。
 
 <a id="从需求到交付"></a>
 <a id="文档治理"></a>

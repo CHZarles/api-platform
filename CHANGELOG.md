@@ -2,6 +2,15 @@
 
 ## 2026-12-11
 
+- Resolve remaining contract-boundary inconsistencies. State the complete public Key format in the HTTP reference, point invocation callers there, and clarify that secret cleanup applies to the official frontend as well as verification fixtures. Remove hash and request-generation choices from shared Key recovery rules. Distinguish independent component verification from cross-end workflow acceptance.
+  Verification: compare the public format with Key generation and verification code; local Markdown links, historical anchors and whitespace checks pass. Documentation only; no application changes or runtime tests.
+
+- Separate shared catalog recovery semantics from backend verification-client routing and component choices. Keep observable identity, error and stale-result handling in the HTTP contract; retain fixture-specific details in the implementation design. Relabel the historical page guide and its navigation so it is not presented as the official frontend user manual.
+  Verification: local Markdown links, historical anchors and `git diff --check` pass. Documentation only; no application, API behavior or executable test changes, and no runtime tests were run.
+
+- Clarify the shared client-side API Key secret lifecycle. Keep the confirmed display, storage, cleanup and stale-response isolation requirements in the HTTP contract, and limit backend-only page requirements to UI implementation details. This preserves K-A6 without prescribing official frontend components or routes.
+  Verification: compare the contract with K-A2 and K-A6; local Markdown links, anchors and `git diff --check` pass. Documentation only; no application or executable test changes, and no runtime tests were run.
+
 - Clean up documentation for the implemented backend. Correct stale Key, invocation and unpublication status, including the glossary's invocation status and `CatalogDetail.invocationPath`. Organize product requirements by behavior, replace completed implementation plans with current components and test entry points, and mark implemented ADR decisions. Remove repeated requirements, design and RED-stage history while retaining final delivery evidence, migration requirements and verification limits. Keep acceptance IDs, business decisions, historical anchors and backend verification-client requirements. Add a behavior-to-test lookup for focused backend checks. Official frontend delivery remains independently tracked.
   Verification: local Markdown links and anchors, preserved product anchors, documented test selectors and whitespace checks pass. Existing Mermaid diagrams are unchanged. Documentation only; no source, migration or executable test changes, and no runtime tests were run.
 

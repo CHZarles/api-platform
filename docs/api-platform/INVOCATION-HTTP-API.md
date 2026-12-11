@@ -6,7 +6,7 @@
 
 `GET /api/invoke/{apiId}` 调用尚未下架的已发布版本。`apiId` 使用现有小写规范 UUID v4。调用地址不包含版本号；本片按编号选择已提交的版本 `1`，具体绑定点见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
 
-请求必须携带一个 `Authorization: Bearer <完整 Key>`。认证方案名不区分大小写，方案与凭证间允许 HTTP 空格分隔；凭证本身不可带空白、逗号或多余材料。拒绝重复 Authorization 头、多个凭证和非规范 Key。凭证须符合[既有格式](API-KEY-DATABASE-DESIGN.md#凭证材料)，包括 Base64url 解码与重新编码的一致性。公开编号不能代替秘密。
+请求必须携带一个 `Authorization: Bearer <完整 Key>`。认证方案名不区分大小写，方案与凭证间允许 HTTP 空格分隔；凭证本身不可带空白、逗号或多余材料。拒绝重复 Authorization 头、多个凭证和非规范 Key。凭证须符合[完整 Key 格式](API-KEY-HTTP-API.md#完整-key-格式)，包括 Base64url 解码与重新编码的一致性。公开编号不能代替秘密。
 
 不从查询参数、Cookie、正文或其他头获取调用凭证，不接受网页登录身份作为替代。即使附带已过期、待改密或无法读取的网页登录 Cookie，也只依据 Key 与当前账号启用状态判断调用资格；不加载或撤销该网页会话，不签发会话 Cookie。管理员可用普通用户时期创建且未撤销的 Key 调用，个人 Key 管理端点仍保持原权限。
 
