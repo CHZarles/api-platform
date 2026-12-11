@@ -55,8 +55,7 @@ class ApiDraftApiTests {
     @BeforeEach
     void resetClock() {
         clock.setInstant(AuthApiTests.TEST_NOW);
-        jdbc.update("DELETE FROM api_config_version");
-        jdbc.update("DELETE FROM api_draft");
+        jdbc.execute("TRUNCATE platform_api, api_config_version, api_draft");
     }
 
     // 完整草稿首次发布后，独立管理员会话读取同一版本及全部生效配置。
@@ -204,7 +203,8 @@ class ApiDraftApiTests {
 
     // 真实插入后回滚、提交确认丢失和读取失败分别保持可核对的结果。
     @ParameterizedTest
-    @ValueSource(strings = {"begin", "locked-read", "draft-publish-after-write", "commit"})
+    @ValueSource(strings = {"begin", "locked-read", "draft-publish-after-identity", "draft-publish-after-write",
+            "draft-publish-after-reference-check", "commit"})
     void distinguishesPublicationRollbackUnknownAndReadFailure(String fault) throws Exception {
         try (var admin = new Browser()) {
             admin.login("admin");
@@ -216,6 +216,10 @@ class ApiDraftApiTests {
             assertProblem(response, 503, committed ? "DRAFT_PUBLISH_OUTCOME_UNKNOWN" : "DRAFT_PUBLISH_FAILED");
             AuthDocumentation.documentDraft(committed ? "draft-publish-outcome-unknown" : "draft-publish-failed", response, admin.cookie(), "{\"revision\":0}", mapper);
             assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(committed ? 1 : 0);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(committed ? 1 : 0);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api a JOIN api_config_version v "
+                    + "ON v.api_id=a.api_id AND v.version_number=a.current_version_number", Long.class))
+                    .isEqualTo(committed ? 1 : 0);
             var read = admin.get(path);
             if (committed) {
                 assertThat(read.statusCode()).isEqualTo(200);
@@ -227,6 +231,10 @@ class ApiDraftApiTests {
                 assertProblem(admin.get(path), 503, "DRAFT_PUBLICATION_READ_FAILED");
             } else assertProblem(read, 404, "DRAFT_NOT_PUBLISHED");
             assertThat(mapper.readTree(admin.get(PATH + "/" + id + "/edit").body())).isEqualTo(baseline);
+            if (!committed) {
+                assertThat(admin.write(PATH + "/" + id, "PUT", completeContent().put("revision", 0).toString()).statusCode())
+                        .isEqualTo(200);
+            }
         }
     }
 
@@ -260,10 +268,12 @@ class ApiDraftApiTests {
             assertThat(secondResult.statusCode()).isEqualTo(200);
             assertThat(mapper.readTree(secondResult.body())).isEqualTo(mapper.readTree(firstResult.body()));
             assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(1);
             String other = createCompleteDraft(first);
             var otherResult = first.write(PATH + "/" + other + "/publication", "POST", "{\"revision\":0}");
             assertThat(otherResult.statusCode()).isEqualTo(200);
             assertThat(mapper.readTree(otherResult.body()).path("apiId")).isNotEqualTo(mapper.readTree(firstResult.body()).path("apiId"));
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(2);
         }
     }
 

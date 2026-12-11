@@ -10,7 +10,7 @@
 <a id="记录与编号选择"></a>
 ## 数据与编号
 
-`api_draft` 保存一份完整草稿，字段定义编码为有序 JSON 文本，两个示例保留源文本。内部修订控制整体修改。`api_config_version` 保存首次发布的不可变快照，来源唯一约束保证同一来源只有一个首次版本。当前没有 API 主表或生效版本指针。
+`api_draft` 保存一份完整草稿，字段定义编码为有序 JSON 文本，两个示例保留源文本。内部修订控制整体修改。`api_config_version` 保存首次发布的不可变快照，来源唯一约束保证同一来源只有一个首次版本。V11 的 `platform_api` 持有稳定编号、当前版本指针及唯一生命周期状态；仍只允许 V1，不新增草稿或版本管理端点。
 
 浏览器用 `crypto.randomUUID()` 分配创建编号。发送前先保留该编号的核对地址，回执丢失后可直接读取，不需要另存操作号，也不依赖名称定位。服务端只插入该编号，不使用 JPA `merge` 覆盖已有记录。
 
@@ -122,7 +122,7 @@ sequenceDiagram
 <a id="前端组件"></a>
 ### 发布接线
 
-`publish` 在管理锁内先查已有版本，未命中才读取草稿、比较修订并调用 `forPublication`。通过后插入快照，使用同一组值构造 `PublishedVersion`。`findPublication` 用一次主库 LEFT JOIN 区分来源不存在、尚未见版本和已提交版本，只解码版本列，不重算默认值。写入次序与冻结保护见[发布事务](API-DATABASE-DESIGN.md#事务与可见性)。
+`publish` 在管理锁内先查已有版本，未命中才读取草稿、比较修订并调用 `forPublication`。通过后在同一事务插入主体和 V1 快照，各写入一行并检查延迟引用，使用同一组值构造 `PublishedVersion`。`findPublication` 用一次主库 LEFT JOIN 区分来源不存在、尚未见版本和已提交版本，只解码版本列，不重算默认值。写入次序与冻结保护见[发布事务](API-DATABASE-DESIGN.md#事务与可见性)。
 
 前端 `publishDraft` 只发送基线修订。`getPublication` 用于页面状态、回执未知核对和结果页刷新。两者经同一快照解析器校验来源、版本号、完整配置及超时标记；写回执无效进入未知核对，读回执无效进入读取失败。
 
@@ -155,7 +155,7 @@ sequenceDiagram
         API->>DB: 读取草稿配置和修订
         API->>API: 检查修订与发布门槛
         opt 检查通过
-            API->>DB: 插入唯一版本快照
+            API->>DB: 插入主体、唯一 V1 快照并检查复合引用
         end
     end
     API->>DB: 结束事务并释放锁
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ### 方案与数据结构
 
-目录直接投影已提交配置版本，不维护副本。查询和响应均限制字段，避免泄露管理配置。
+目录按主体 PUBLISHED 和当前版本复合引用投影已提交配置，不维护副本。查询和响应均限制字段，避免泄露管理配置。
 
 `platform.api.catalog` 承担目录读取，不依赖 `platform.api.draft` 的管理模型。后端数据类型如下。
 
@@ -351,8 +351,8 @@ sequenceDiagram
 | `DraftModels.AdminApiState(UUID apiId, String invocationPath, UUID sourceDraftId, long sourceRevision, int versionNumber, ApiStatus status)` | 表示一个已形成版本的 API。`ApiStatus` 取 `PUBLISHED` 或 `UNPUBLISHED`。相对路径从 API 编号派生。完整版本继续使用 `PublishedVersion`。 |
 | `ApiDraftController.apiState(String id, HttpServletRequest request, SessionPrincipal actor)`、`unpublish(String id, HttpServletRequest request, SessionPrincipal actor)` | 映射管理 GET 和 POST，`validStateRequest` 复用 `DraftValidation.isId`，拒绝查询参数和非空正文，至多读取一个字节。控制器已在 `ManagementFailureHandler` 的适用范围内。`ApiAccessDeniedHandler` 为 `/api/admin/apis/**` 使用 API 管理文案，保留原 `ADMIN_REQUIRED` 码。`logApiState` 只记录请求号、路由模板、身份及 API 编号、结果和耗时。 |
 | `ApiDraftService.findApiState(UUID id): Optional<AdminApiState>` | 在现有只读模板执行管理投影。私有 `findApiStateInTransaction(UUID id)` 也供写事务调用，使锁内读取参加该事务。只有查询成功且无版本才返回 empty。 |
-| `ApiDraftService.unpublish(SessionPrincipal actor, Instant expiresAt, UUID id): UnpublishResult` | 负责锁内权限、读取、条件插入和事务结束分类。`Unpublished(AdminApiState state)` 与 `UnpublishRejected(UnpublishFailure failure)` 表示结果，失败枚举为 `NOT_FOUND`、`ROLLED_BACK`、`OUTCOME_UNKNOWN`。权限拒绝沿用原异常处理器。 |
-| `ApiCatalogService.list(UUID after)`、`find(UUID apiId)` 及 `InvocationAdmission.admit(KeyDigest, UUID, List<QueryValue>)` | 对版本查询增加同一个排除下架记录的条件，每个读取者保留原投影。调用端保持[受理与网络请求的顺序](INVOCATION-IMPLEMENTATION.md#受理与下架的时序计划)。 |
+| `ApiDraftService.unpublish(SessionPrincipal actor, Instant expiresAt, UUID id): UnpublishResult` | 负责锁内权限、读取、条件状态 UPDATE 和事务结束分类。`Unpublished(AdminApiState state)` 与 `UnpublishRejected(UnpublishFailure failure)` 表示结果，失败枚举为 `NOT_FOUND`、`ROLLED_BACK`、`OUTCOME_UNKNOWN`。权限拒绝沿用原异常处理器。 |
+| `ApiCatalogService.list(UUID after)`、`find(UUID apiId)` 及 `InvocationAdmission.admit(KeyDigest, UUID, List<QueryValue>)` | 以同一主体状态及当前版本复合 join 读取，每个读取者保留原投影。调用端保持[受理与网络请求的顺序](INVOCATION-IMPLEMENTATION.md#受理与下架的时序计划)。 |
 
 ```mermaid
 sequenceDiagram
@@ -363,9 +363,9 @@ sequenceDiagram
     Admin->>API: 以管理会话和 CSRF 请求下架
     API->>Service: unpublish(actor, expiresAt, apiId)
     Service->>DB: 开启事务，取得现有管理锁并复核权限
-    Service->>DB: 按 API 编号读取版本元数据及下架记录
+    Service->>DB: 按 API 编号读取主体状态及当前版本元数据
     opt 有版本且尚在提供
-        Service->>DB: 插入下架记录
+        Service->>DB: 条件更新主体为 UNPUBLISHED
     end
     Service->>DB: 结束事务
     alt 确认提交且读到版本
@@ -391,21 +391,21 @@ sequenceDiagram
 | D-A1 · `anotherAdministratorReadsUnpublishedStateAndOriginalVersion` | 比较下架前后的编号、路径、来源修订和版本号，第二位管理员读取相同状态，原完整快照不变。 |
 | D-A2、D-A3、D-A9 · `unpublishingHidesCatalogAndInvocationWithoutChangingOtherApisOrHistory` | A 的目录及调用拒绝与不存在编号相同。B 保持可读可调，Key 不变。重复首次发布返回原快照，来源冻结且只有原版本，不能恢复 A。也覆盖下架回滚后可继续调用和版本读取故障不请求上游。 |
 | D-A2 · `catalogPaginationCountsOnlyVisibleApisAfterUnpublish` | 通过 HTTP 发布 52 项，隐藏排序首项后首页仍有 50 个可见项，游标取末项，下一页只有 1 项。 |
-| D-A4 · `admissionAndUnpublishSerializeAtTheManagementLock` | 分别暂停下架 INSERT 后和受理提交前，确认竞争事务真实等锁。下架先提交时上游零请求；受理先结束时按原绑定版本完成一次调用。 |
+| D-A4 · `admissionAndUnpublishSerializeAtTheManagementLock` | 分别暂停下架 UPDATE 后和受理提交前，确认竞争事务真实等锁。下架先提交时上游零请求；受理先结束时按原绑定版本完成一次调用。 |
 | D-A5 · `unpublishCompletesWhileAnAdmittedUpstreamResponseIsPaused` | 上游已接收请求并暂停响应时，下架及状态 GET 仍完成，新调用拒绝。释放后原调用透传 `409`、原 JSON 和原版本头，上游总计一次。 |
 | D-A6 · `concurrentUnpublishIsIdempotentAndRechecksTheWaitingAdministrator` | 两名管理员并发及重复下架返回同一对象，数据库仅一行。重复命令在取锁前失权仍被拒绝。 |
 | D-A7 · `oldOrRestrictedAdministratorIdentitiesCannotUnpublish` 及主流程、故障用例 | 覆盖匿名、普通用户、撤权及禁用旧会话、待改密管理员、缺失或错误形式 CSRF、非法请求和无目标编号。仅有草稿的编号仍未发布。 |
-| D-A8 · `rollbackAndUnknownCommitRequireReadingCurrentState`、`readsCommittedStateAfterLosingTheHttpReceipt` | 真实 INSERT 后故障回滚保留原状态。提交确认异常和客户端丢失回执后只 GET 核对；管理读取故障返回读取失败，不推断状态。 |
+| D-A8 · `rollbackAndUnknownCommitRequireReadingCurrentState`、`readsCommittedStateAfterLosingTheHttpReceipt` | 真实 UPDATE 后故障回滚保留原状态。提交确认异常和客户端丢失回执后只 GET 核对；管理读取故障返回读取失败，不推断状态。 |
 
-升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行 V10。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
+升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行后续迁移（当前包括 V10 和 V11）。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
 
-[ApiUnpublicationTestFaults](../../backend/src/test/java/platform/identity/ApiUnpublicationTestFaults.java) 按单请求标记在真实 INSERT 后、提交后确认及受理提交前暂停或抛错。`Gate` 保存持锁连接的 PostgreSQL PID，测试用 `pg_locks` 和 `pg_blocking_pids` 确认本用例的阻塞关系。等待有超时，夹具仅在测试类路径。丢失回执用例在真实提交后关闭客户端套接字，再 GET 状态，不重发 POST。
+[ApiUnpublicationTestFaults](../../backend/src/test/java/platform/identity/ApiUnpublicationTestFaults.java) 按单请求标记在真实状态 UPDATE 后、提交后确认及受理提交前暂停或抛错。`Gate` 保存持锁连接的 PostgreSQL PID，测试用 `pg_locks` 和 `pg_blocking_pids` 确认本用例的阻塞关系。等待有超时，夹具仅在测试类路径。丢失回执用例在真实提交后关闭客户端套接字，再 GET 状态，不重发 POST。
 
-成功管理 GET/POST、管理读取故障、下架后的目录和调用拒绝由同一次断言过的 HTTP 交互生成脱敏 REST Docs。`AuthDocumentation` 生成管理和目录片段，`InvocationDocumentation.documentText` 生成调用片段，AsciiDoc 首页引用这些示例。完整构建及最终 JAR 连接独立 PostgreSQL、可计数模拟上游的复验已通过；命令、环境和实际结果见原 Issue 和[开发日志](../../CHANGELOG.md)。这不代表生产部署已验收。
+成功管理 GET/POST、管理读取故障、下架后的目录和调用拒绝由同一次断言过的 HTTP 交互生成脱敏 REST Docs。`AuthDocumentation` 生成管理和目录片段，`InvocationDocumentation.documentText` 生成调用片段，AsciiDoc 首页引用这些示例。历史 V10 交付的完整构建与独立 JAR 复验见[开发日志](../../CHANGELOG.md)；V11 交付证据单独记录，不沿用旧结果。这不代表生产部署已验收。
 
 ## API 主体与后续发布的实施边界（计划）
 
-基础切片只改变内部数据表示，使现有接口在 [迁移](API-DATABASE-DESIGN.md#api-主实体与多版本迁移计划) 后保持原行为。保留现有控制器、校验器、响应对象及错误映射；不预先拆分所有领域类或增加公共抽象。以下为待评审的具体接线和测试计划，未实现。
+基础切片只改变内部数据表示，使现有接口在 [迁移](API-DATABASE-DESIGN.md#api-主实体与多版本迁移计划) 后保持原行为。保留现有控制器、校验器、响应对象及错误映射；不预先拆分所有领域类或增加公共抽象。以下是基础切片的实现及验收入口；后续多版本仍为计划，实际验证结果记录在 Issue #37。
 
 ### 事务与职责
 
@@ -427,19 +427,19 @@ sequenceDiagram
 
 ### 基础切片验收计划
 
-在独立实施 Issue 中先写真实 HTTP 断言，记录在 V10 实现上的实际 RED 或已有 GREEN；结构断言用于证明内部变更，不能把旧 HTTP 回归失败误当作必要 RED。验证使用 Java 21、PostgreSQL 16 Testcontainers、完整 Git 历史、真实服务端口、独立 Cookie 客户端及可计数模拟上游。现有测试入口见[测试入口](#测试入口)；后续新增测试方法名在实施时确定，不假称已有方法。
+在独立实施 Issue 中先写真实 HTTP 断言，记录在 V10 实现上的实际 RED 或已有 GREEN；结构断言用于证明内部变更，不能把旧 HTTP 回归失败误当作必要 RED。验证使用 Java 21、PostgreSQL 16 Testcontainers、完整 Git 历史、真实服务端口、独立 Cookie 客户端及可计数模拟上游。现有测试入口见[测试入口](#测试入口)；基础切片新增 `LegacySessionCompatibilityTests.v10ApiIdentitySurvivesMigrationAndRestart`，并扩充既有首次发布故障断言。
 
 | 范围 | 计划断言 / 证据 |
 | --- | --- |
-| L-A1、L-A2：真实 V10 升级 | 用已确认且最高迁移为 V10 的固定提交 ce4694332a7206888a24e8c2a93c48b7a5cf96dc 构建旧 JAR（复用 LegacySessionCompatibilityTests 的 git archive 构建方式）；旧应用通过 HTTP 建立管理员、普通用户、原 Cookie、至少两个独立 Key、同名 A/B、C 仅名称草稿、D 非零修订草稿。A 为已发布可调，B 在旧应用中实际下架；A/B 保存发布前后原回执、来源、状态、目录与调用证据。保留缺省与显式 30 秒、空值、示例原文及字段顺序的区别。 |
-| 升级与重启 | 旧应用完全停止，同库新 JAR 迁移。比较迁移前后草稿、版本、用户、Key 和会话持久数据，结构查询验证主体与版本一对一、B 状态、未发布 C/D 无主体、旧表不再存在且 Flyway 历史合法。使用原 Cookie 和 Key 复验 A 可见/可调、B 不可见/新调用零上游、原管理状态与历史回执等价。编辑 D 后发布仍只形成 V1；新下架后再次重启验证状态、Key 和全部历史保留。覆盖全新空库启动。 |
-| 约束和迁移失败 | 在隔离测试库分别验证无主体版本、提交时缺失/跨 API 指针、非法状态、重复来源及 V2 均被拒绝；正常首次发布的双 INSERT 和原始快照均提交成功。用受控失败的迁移事务验证不留下部分回填/删表，旧数据与历史仍在；此故障验证不改已执行脚本、不在生产运行。 |
+| L-A1、L-A2：真实 V10 升级 | 用已确认且最高迁移为 V10 的固定提交 54cbed146ed114b9935c9e78d3937742c994b6b0 构建旧 JAR（复用 LegacySessionCompatibilityTests 的 git archive 构建方式）；旧应用通过 HTTP 建立管理员、普通用户、原 Cookie、至少两个独立 Key、同名 A/B、C 仅名称草稿、D 非零修订草稿。A 为已发布可调，B 在旧应用中实际下架；A/B 保存发布前后原回执、来源、状态、目录与调用证据。保留缺省与显式 30 秒、空值、示例原文及字段顺序的区别。 |
+| 升级与重启 | 旧应用完全停止，同库新 JAR 迁移。比较迁移前后草稿、版本、用户及 Key 完整行摘要，使用原 Cookie 实际验证会话；结构查询验证主体与版本一对一、B 状态、未发布 C/D 无主体、旧表不再存在且 Flyway 历史合法。使用原 Cookie 和 Key 复验 A 可见/可调、B 不可见/新调用零上游、原管理状态与历史回执等价。编辑 D 后发布仍只形成 V1；新下架后再次重启验证状态、Key 和全部历史保留。覆盖全新空库启动。 |
+| 约束和迁移失败 | 在隔离测试库分别验证无主体版本、提交时缺失/跨 API 指针、非法状态、重复来源及 V2 均被拒绝；正常首次发布的双 INSERT 和原始快照均提交成功。在隔离 V10 库用测试专属 sql_drop 事件触发器使实际 V11 最后一步失败，核对旧状态、版本、草稿、用户、Key、会话及 Flyway 历史摘要和表/外键回滚；移除测试触发器再由新应用迁移。用真实 SQLSTATE 与具名外键验证约束；此故障验证不改已执行脚本、不在生产运行。 |
 | L-A8、L-A11：首次发布与修订 | 两管理员并发首次发布、旧修订、无来源、缺项、冻结 PUT、已下架旧来源重放；比较真实 HTTP 状态及完整回执。分别在主体 INSERT 后、版本 INSERT 后和引用检查后注入回滚；验证主体与版本均未形成、草稿不冻结，目录与调用不可见。真实提交后丢 HTTP 回执或事务确认异常，按来源 GET 核对，禁止自动重发。 |
-| D-A1–D-A9、L-A10 兼容部分 | 复用 ApiUnpublicationApiTests 的权限、重复下架、读取失败、真实 UPDATE 后回滚、提交确认异常及回执丢失。断言主体行、原版本未变；保留所有旧 HTTP 断言。旧测试夹具若拦截 api_unpublication INSERT/SELECT 或直接计数旧表，在后续实施中调整注入位置、读取新结构的断言及夹具校准；不得删除旧行为断言或将未触发故障测试视为通过。 |
+| D-A1–D-A9、L-A10 兼容部分 | 复用 ApiUnpublicationApiTests 的权限、重复下架、读取失败、真实 UPDATE 后回滚、提交确认异常及回执丢失。断言主体行、原版本未变；保留所有旧 HTTP 断言。测试夹具改为拦截主体 UPDATE 和当前版本 join，结构断言读取主体状态；互相引用的表在隔离测试库中一起 TRUNCATE；不得删除旧行为断言或将未触发故障测试视为通过。 |
 | L-A12、L-A13 兼容部分 | ApiDraftApiTests、ApiCatalogApiTests、ApiInvocationApiTests、ApiInvocationBoundaryTests 及既有身份/Key 回归。多身份、撤权/禁用/待改密/CSRF、有效及无效 Key、目录 52 项隐藏首项的 50+1 分页、独立详情、上游/秘密白名单、原调用路径、实际版本头 V1、原错误优先级。管理操作及拒绝的上游请求数为零。 |
 | 真实交错与最终 JAR | [调用交错计划](INVOCATION-IMPLEMENTATION.md#当前版本选择的演进计划)；使用现有 Gate、实际数据库 PID、pg_blocking_pids/pg_locks 核对等待，不用 sleep、请求发送顺序或最终状态代替同步证据。通过断言的原 HTTP 交互生成脱敏 REST Docs；完整执行 cd backend && ./mvnw clean verify，另以最终 JAR、独立 PostgreSQL、可计数模拟上游复验。记录命令、版本、真实结果与限制。正式前端无需因内部结构变化修改；跨端验收由各自任务决定。 |
 
-测试注入仅位于后端测试类路径；不得改变生产校验、身份、超时或事务规则来让测试通过。旧 Cookie/Key 真实升级、全量回归与独立 JAR 检查分别记录。基础切片不勾选后续 L-A3–L-A7、L-A9 及 L-A10 中的新功能。没有新增 HTTP 形状，现有 REST Docs 契约样例继续来源于通过断言的交互。此阶段仅完成设计，以上均未运行。
+测试注入仅位于后端测试类路径；不得改变生产校验、身份、超时或事务规则来让测试通过。旧 Cookie/Key 真实升级、全量回归与独立 JAR 检查分别记录。基础切片不勾选后续 L-A3–L-A7、L-A9 及 L-A10 中的新功能。没有新增 HTTP 形状，现有 REST Docs 契约样例继续来源于通过断言的交互。测试入口已编写；实际执行、统计及尚未验证部分见 Issue #37 和 CHANGELOG，不以测试存在代替通过。
 
 ### 后续发布的事务演进
 

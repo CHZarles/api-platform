@@ -43,10 +43,11 @@ class InvocationAdmission {
                 var owner = keys.findActiveOwner(digest);
                 if (owner.isEmpty()) return new InvocationProblem(401, "API_KEY_INVALID");
                 var versions = jdbc.query("""
-                        SELECT api_id, version_number, method, upstream_base_url, upstream_path,
-                               input_fields_json, upstream_auth, timeout_seconds
-                        FROM api_config_version v WHERE api_id = ? AND version_number = 1
-                          AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id=v.api_id)
+                        SELECT a.api_id, v.version_number, v.method, v.upstream_base_url, v.upstream_path,
+                               v.input_fields_json, v.upstream_auth, v.timeout_seconds
+                        FROM platform_api a JOIN api_config_version v
+                          ON v.api_id=a.api_id AND v.version_number=a.current_version_number
+                        WHERE a.api_id = ? AND a.status='PUBLISHED'
                         """, (row, index) -> published(row), apiId);
                 if (versions.isEmpty()) return new InvocationProblem(404, "INVOCATION_API_NOT_FOUND");
                 PublishedGet version = versions.getFirst();

@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.CannotCreateTransactionException;
@@ -171,7 +172,7 @@ class ApiDraftService {
         }
     }
 
-    // 同一管理锁内先返回已有快照，否则验证来源修订并插入首次版本。
+    // 同一管理锁内先返回已有快照，否则原子插入 API 主体及首次版本。
     PublishResult publish(SessionPrincipal actor, Instant expiresAt, UUID id, PublishCommand command) {
         try {
             return publications.execute(status -> {
@@ -187,13 +188,16 @@ class ApiDraftService {
                     var content = DraftValidation.forPublication(draft.content(mapper), errors);
                     if (!errors.isEmpty()) return new InvalidContent(List.copyOf(errors));
                     var version = new PublishedVersion(UUID.randomUUID(), 1, id, draft.revision(), content);
-                    jdbc.update("INSERT INTO api_config_version (api_id,version_number,source_draft_id,source_revision,"
+                    requireOneRow(jdbc.update("INSERT INTO platform_api (api_id,current_version_number,status) VALUES (?,?,'PUBLISHED')",
+                            version.apiId(), version.versionNumber()));
+                    requireOneRow(jdbc.update("INSERT INTO api_config_version (api_id,version_number,source_draft_id,source_revision,"
                                     + "name,description,method,upstream_base_url,upstream_path,input_fields_json,upstream_auth,"
                                     + "timeout_seconds,timeout_defaulted,request_example,response_example) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             version.apiId(), version.versionNumber(), id, version.sourceRevision(), content.name(),
                             content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
                             mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(), content.timeoutSeconds(),
-                            content.timeoutDefaulted(), content.requestExample(), content.responseExample());
+                            content.timeoutDefaulted(), content.requestExample(), content.responseExample()));
+                    jdbc.execute("SET CONSTRAINTS fk_platform_api_current_version IMMEDIATE");
                     return new Published(version);
                 } catch (DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
@@ -221,7 +225,7 @@ class ApiDraftService {
         return reads.execute(status -> findApiStateInTransaction(id));
     }
 
-    // 管理锁内复核权限，再依据版本与稀疏记录产生幂等回执。
+    // 管理锁内复核权限，只变更主体状态并保留当前版本。
     UnpublishResult unpublish(SessionPrincipal actor, Instant expiresAt, UUID id) {
         try {
             return unpublications.execute(status -> {
@@ -231,7 +235,8 @@ class ApiDraftService {
                     if (current.isEmpty()) return new UnpublishRejected(UnpublishFailure.NOT_FOUND);
                     AdminApiState state = current.get();
                     if (state.status() == ApiStatus.PUBLISHED) {
-                        jdbc.update("INSERT INTO api_unpublication (api_id) VALUES (?)", id);
+                        requireOneRow(jdbc.update("UPDATE platform_api SET status='UNPUBLISHED' WHERE api_id=?"
+                                + " AND status='PUBLISHED' AND current_version_number=?", id, state.versionNumber()));
                         state = new AdminApiState(state.apiId(), state.invocationPath(), state.sourceDraftId(),
                                 state.sourceRevision(), state.versionNumber(), ApiStatus.UNPUBLISHED);
                     }
@@ -250,13 +255,19 @@ class ApiDraftService {
 
     // 单语句投影保证版本来源和当前状态来自同一主库快照。
     private Optional<AdminApiState> findApiStateInTransaction(UUID id) {
-        return jdbc.query("SELECT v.api_id, v.source_draft_id, v.source_revision, v.version_number, u.api_id IS NOT NULL AS unpublished "
-                        + "FROM api_config_version v LEFT JOIN api_unpublication u ON u.api_id=v.api_id "
-                        + "WHERE v.api_id=? AND v.version_number=1",
+        return jdbc.query("SELECT v.api_id, v.source_draft_id, v.source_revision, v.version_number, a.status='UNPUBLISHED' AS unpublished "
+                        + "FROM platform_api a JOIN api_config_version v "
+                        + "ON v.api_id=a.api_id AND v.version_number=a.current_version_number "
+                        + "WHERE a.api_id=?",
                 (row, index) -> new AdminApiState(row.getObject("api_id", UUID.class), "/api/invoke/" + id,
                         row.getObject("source_draft_id", UUID.class), row.getLong("source_revision"),
                         row.getInt("version_number"), row.getBoolean("unpublished") ? ApiStatus.UNPUBLISHED : ApiStatus.PUBLISHED), id)
                 .stream().findFirst();
+    }
+
+    // 写入行数不符合不变量时回滚，不能返回未发生的成功。
+    private static void requireOneRow(int changed) {
+        if (changed != 1) throw new DataIntegrityViolationException("Unexpected API write row count");
     }
 
     // 冻结判断只依赖来源唯一版本的存在。

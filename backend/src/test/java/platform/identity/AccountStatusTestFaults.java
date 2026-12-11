@@ -188,6 +188,12 @@ class AccountStatusTestFaults {
                 }
                 return result;
             }
+            if (marker().equals("draft-publish-after-identity") && sql.startsWith("INSERT INTO platform_api")
+                    || marker().equals("draft-publish-after-reference-check")
+                    && sql.startsWith("SET CONSTRAINTS fk_platform_api_current_version IMMEDIATE")) {
+                invocation.callRealMethod();
+                throw new DataAccessResourceFailureException("test failure after real API identity write or reference check");
+            }
             if (marker().equals("draft-publish-after-write") && sql.startsWith("INSERT INTO api_config_version")) {
                 invocation.callRealMethod();
                 throw new DataAccessResourceFailureException("test failure after real publication insert");

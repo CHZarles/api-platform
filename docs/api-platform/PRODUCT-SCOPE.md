@@ -371,7 +371,7 @@ Key 是调用凭证，调用不依赖网页登录；网页登录和 Key 管理�
 
 ## API 生命周期与多版本计划
 
-状态：领域决定已确认，尚未实现。关联 [Issue #5](https://github.com/CHZarles/api-platform/issues/5) 与 [设计任务 #33](https://github.com/CHZarles/api-platform/issues/33)。管理员维护同一 API 的后续配置，普通用户继续使用稳定调用地址。业务规则 L-Q1 至 L-Q3 由[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)维护；本节只定义验收目标。先交付保持现行 HTTP 契约的主实体基础切片，再独立交付后续工作草稿和重新发布。重新上架、回滚、归档实现、完整调用方法及调用记录不在基础切片。
+状态：领域决定已确认；基础切片在 Issue #37 交付，后续工作草稿及多版本尚未实现。关联 [Issue #5](https://github.com/CHZarles/api-platform/issues/5) 与 [设计任务 #33](https://github.com/CHZarles/api-platform/issues/33)。管理员维护同一 API 的后续配置，普通用户继续使用稳定调用地址。业务规则 L-Q1 至 L-Q3 由[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)维护；本节只定义验收目标。先交付保持现行 HTTP 契约的主实体基础切片，再独立交付后续工作草稿和重新发布。重新上架、回滚、归档实现、完整调用方法及调用记录不在基础切片。
 
 ### 后续验收场景
 
