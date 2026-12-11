@@ -1,0 +1,255 @@
+name: FE-S001 temporary security verification
+on:
+  push:
+    branches: [frontend/verify/fe-s001]
+permissions:
+  contents: read
+env:
+  BASELINE_SHA: 66ee89ef8c67d6e0dc498b78f59b0cdc2f6ad28c
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66ee89ef8c67d6e0dc498b78f59b0cdc2f6ad28c
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: Resolve minimal patched candidate
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
+          node --version
+          npm --version
+          npm view vitest@4.1.12 version engines peerDependencies license --json
+          cp package.json "$RUNNER_TEMP/original-package.json"
+          cp package-lock.json "$RUNNER_TEMP/original-lock.json"
+          npm install --package-lock-only --ignore-scripts --save-dev --save-exact vitest@4.1.12
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import assert from 'node:assert/strict'
+          const read=p=>JSON.parse(readFileSync(p,'utf8'))
+          const old=read(process.env.RUNNER_TEMP+'/original-package.json'), next=read('package.json')
+          old.devDependencies.vitest='4.1.12'
+          assert.deepEqual(next,old)
+          const a=read(process.env.RUNNER_TEMP+'/original-lock.json'), b=read('package-lock.json')
+          assert.equal(b.packages['node_modules/vitest'].version,'4.1.12')
+          assert.equal(b.packages['node_modules/@vitest/mocker'].version,'4.1.12')
+          const changes=[]
+          for(const p of new Set([...Object.keys(a.packages),...Object.keys(b.packages)])){
+            const x=a.packages[p],y=b.packages[p]
+            if(JSON.stringify(x)!==JSON.stringify(y)) changes.push({path:p,from:x?.version??null,to:y?.version??null,dev:y?.dev??x?.dev??false})
+            if(p && (x?.dev!==true || y?.dev!==true) && x && y && !x.dev && !y.dev) assert.deepEqual(x,y,'Production dependency changed: '+p)
+          }
+          console.log('LOCK_DELTA '+JSON.stringify(changes))
+          JS
+          git diff --stat
+          git diff --exit-code -- . ':!package.json' ':!package-lock.json'
+          sha256sum package.json package-lock.json > candidate.sha256
+          cat candidate.sha256
+          echo "PACKAGE_BLOB=$(git hash-object package.json)"
+          echo "LOCK_BLOB=$(git hash-object package-lock.json)"
+          base64 -w 1000 package-lock.json | sed 's/^/LOCK_CHUNK /'
+      - name: Install candidate locked dependencies
+        run: npm ci
+      - name: Full and production security audit
+        shell: bash
+        run: |
+          set +e
+          npm audit --json > "$RUNNER_TEMP/full.json"
+          full_rc=$?
+          npm audit --omit=dev --json > "$RUNNER_TEMP/production.json"
+          prod_rc=$?
+          echo "AUDIT_EXIT full=$full_rc production=$prod_rc"
+          cat "$RUNNER_TEMP/full.json" "$RUNNER_TEMP/production.json"
+          test "$full_rc" = 0 && test "$prod_rc" = 0
+      - name: Existing unit and component tests
+        if: ${{ !cancelled() && (success() || failure()) }}
+        run: npm test
+      - name: TypeScript and production build
+        if: ${{ !cancelled() && (success() || failure()) }}
+        run: npm run build
+      - name: Verify candidate files
+        if: always()
+        run: |
+          sha256sum -c candidate.sha256
+          git diff --exit-code -- . ':!package.json' ':!package-lock.json'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fes001-candidate
+          path: |
+            frontend/package.json
+            frontend/package-lock.json
+            frontend/candidate.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fes001-audit
+          path: |
+            ${{ runner.temp }}/full.json
+            ${{ runner.temp }}/production.json
+          if-no-files-found: warn
+          retention-days: 7
+  integration:
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 66ee89ef8c67d6e0dc498b78f59b0cdc2f6ad28c
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare isolated environment
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
+          git rev-parse HEAD
+          node --version
+          npm --version
+          java -version
+          dbpass=$(openssl rand -hex 24)
+          adminpass=$(openssl rand -hex 24)
+          echo "::add-mask::$dbpass"
+          echo "::add-mask::$adminpass"
+          docker run --name fei002-db -d -p 127.0.0.1:15432:5432 -e POSTGRES_DB=identity -e POSTGRES_USER=identity -e POSTGRES_PASSWORD="$dbpass" postgres:16-alpine
+          for i in $(seq 1 60); do
+            if docker exec fei002-db pg_isready -U identity -d identity; then break; fi
+            sleep 2
+          done
+          docker exec fei002-db pg_isready -U identity -d identity
+          docker exec fei002-db postgres --version
+          {
+            echo 'DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/identity'
+            echo 'DATABASE_USERNAME=identity'
+            echo "DATABASE_PASSWORD=$dbpass"
+            echo 'BOOTSTRAP_ADMIN_USERNAME=admin'
+            echo "BOOTSTRAP_ADMIN_PASSWORD=$adminpass"
+            echo 'SESSION_COOKIE_SECURE=false'
+            echo 'E2E_ADMIN_USERNAME=admin'
+            echo "E2E_ADMIN_PASSWORD=$adminpass"
+            echo 'API_PROXY_TARGET=http://127.0.0.1:18080'
+          } >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: fes001-candidate
+          path: frontend
+      - name: Install frontend and browser
+        working-directory: frontend
+        run: |
+          sha256sum -c candidate.sha256
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright --version
+      - name: Start matching backend and verify readiness
+        working-directory: backend
+        shell: bash
+        run: |
+          nohup ./mvnw --batch-mode spring-boot:run -Dspring-boot.run.arguments=--server.port=18080 > "$RUNNER_TEMP/fei002-backend.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/fei002-backend.pid"
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:18080/api/auth/csrf > /dev/null 2>&1; then
+              echo 'Backend ready: GET /api/auth/csrf'
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Backend readiness failed; see sanitized status only'
+          exit 1
+      - name: Real catalog HTTP and browser reproduction
+        working-directory: frontend
+        shell: bash
+        run: |
+          ./node_modules/.bin/vite --host 127.0.0.1 --port 4174 --strictPort > "$RUNNER_TEMP/fei002-vite.log" 2>&1 &
+          vite_pid=$!
+          trap 'kill "$vite_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:4174/ >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4174/ >/dev/null
+          node --input-type=module <<'JS'
+          import { chromium, request } from '@playwright/test'
+          import { randomUUID, randomBytes } from 'node:crypto'
+          import assert from 'node:assert/strict'
+          const baseURL='http://127.0.0.1:4174'
+          const admin=await request.newContext({baseURL})
+          let browser
+          const token=async ctx=>{const r=await ctx.get('/api/auth/csrf');assert.equal(r.status(),200);const t=await r.json();return {[t.headerName]:t.token}}
+          try {
+            const login=await admin.post('/api/auth/login',{headers:await token(admin),form:{username:process.env.E2E_ADMIN_USERNAME,password:process.env.E2E_ADMIN_PASSWORD}})
+            assert.equal(login.status(),200)
+            const headers=await token(admin)
+            const username='fei002-'+randomUUID()
+            const password=randomBytes(24).toString('hex')
+            const created=await admin.post('/api/admin/users',{headers,data:{username,password}})
+            assert.equal(created.status(),201)
+            const id=randomUUID()
+            const saved=await admin.post('/api/admin/api-drafts',{headers,data:{id,name:'FE-I002 synthetic catalog '+id,method:'GET',upstreamBaseUrl:'http://127.0.0.1:9',upstreamPath:'/synthetic',upstreamAuth:'NONE',inputFields:[]}})
+            assert.equal(saved.status(),201)
+            const published=await admin.post('/api/admin/api-drafts/'+id+'/publication',{headers,data:{revision:0}})
+            assert.equal(published.status(),200)
+            const {apiId}=await published.json()
+            assert.ok(apiId)
+            browser=await chromium.launch()
+            console.log('Browser version '+browser.version())
+            for (const width of [1440,390]) {
+              const context=await browser.newContext({baseURL,viewport:{width,height:900}})
+              try {
+                const page=await context.newPage()
+                await page.goto('/#/catalog/'+apiId)
+                await page.getByLabel('用户名',{exact:true}).fill(username)
+                await page.getByLabel('密码',{exact:true}).fill(password)
+                const pending=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/catalog/'+apiId,{timeout:30000})
+                await page.getByRole('button',{name:'登录',exact:true}).click()
+                const response=await pending
+                const data=await response.json()
+                assert.equal(response.status(),200)
+                assert.equal(data.apiId,apiId)
+                assert.equal(data.invocationPath,'/api/invoke/'+apiId)
+                const alert=page.getByText('暂时无法读取 API 目录，请重试。',{exact:true})
+                await alert.waitFor({state:'visible',timeout:15000})
+                const geometry=await page.evaluate(()=>({viewport:innerWidth,documentWidth:document.documentElement.scrollWidth}))
+                console.log(JSON.stringify({reproduced:true,viewport:width,httpStatus:response.status(),invocationPathMatches:true,uiAlert:'暂时无法读取 API 目录，请重试。',geometry}))
+              } finally {await context.close()}
+            }
+          } finally {await browser?.close();await admin.dispose()}
+          JS
+      - name: Existing unmodified Playwright suite
+        if: ${{ !cancelled() && (success() || failure()) }}
+        working-directory: frontend
+        shell: bash
+        run: |
+          if ! curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null 2>&1; then
+            echo 'BLOCKED: backend unavailable'
+            exit 1
+          fi
+          npm run test:e2e -- --workers=1 --reporter=line
+      - name: Verify checkout unchanged
+        if: always()
+        run: |
+          git diff --exit-code -- frontend backend ':!frontend/package.json' ':!frontend/package-lock.json'
+          git diff --cached --exit-code -- frontend backend
+          cd frontend
+          sha256sum -c candidate.sha256
+      - name: Cleanup isolated services
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/fei002-backend.pid"; then kill "$(cat "$RUNNER_TEMP/fei002-backend.pid")" 2>/dev/null || true; fi
+          docker rm -f fei002-db >/dev/null 2>&1 || true
