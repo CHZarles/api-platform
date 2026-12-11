@@ -30,7 +30,8 @@ jobs:
           npm view vitest@4.1.12 version engines peerDependencies license --json
           cp package.json "$RUNNER_TEMP/original-package.json"
           cp package-lock.json "$RUNNER_TEMP/original-lock.json"
-          npm install --package-lock-only --ignore-scripts --save-dev --save-exact vitest@4.1.12
+          npm ci
+          npm install --ignore-scripts --save-dev --save-exact vitest@4.1.12
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs'
           import assert from 'node:assert/strict'
@@ -70,10 +71,8 @@ jobs:
           cat "$RUNNER_TEMP/full.json" "$RUNNER_TEMP/production.json"
           test "$full_rc" = 0 && test "$prod_rc" = 0
       - name: Existing unit and component tests
-        if: ${{ !cancelled() && (success() || failure()) }}
         run: npm test
       - name: TypeScript and production build
-        if: ${{ !cancelled() && (success() || failure()) }}
         run: npm run build
       - name: Verify candidate files
         if: always()
