@@ -4,7 +4,7 @@ import { getCatalogApi, listCatalog } from './apiCatalogs'
 const apiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const otherId = '8f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const field = { location: 'QUERY', name: 'includeEmpty', type: 'BOOLEAN', required: false }
-const detail = { apiId, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [field], responseExample: ' { "count":9007199254740993 } ' }
+const detail = { apiId, invocationPath: `/api/invoke/${apiId}`, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [field], responseExample: ' { "count":9007199254740993 } ' }
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -23,10 +23,10 @@ test('目录读取只 GET 当前地址，完整文档保留示例原文与 false
 
 test.each([
   ['完整配置', { ...detail, configuration: { upstreamBaseUrl: 'secret' } }],
-  ['错误编号', { ...detail, apiId: otherId }],
+  ['错误编号', { ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}` }],
   ['错误版本', { ...detail, versionNumber: 2 }],
   ['错误方法', { ...detail, method: 'POST' }],
-  ['缺少字段数组', { apiId, versionNumber: 1, name: '库存查询', method: 'GET' }],
+  ['缺少字段数组', { apiId, invocationPath: detail.invocationPath, versionNumber: 1, name: '库存查询', method: 'GET' }],
   ['空说明', { ...detail, description: null }],
   ['数字示例', { ...detail, requestExample: 123 }],
   ['不完整字段', { ...detail, inputFields: [{ location: 'QUERY', name: 'sku', type: 'STRING' }] }],
@@ -38,6 +38,23 @@ test.each([
 ])('详情拒绝无效成功数据：%s', async (_name, body) => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
   await expect(getCatalogApi(apiId)).rejects.toThrow()
+})
+
+test('合法详情允许省略可选字段，并保留精确路径', async () => {
+  const minimal = { apiId, invocationPath: detail.invocationPath, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [] }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(minimal)))
+  expect(await getCatalogApi(apiId)).toEqual(minimal)
+})
+
+test.each([
+  undefined, null, 123, {}, '', `/api/invoke/${otherId}`, `https://example.test/api/invoke/${apiId}`,
+  `//example.test/api/invoke/${apiId}`, `${detail.invocationPath}?key=x`, `${detail.invocationPath}#fragment`,
+  `${detail.invocationPath}/`, ` ${detail.invocationPath}`, `${detail.invocationPath} `,
+  `/api/invoke/${apiId.toUpperCase()}`, `/api/invoke/%37${apiId.slice(1)}`,
+  `/api/invoke/../invoke/${apiId}`, `/api/admin/apis/${apiId}`,
+])('详情拒绝非契约调用路径：%s', async invocationPath => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...detail, invocationPath })))
+  await expect(getCatalogApi(apiId)).rejects.toThrow('Invalid catalog detail')
 })
 
 test.each([
