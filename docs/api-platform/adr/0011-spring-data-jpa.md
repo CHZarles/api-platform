@@ -16,4 +16,4 @@ Flyway 是数据库结构的唯一迁移机制。生产环境禁止由 Hibernate
 
 ## 后续决定
 
-实体及事务边界、调用记录查询的索引与分页策略、复杂查询的具体实现，按相关功能实现和性能测试结果确定。
+当前实体、SQL 投影与事务边界见[身份存储](../IDENTITY-DATABASE-DESIGN.md)、[API 存储](../API-DATABASE-DESIGN.md)和 [Key 存储](../API-KEY-DATABASE-DESIGN.md)。调用记录的索引、分页和查询方式在该功能设计时确定。

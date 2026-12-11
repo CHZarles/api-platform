@@ -6,6 +6,8 @@
 
 本页说明管理员初始化、登录、会话恢复与开户的组件接线。密码重置和角色变更也通过登录时保存的认证版本撤销旧身份。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md)，持久化见[数据库设计](IDENTITY-DATABASE-DESIGN.md)，客户端行为见 [HTTP 契约](IDENTITY-HTTP-API.md)。
 
+本页的页面流程、客户端组件和浏览器断言仅约束[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)，正式前端依据 [API 契约](API-CONTRACTS.md)独立实现。
+
 ## 组件与边界
 
 | 组件 | 数据与职责 | 协作边界 |

@@ -4,14 +4,9 @@
 
 ## 设计选择与数据结构
 
-比较两种组织方式后，选择独立的 `platform.api.invocation` 模块。
+`platform.api.invocation` 使用独立的无会话安全链，避免将机器调用绑定到网页身份。Key 管理保持原行为；调用受理从主库检查 Key、账号与版本可见性，网络请求在受理事务结束后执行。
 
-| 方式 | 影响 |
-| --- | --- |
-| 扩展现有 Key 服务，在网页安全链上增加调用例外 | Key 管理与机器调用混合；会话读取、待改密限制、USER 角色及 CSRF 都需要额外跳过逻辑。容易把 Key 调用误绑到网页身份。 |
-| 独立调用模块与无会话安全链 | Key 管理保持原行为。调用受理从主库检查 Key 与账号，复用 V8、V9 和管理事务锁；网络调用与数据库事务分开。采用此方式。 |
-
-先定义边界间传递的最小数据，不把 Servlet、实体、SessionPrincipal 或秘密放入受理结果。
+边界间使用以下数据，不把 Servlet、实体、`SessionPrincipal` 或秘密放入受理结果。
 
 | 类型 | 字段与不变量 |
 | --- | --- |
@@ -187,7 +182,7 @@ sequenceDiagram
 
 ## 验收数据与测试入口
 
-真实 HTTP [ApiInvocationApiTests](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java) 使用真实应用时钟、独立 Cookie 客户端和 Testcontainers PostgreSQL，通过现有 HTTP 接口准备发布与 Key，无生产模拟或直接 SQL 准备数据。原契约先观察到 401，再由实现通过相同的 200、原字节及上游断言，测试原文未改。
+真实 HTTP [ApiInvocationApiTests](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java) 使用真实应用时钟、独立 Cookie 客户端和 Testcontainers PostgreSQL。发布与 Key 由现有 HTTP 接口准备，调用客户端不携带 Cookie；断言实际上游收到一次请求，并返回相同状态和原 JSON 字节。
 
 异常与并发入口为 [ApiInvocationBoundaryTests](../../backend/src/test/java/platform/identity/ApiInvocationBoundaryTests.java)，输入纯函数入口为 [InvocationInputTests](../../backend/src/test/java/platform/api/invocation/InvocationInputTests.java)。模拟上游使用本机 HTTP 服务，记录路径、凭证头存在性、原始查询和请求数，并能暂停响应或主动断开。受理读取和事务结束故障只按单请求标记注入，正常数据仍来自真实主库。
 
@@ -204,15 +199,8 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 | 发布交错 | 真实版本插入后暂停发布事务，通过 PostgreSQL 锁等待确认并发调用尚未受理，此时上游为零。发布提交后，同一调用返回版本 1，上游一次；发布回滚后返回 `404 INVOCATION_API_NOT_FOUND`，上游仍为零。 |
 | 存储故障 | 凭证查询、版本查询和事务结束失败；上游计数为零，返回读取失败而非凭证无效或未发布。通过测试库 SQL 损坏已发布快照，覆盖 JSON 格式、结构、重复字段、缺失属性及非法上游地址；均返回 `503 INVOCATION_READ_FAILED` 且上游为零。恢复原快照后，同一编号与 Key 可正常调用。 |
 
-验证顺序遵循 G-A1 至 G-A9。已执行结果见[开发日志](../../CHANGELOG.md)，未覆盖场景不能按以下流程描述视为通过。
+并发测试通过同步点及数据库锁等待确认顺序。禁用或撤销先提交时拒绝；受理先完成时继续，上游暂停不阻塞管理事务。最终状态或 `sleep` 不能代替顺序证据。
 
-1. 首条契约先用现有 HTTP 发布完整配置、创建普通用户 Key；无 Cookie 的独立客户端 GET 调用，要求上游一次请求并返回相同状态与原 JSON 字节。先运行并记录现有实现的失败，再实现。
-2. 补 Key、账号、方法、输入及发布可见性拒绝，逐项断言零上游请求；补旧或待改密 Cookie 不干扰调用，Key 不可用于管理接口，Cookie 不可替代 Key。
-3. 补上游状态、来源头、大数原文、超时和断连测试；对重置连接、500 和客户端丢回执计数，证明没有自动重发。
-4. 用同步点分别证明撤销、禁用先提交时拒绝，受理先完成时在途继续；上游暂停期间撤销或禁用仍能提交。不要只用最终状态或 sleep 猜测先后。
-5. 目录详情契约增加 invocationPath，核对原字段、分页与权限未变。运行完整后端构建，保留旧 Cookie 及 V1 至 V10 迁移回归；正式 JAR 不含测试夹具，生成文档对秘密脱敏。
-6. 最终 JAR 连接独立 PostgreSQL 与可计数模拟上游，通过 HTTP 完成发布、创建 Key、读取真实调用路径、成功调用及必要失败流程。可用命令行客户端完成，不依赖正式前端，不重复前端视觉验收。
+打包验收使用最终 JAR、独立 PostgreSQL 与可计数模拟上游，通过 HTTP 完成发布、创建 Key、读取调用路径、成功调用及必要失败流程。完整构建保留旧 Cookie、V1 至 V10 迁移、目录字段及权限回归；JAR 不含测试夹具，生成示例须脱敏。命令见[开发指南](DEVELOPMENT.md#http-复验)，历史执行结果及限制见[开发日志](../../CHANGELOG.md)。调用记录、性能、平台级保护及生产部署另行验收。
 
-本片不验收调用记录、性能目标、平台级保护或生产部署。接口变更说明供独立前端接入使用；不修改当前网页布局或宣称网页已有调用入口。实际测试执行数和未覆盖场景见[开发日志](../../CHANGELOG.md)。
-
-前端测试契约的适用范围遵循[前端协作边界](DEVELOPMENT.md#前端协作边界)。本工作使用的简易验证前端不约束正式前端的布局、路由、组件或交互实现；正式前端按后端 HTTP 契约及已确认业务和安全规则独立接入与验收。
+后端若需要页面或浏览器断言，适用[后端自用验证客户端范围](DEVELOPMENT.md#后端自用验证客户端)。正式前端依据 [API 契约](API-CONTRACTS.md)独立接入与验收。

@@ -1,16 +1,18 @@
 # 个人 API Key 实施设计
 
-本页说明后端组件及待实现的网页设计。依据[已确认需求](PRODUCT-SCOPE.md#个人-api-key-创建的需求分析计划)。[领域模型](API-KEY-DOMAIN-MODEL.md)、[HTTP 接口](API-KEY-HTTP-API.md)及[数据库设计](API-KEY-DATABASE-DESIGN.md)各自维护规则，不以本页代替契约。后端验证结果见[开发日志](../../CHANGELOG.md)，网页尚未实现。
+本页说明已实现的 Key 后端组件、事务和测试入口，并保留自用验证客户端设计。[领域模型](API-KEY-DOMAIN-MODEL.md)维护业务规则，[HTTP 契约](API-KEY-HTTP-API.md)维护接口，[数据库设计](API-KEY-DATABASE-DESIGN.md)维护存储。验证结果见[开发日志](../../CHANGELOG.md)。
+
+本页的待实现页面、客户端组件、hash 路由和浏览器断言仅约束[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)，正式前端依据 [API 契约](API-CONTRACTS.md)独立实现。
 
 ## 模块选择与复用
 
-选择独立 `platform.api.key` 模块，而不是继续向 `platform.identity.user` 添加 Key 页面和存储。身份模块只新增一个权限复核组件；密码、会话和 API Key 的生命周期分别管理。不引入通用凭证框架、独立仓储接口或新的状态库。
+`platform.api.key` 独立管理 Key，身份模块负责权限复核。密码、会话与 Key 的生命周期分别管理。
 
-创建编号有两种可行方式。仅服务端生成会在回执丢失后失去精确核对依据；选择复用草稿已有的客户端公开 UUID 方案。它只标识记录，秘密始终由服务端独立生成。新增按编号读取元数据端点，避免让用户靠创建时间、列表位置或并发记录猜测目标。
+客户端提供公开 UUID，供回执丢失后按原编号读取元数据。UUID 只标识记录，秘密始终由服务端独立生成。
 
 ## 类职责与数据结构
 
-以下后端组件已加入源码。前端组件为后续计划。
+以下后端组件已实现。表尾的客户端职责用于尚未实现的自用验证客户端，不指定正式前端文件。
 
 | 组件 | 方法与职责 |
 | --- | --- |
@@ -20,9 +22,9 @@
 | [ApiKeyService](../../backend/src/main/java/platform/api/key/ApiKeyService.java) | `create(actor, expiresAt, command)`、`revoke(actor, expiresAt, id)` 拥有事务；`list(ownerId, after)`、`find(ownerId, id)` 只读元数据。只接受从已认证身份取得的 ownerId。 |
 | [ApiKey](../../backend/src/main/java/platform/api/key/ApiKey.java) | JPA 实体，只存数据库设计中的验证材料和元数据，不含完整值，也不提供 HTTP 序列化入口。 |
 | [PersonalKeyAuthority](../../backend/src/main/java/platform/identity/user/PersonalKeyAuthority.java) | `lockAndCheck` 复用现有锁和期限检查，校验当前普通用户资格；`checkExpiry` 委托既有期限检查，供写入前复核。留在身份包，不把 Key 业务塞入 `ManagementAuthority`。 |
-| `frontend/src/apiKeys.ts`（待实现） | `createKey`、`listKeys`、`getKey`、`revokeKey` 复用 `apiRequest`，在网络边界验证完整返回形状与状态，向页面返回类型化结果。不打印秘密，不自动重试。 |
-| `frontend/src/ApiKeyManagement.tsx`（待实现） | 拥有当前 Key 页面、元数据、请求状态及短暂的创建秘密；调用既有按钮、反馈和 CSRF 恢复能力。列表和详情内部共享，不新建路由框架。 |
-| `App.tsx`（导航待接入） | 继续拥有身份及 CSRF 生命周期，为普通用户提供目录与个人 Key 导航。仅挂载当前 hash 对应页面；换页或身份恢复卸载旧 Key 组件。目录仍为普通用户默认页。 |
+| 自用客户端的 HTTP 适配器（待实现） | `createKey`、`listKeys`、`getKey`、`revokeKey` 验证完整返回形状与状态，向页面返回类型化结果。不打印秘密，不自动重试。 |
+| 自用客户端的 Key 页面（待实现） | 拥有元数据、请求状态及短暂的创建秘密，复用身份与 CSRF 恢复能力。 |
+| 自用客户端的导航与身份容器（待实现） | 拥有身份及 CSRF 生命周期，按 hash 挂载目录或 Key 页面。换页或身份恢复卸载旧 Key 页面；目录为普通用户默认页。 |
 
 服务创建返回 `Created(key, secret)` 或 `CreateRejected(reason)`，拒绝原因是编号冲突、未保存、结果未知。撤销返回 `Revoked(key)` 或 `RevokeRejected(reason)`，拒绝原因是未找到、未撤销成功、结果未知。用 sealed interface 和记录类型区分结果，不用多组可空字段表示成功与失败。含秘密的创建成功对象同样使用脱敏 `toString`，序列化时只输出创建契约允许的成员。
 
@@ -102,9 +104,10 @@ sequenceDiagram
     end
 ```
 
-## 验收数据与验证顺序
+<a id="验收数据与验证顺序"></a>
+## 验收数据与测试入口
 
-使用独立测试库与独立 Cookie 客户端。准备一名管理员、Alice/Bob 两名普通用户；另覆盖禁用、待改密、过期及已撤销会话。管理员只用于准备账号和状态变更，不替代普通用户客户端。真实网页沿用现有 PostgreSQL、JAR 与 Playwright 入口，不接生产服务。
+使用独立测试库与独立 Cookie 客户端。准备一名管理员、Alice/Bob 两名普通用户；另覆盖禁用、待改密、过期及已撤销会话。管理员只用于准备账号和状态变更，不替代普通用户客户端。补建自用验证客户端时，以 Playwright 连接测试 JAR 与隔离 PostgreSQL，不接生产服务。
 
 | 数据或交错 | 必须观察的结果 |
 | --- | --- |
@@ -121,10 +124,16 @@ sequenceDiagram
 | 刷新、前进返回、pagehide/pageshow、换号与令牌恢复 | 不重发写请求，不恢复完整值；目录及管理侧原功能保持不变。 |
 | V8 存量账号、会话、草稿和版本升级到 V9 | 仅新增空表与索引；旧内容和有效 Cookie 保留，新表校验及新组件扫描生效。 |
 
-以现有共享身份测试夹具包中的 [ApiKeyApiTests](../../backend/src/test/java/platform/identity/ApiKeyApiTests.java) 完整行为契约为首个实施点，先确认缺失能力，再实现迁移、服务与权限边界，补故障、归属和并发测试。之后接入 `apiKeys.test.ts`、`ApiKeyManagement.test.tsx` 及 App 导航回归，最后用真实服务的 `e2e/api-keys.spec.ts` 验证创建、刷新、丢回执核对、撤销和隔离。随机源测试仅在测试中替换 JDK `SecureRandom`，验证 32 字节输入、规范编码、摘要和故障，不用少量样本宣称已统计证明随机强度。
+| 现有入口 | 验证范围 |
+| --- | --- |
+| [ApiKeyApiTests](../../backend/src/test/java/platform/identity/ApiKeyApiTests.java) | 独立普通用户会话的创建、元数据读取、归属、撤销、HTTP 边界、故障和并发。 |
+| [ApiKeyMaterialTests](../../backend/src/test/java/platform/api/key/ApiKeyMaterialTests.java) | 以测试随机源验证 32 字节输入、规范编码、摘要和故障；不以少量样本证明随机强度。 |
+| [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) | 真实旧应用迁移后的账号、Cookie、草稿与版本兼容性。 |
+
+自用客户端尚未实现；补建时验证上表中的页面行为，包括创建、刷新、丢回执核对、撤销及身份隔离，不向正式前端分配组件或测试文件。
 
 完整值只在内存断言，不 dump 创建响应或写诊断附件。含完整值阶段禁用 trace、视频和网络正文录制，截图必须遮盖完整值；REST Docs 创建示例须在断言后脱敏。
 
 `AccountStatusTestFaults` 的事务白名单包含 `api-key-create`、`api-key-revoke`，复用请求标记、提交故障和有界 Gate；`ApiKeyTestFaults` 在实际插入后提供创建暂停点，撤销更新后的暂停点由 `AccountStatusTestFaults` 提供。确认回滚的故障在写回调内注入并等待事务结束，不把提交监听器异常直接当作回滚证据。等锁期限测试须观察 `pg_locks` 中对应咨询锁的未获授状态后再推进时钟，不能仅以 HTTP 请求尚未结束推断数据库正在等待。
 
-首条完整 HTTP 行为契约使用独立普通用户会话验证创建、刷新读取元数据、清单及重复撤销。后续测试另核对存储摘要、权限、输入、故障、并发与 V8 升级，不把内部存储检查混入原行为契约。实际执行结果由 [Issue #4](https://github.com/CHZarles/api-platform/issues/4) 和[开发日志](../../CHANGELOG.md)记录；测试代码已写入不等于已经执行，不能把图示或静态检查当作行为通过证据。
+运行命令见[HTTP 复验](DEVELOPMENT.md#http-复验)，执行结果见[开发日志](../../CHANGELOG.md)。
