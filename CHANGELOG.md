@@ -2,6 +2,9 @@
 
 ## 2026-12-11
 
+- Establish Frontend Standards v1.0 and the official frontend roadmap. Preserve the existing frontend collaboration rules; add scoped product, design, UI/UX, architecture, engineering and testing standards, plus milestone targets and issue-planning references. Planned tooling and features remain distinct from implemented capabilities.
+  Verification: original frontend agent rules and confirmed documents preserved; prepared archive, Markdown reference and whitespace checks completed. No application, dependency, contract or executable test changes; runtime tests not run. Delivery: Issue #27 (FE-I001).
+
 - Resolve remaining contract-boundary inconsistencies. State the complete public Key format in the HTTP reference, point invocation callers there, and clarify that secret cleanup applies to the official frontend as well as verification fixtures. Remove hash and request-generation choices from shared Key recovery rules. Distinguish independent component verification from cross-end workflow acceptance.
   Verification: compare the public format with Key generation and verification code; local Markdown links, historical anchors and whitespace checks pass. Documentation only; no application changes or runtime tests.
 
