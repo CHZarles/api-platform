@@ -1,11 +1,11 @@
-name: FE-S001 temporary security verification
+name: FE-S001 synchronized head verification
 on:
   push:
     branches: [frontend/verify/fe-s001]
 permissions:
   contents: read
 env:
-  BASELINE_SHA: 66ee89ef8c67d6e0dc498b78f59b0cdc2f6ad28c
+  BASELINE_SHA: cbc9ecc736c3558df77947aa649b3885f06a4885
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -16,51 +16,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 66ee89ef8c67d6e0dc498b78f59b0cdc2f6ad28c
+          ref: cbc9ecc736c3558df77947aa649b3885f06a4885
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: frontend/.nvmrc
-      - name: Resolve minimal patched candidate
-        shell: bash
+      - name: Verify exact synchronized dependency blobs
         run: |
           test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
           node --version
           npm --version
-          npm view vitest@4.1.12 version engines peerDependencies license --json
-          cp package.json "$RUNNER_TEMP/original-package.json"
-          cp package-lock.json "$RUNNER_TEMP/original-lock.json"
-          npm exec --yes --package=npm@11.21.2 -- npm --version
-          npm exec --yes --package=npm@11.21.2 -- npm install --package-lock-only --ignore-scripts --save-dev --save-exact vitest@4.1.12
-          echo "Install and verification CLI: $(npm --version)"
-          test "$(npm --version)" = 10.9.8
-          node --input-type=module <<'JS'
-          import { readFileSync } from 'node:fs'
-          import assert from 'node:assert/strict'
-          const read=p=>JSON.parse(readFileSync(p,'utf8'))
-          const old=read(process.env.RUNNER_TEMP+'/original-package.json'), next=read('package.json')
-          old.devDependencies.vitest='4.1.12'
-          assert.deepEqual(next,old)
-          const a=read(process.env.RUNNER_TEMP+'/original-lock.json'), b=read('package-lock.json')
-          assert.equal(b.packages['node_modules/vitest'].version,'4.1.12')
-          assert.equal(b.packages['node_modules/@vitest/mocker'].version,'4.1.12')
-          const changes=[]
-          for(const p of new Set([...Object.keys(a.packages),...Object.keys(b.packages)])){
-            const x=a.packages[p],y=b.packages[p]
-            if(JSON.stringify(x)!==JSON.stringify(y)) changes.push({path:p,from:x?.version??null,to:y?.version??null,dev:y?.dev??x?.dev??false})
-            if(p && (x?.dev!==true || y?.dev!==true) && x && y && !x.dev && !y.dev) assert.deepEqual(x,y,'Production dependency changed: '+p)
-          }
-          console.log('LOCK_DELTA '+JSON.stringify(changes))
-          JS
-          git diff --stat
-          git diff --exit-code -- . ':!package.json' ':!package-lock.json'
-          sha256sum package.json package-lock.json > candidate.sha256
-          cat candidate.sha256
-          echo "PACKAGE_BLOB=$(git hash-object package.json)"
-          echo "LOCK_BLOB=$(git hash-object package-lock.json)"
-          base64 -w 1000 package-lock.json | sed 's/^/LOCK_CHUNK /'
-      - name: Install candidate locked dependencies
-        run: npm ci
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
+          npm ci
       - name: Full and production security audit
         shell: bash
         run: |
@@ -76,25 +44,17 @@ jobs:
         run: npm test
       - name: TypeScript and production build
         run: npm run build
-      - name: Verify candidate files
+      - name: Verify checkout unchanged
         if: always()
         run: |
-          sha256sum -c candidate.sha256
-          git diff --exit-code -- . ':!package.json' ':!package-lock.json'
+          git diff --exit-code -- .
+          git diff --cached --exit-code -- .
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fes001-candidate
-          path: |
-            frontend/package.json
-            frontend/package-lock.json
-            frontend/candidate.sha256
-          if-no-files-found: error
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: fes001-audit
+          name: fes001-synchronized-audit
           path: |
             ${{ runner.temp }}/full.json
             ${{ runner.temp }}/production.json
@@ -107,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 66ee89ef8c67d6e0dc498b78f59b0cdc2f6ad28c
+          ref: cbc9ecc736c3558df77947aa649b3885f06a4885
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -146,14 +106,11 @@ jobs:
             echo "E2E_ADMIN_PASSWORD=$adminpass"
             echo 'API_PROXY_TARGET=http://127.0.0.1:18080'
           } >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: fes001-candidate
-          path: frontend
       - name: Install frontend and browser
         working-directory: frontend
         run: |
-          sha256sum -c candidate.sha256
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
           npm ci
           npx playwright install --with-deps chromium
           npx playwright --version
@@ -244,10 +201,11 @@ jobs:
       - name: Verify checkout unchanged
         if: always()
         run: |
-          git diff --exit-code -- frontend backend ':!frontend/package.json' ':!frontend/package-lock.json'
+          git diff --exit-code -- frontend backend
           git diff --cached --exit-code -- frontend backend
           cd frontend
-          sha256sum -c candidate.sha256
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
       - name: Cleanup isolated services
         if: always()
         shell: bash
