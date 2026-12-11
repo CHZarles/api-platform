@@ -19,4 +19,4 @@
 
 ## 后续决定
 
-具体变量命名、初始化凭证传递和轮换流程、服务器文件权限、Compose `env_file` 或 secrets 语法、GitHub 环境保护规则，在项目初始化和部署准备阶段确定。
+数据库和管理员初始化变量已在[启动步骤](../DEVELOPMENT.md#启动后端)列出，实际绑定见[应用配置](../../../backend/src/main/resources/application.yml)。凭证轮换、服务器文件权限、Compose secrets 和 GitHub 环境保护仍需在部署阶段确定。

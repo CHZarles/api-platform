@@ -5,6 +5,8 @@
 
 本页说明草稿创建、查阅、修改、首次发布、[目录阅读](#目录阅读设计计划)和[下架](#管理员下架计划)的组件职责、调用顺序与测试入口。业务规则见[领域模型](API-DOMAIN-MODEL.md)，字段及恢复见 [HTTP 契约](API-HTTP-API.md)，数据字典与提交边界见[数据库设计](API-DATABASE-DESIGN.md)。操作步骤见[使用指南](USER-GUIDE.md)。
 
+本页的页面流程、客户端组件、hash 路由和浏览器断言仅约束[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)，正式前端依据 [API 契约](API-CONTRACTS.md)独立实现。
+
 <a id="记录与编号选择"></a>
 ## 数据与编号
 
@@ -170,14 +172,11 @@ sequenceDiagram
 <a id="目录阅读设计计划"></a>
 ## 目录阅读
 
-目录后端与网页已实现，对应[目录需求与 C-A1 至 C-A9](PRODUCT-SCOPE.md#已发布-api-目录的需求分析计划)，沿用用户已确认的 C-Q1、C-Q2。[HTTP 结构及恢复](API-HTTP-API.md#目录阅读接口计划)与[数据读取规则](API-DATABASE-DESIGN.md#目录读取计划)分别在对应文档维护，不修改管理侧契约。
+目录后端已实现。验收条件见[目录需求与 C-A1 至 C-A9](PRODUCT-SCOPE.md#已发布-api-目录的需求分析计划)，协议见[目录契约](API-HTTP-API.md#目录阅读接口计划)，投影与可见性见[数据读取规则](API-DATABASE-DESIGN.md#目录读取计划)。以下页面设计用于后端自用验证。
 
 ### 方案与数据结构
 
-| 方案 | 取舍 |
-| --- | --- |
-| 直接读取已有配置版本的文档投影 | 采用。版本是已提交文档的唯一来源，无须复制、同步或新增迁移。查询和响应均限制字段，普通用户不能拿到管理配置。 |
-| 发布时另写目录表或复用完整管理响应后删字段 | 不采用。前者增加两份数据的一致性责任，后者使目录依赖草稿管理模型，并容易遗漏敏感字段。 |
+目录直接投影已提交配置版本，不维护副本。查询和响应均限制字段，避免泄露管理配置。
 
 `platform.api.catalog` 承担目录读取，不依赖 `platform.api.draft` 的管理模型。后端数据类型如下。
 
@@ -186,7 +185,7 @@ sequenceDiagram
 | `CatalogSummary` | `UUID apiId, String name`，只表示目录条目。 |
 | `CatalogPage` | `List<CatalogSummary> items, UUID nextAfter`；复制列表，游标可空且序列化为显式 JSON `null`。 |
 | `CatalogInputField` | `String location, String name, String type, boolean required`；在存储解码边界检查完整性与枚举，构造后内部不再重复验证。 |
-| `CatalogDetail` | `UUID apiId, int versionNumber, String name, String description, String method, List<CatalogInputField> inputFields, String requestExample, String responseExample`；复制字段列表，仅可选说明与示例为空并在 JSON 中省略。没有上游或来源管理字段。 |
+| `CatalogDetail` | `UUID apiId, int versionNumber, String name, String description, String method, List<CatalogInputField> inputFields, String requestExample, String responseExample, String invocationPath`；复制字段列表，仅可选说明与示例为空并在 JSON 中省略。没有上游或来源管理字段。 |
 
 [CatalogModels](../../backend/src/main/java/platform/api/catalog/CatalogModels.java) 持有上述包内 records。`DraftModels` 仍为包内可见，没有为复用几项字段而公开整个草稿模型，也没有目录实体、通用仓储或映射框架。
 
@@ -202,7 +201,7 @@ sequenceDiagram
 | [ApiCatalog.tsx](../../frontend/src/ApiCatalog.tsx) | 管理目录子路由、列表与详情读取状态、分页、重试和失效回调。名称与示例只作文本渲染，不用 HTML 或 JSON 数值重建；不复用会展示上游信息的管理详情组件。 |
 | [App](../../frontend/src/App.tsx) | 身份恢复成功后为正常普通用户挂载目录；空 hash 默认目录首屏，并提供 `#/catalog` 链接。管理员导航及管理页面保持原样。目录读取不等待 CSRF；身份拒绝复用现有登录恢复或身份重读，`restoreIdentity` 同时匹配实际状态与错误码。 |
 
-后端允许正常管理员读取目录端点，因为目录只要求正常登录；本次不新增管理员目录导航，不改变管理员 Key 或调用资格。新增方法按项目要求使用中文注释说明作用，注释不替代契约或测试。
+目录端点只要求正常登录，正常管理员也可读取。页面导航不决定 Key 管理或调用资格。
 
 ```mermaid
 classDiagram
@@ -293,7 +292,8 @@ sequenceDiagram
     Note over Page,DB: 所有读取均不请求上游，不触发保存或发布
 ```
 
-### 验收数据与测试计划
+<a id="验收数据与测试计划"></a>
+### 验收数据与测试入口
 
 下表是完整目录行为的验收目标，不是逐项执行报告。后端、前端模拟请求与真实服务测试入口见[测试入口](#测试入口)，实际运行范围由 Issue 和开发日志记录。发布可见性已有确定性交错测试，不以普通浏览通过代替事务边界验证。
 

@@ -123,17 +123,22 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 
 ### HTTP 复验
 
-不启动前端也可验证账号和草稿接口。在 `backend` 运行定向的真实 HTTP 测试：
+不启动前端也可验证后端。在 `backend` 使用 `./mvnw -Dtest=测试选择器 test`，按下表选择范围。同一工作树的 Maven 命令串行运行，避免相互清理构建产物。
 
-```sh
-./mvnw -Dtest=AccountStatusApiTests test
-./mvnw -Dtest=ApiDraftApiTests test
-./mvnw -Dtest=ApiCatalogApiTests test
-./mvnw -Dtest=ApiKeyApiTests,ApiKeyMaterialTests test
-./mvnw -Dtest=ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests test
-./mvnw -Dtest=ApiUnpublicationApiTests test
-./mvnw -Dtest=LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart test
-```
+| 行为 | 测试选择器 | 规则与实施入口 |
+| --- | --- | --- |
+| 初始化、登录与会话 | `BootstrapInitializationTests,AuthApiTests,SessionRestartTests` | [身份模型](IDENTITY-DOMAIN-MODEL.md) · [实施设计](IDENTITY-IMPLEMENTATION.md) |
+| 禁用、启用与旧会话失效 | `AccountStatusApiTests` | [账号状态](ACCOUNT-STATUS-IMPLEMENTATION.md) |
+| 重置密码与强制改密 | `PasswordApiTests` | [密码流程](ACCOUNT-PASSWORD-IMPLEMENTATION.md) |
+| 授予与撤销管理员角色 | `AccountRoleApiTests` | [角色变更](ACCOUNT-ROLE-IMPLEMENTATION.md) |
+| 草稿保存、修改与首次发布 | `ApiDraftApiTests,DraftValidationTests` | [配置模型](API-DOMAIN-MODEL.md) · [实施设计](API-CONFIGURATION-IMPLEMENTATION.md) |
+| 独立登录身份读取目录 | `ApiCatalogApiTests` | [目录规则](API-DOMAIN-MODEL.md#目录阅读规则计划) |
+| 个人 Key 创建、元数据与撤销 | `ApiKeyApiTests,ApiKeyMaterialTests` | [Key 模型](API-KEY-DOMAIN-MODEL.md) · [实施设计](API-KEY-IMPLEMENTATION.md) |
+| GET 调用、故障与受理顺序 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
+| 下架与已受理调用 | `ApiUnpublicationApiTests` | [下架设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员下架计划) |
+| V9 升级 V10 并重启 | `LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart` | [迁移要求](API-DATABASE-DESIGN.md#旧应用升级计划) |
+
+例如，单独复验下架时运行 `./mvnw -Dtest=ApiUnpublicationApiTests test`。这些是定向入口；交付所需完整回归使用上方 `clean verify`，不能以一个选择器替代全部验证。
 
 HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言；`ApiKeyMaterialTests` 单独验证随机材料与摘要。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)、[草稿接口](API-HTTP-API.md)和[Key 接口](API-KEY-HTTP-API.md)为准。不得在日志、终端输出或请求附件中保存创建返回的完整 Key。
 
@@ -184,13 +189,17 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 
 ### 前端协作边界
 
-现有文档中的前端测试契约、页面状态、hash 路由、组件结构、交互顺序和浏览器断言，只约束本后端开发工作使用的简易验证前端。它用于自动测试和复验，不作为独立正式前端的设计规范或交付门槛。
+前端与后端独立开发，只通过 [API 契约](API-CONTRACTS.md)对接。契约规定 HTTP 行为，各端自行决定内部设计、技术方案、agent 分工、模型和测试实现。共享仓库不使这些内部决定自动对另一端生效。
 
-正式前端可独立选择布局、组件、路由和交互实现，不要求通过简易前端专用测试。两者共同遵循已确认的业务规则、安全要求及后端 HTTP 契约；例如秘密不泄露、权限限制和不自动重发结果未知的写请求仍须满足。不能把某个页面实现方式等同于业务要求。
+接手前端任务，只读取前端 Issue、前端自身文档及相关 HTTP 契约；接手后端任务，读取后端 Issue、后端设计及相关契约。另一端的计划、讨论和 Issue 评论不补充或覆盖契约。需要调整对外行为时，在契约中明确变更后分别实施。
 
-后端变更以接口和真实服务验证为依据。需要浏览器时维护简易验证前端，不为后端验收修改正式前端，也不把简易前端测试通过表述为正式前端已验收。正式前端的实现与验收由其独立任务负责。
+#### 后端自用验证客户端
 
-仓库当前的 `frontend/` 就是正式前端，没有另设简易验证界面。历史上为后端复验写下的页面契约和浏览器断言留在仓库中，作为正式前端的回归测试：布局、路由、组件结构和文案可以按新设计改写，涉及会话、权限、CSRF、请求代次和结果未知写请求的断言必须保留。后端需要浏览器复验时，按上述原则在后端自己的测试范围内提供，不寄居在 `frontend/` 里。
+后端设计中的“前端约束”描述后端自动化测试自用的验证客户端。页面状态、hash 路由、组件结构、表单保留方式、精确操作顺序和浏览器断言均只约束该客户端；保留这些设计用于后端复验，不作为正式前端的页面规范或验收清单。
+
+当前 `frontend/` 是正式前端，仓库没有独立的后端自用验证界面。后端需要这类夹具时，放在自己的测试范围内。历史文档指向 `frontend/` 的代码或测试链接只作历史实现参考，不表示这些文件属于后端，也不授权后端修改它们。
+
+正式前端自行维护现有组件与浏览器测试，断言依据是 API 契约和前端任务。后端文档不要求保留某个组件、请求代次机制或断言写法。认证、CSRF、秘密处理及结果未知等对外语义仍按契约验证，不能因更换界面而丢失。后端自用客户端通过测试，不代表正式前端已验收。
 
 #### 改动范围
 
@@ -200,23 +209,31 @@ SESSION_COOKIE_SECURE=false java -jar target/identity-0.1.0.jar
 | --- | --- | --- |
 | `backend/**` | 后端 | 接口、迁移、服务与后端测试 |
 | `frontend/**` | 前端 | 正式前端的页面、设计系统、构建配置、组件测试和浏览器测试 |
-| `docs/api-platform/` 中的领域模型、HTTP 契约、数据库设计与实施设计 | 后端 | 定义业务与接口；前端据此实现，不改这些文件 |
+| `docs/api-platform/*-HTTP-API.md`、`API-CONTRACTS.md` | 契约 | 后端维护接口及示例，前端据此接入；跨端变更明确记录在契约中 |
+| `docs/api-platform/` 中的领域模型、数据库设计、实施设计及后端 ADR | 后端 | 后端内部设计与验证依据，不是正式前端规范 |
+| `frontend/` 下的说明、设计与 agent 指令 | 前端 | 前端内部开发依据，不是后端规范 |
 | `docs/api-platform/DEVELOPMENT.md`、`USER-GUIDE.md`、`README.md` | 各写自己那一段 | 不重写对方维护的章节 |
 | `CHANGELOG.md` | 各写自己的条目 | 只修改本人本次的记录 |
 
-- 后端不修改 `frontend/**`。需要界面配合时交给前端负责人，由前端改。浏览器测试双方都可以运行，但只有前端能改。
-- 前端不改 `backend/**` 和上表中的后端文档。需要新字段、新状态码或新的恢复动作时，按契约向下单，不自行在页面里模拟。
-- 一次变更若必须同时触及两侧，拆成两次提交：先后端契约与实现合入，再按已合入的契约改前端。不在同一次提交里同时改两侧，也不靠改对方测试来迁就自己的实现。
-- 契约与实现不一致时以 `docs/api-platform/` 里的 HTTP 契约为准，双方各改自己那一侧。
-- 发现对方路径的缺陷，报告位置和现象即可，不代改。
+- 后端不修改正式前端代码或测试，前端不修改后端代码或测试。联调可以运行另一端的已交付服务，但不把它的内部测试作为自己的实现规范。
+- 跨端行为变更先明确契约，再由两端独立提交和验收。契约缺陷按[变更与不一致](API-CONTRACTS.md#变更与不一致)处理，不靠修改对方测试使实现通过。
+- 根 `AGENTS.md` 仅路由共同协作规则；各端的 `AGENTS.md` 和任务指定的 skill、角色、模型只在相应任务范围生效。跨端治理任务可以按用户指定的范围同时调整双方文档。
+
+#### Issue 与开发决策
+
+每个开发 Issue 明确归属前端、后端或契约。新建时可在标题使用 `[frontend]`、`[backend]`、`[contract]`，不要求新增标签或改写历史 Issue。前后端分别维护自己的验收项、PR 和完成状态。
+
+需要另一端提供能力时，只链接契约变更及其可用版本，在本端记录依赖。另一端的 Issue 仅是依赖线索，不是本端工作指令；其实现步骤、评审意见和进度不复制为本端待办。涉及用户可见行为的决定须进入契约，不能只留在任一端 Issue 或 agent 对话中。
+
+一端完成、合并或关闭任务，不代表另一端完成。各端不修改对方 Issue 的验收项或状态。历史混合 Issue 按明确归属记录本端交付，不以局部完成勾选跨端组合验收项；需要继续开发时拆成相互引用的本端任务，保留原历史。
 
 ### 交付步骤
 
-1. 从原 Issue 选择一个可独立验收的行为，确认依赖、分支和本次停止点。没有依据且影响用户可见行为的问题先由用户决定。
+1. 从本端 Issue 选择一个可独立验收的行为，确认契约依赖、分支和本次停止点。没有依据且影响用户可见行为的问题先由用户决定。
 2. 按触达范围更新设计，明确正常流程、输入输出和必要失败路径。用具体场景确认可以写出断言。
 3. 先写契约断言，运行现有实现。失败后实现并复验；若已通过，保留回归测试，说明原能力已经满足要求。
 4. 对照规则、调用方和风险评审，从真实使用入口做必要验证。区分模拟测试、真实服务和生产环境。
-5. 在原 Issue 记录已验证项、命令与环境、提交或分支、遗留项和下一步；代码与实际验证同步写英文 CHANGELOG。按约定提交 PR、合并或停止。
+5. 在本端 Issue 记录已验证项、命令与环境、提交或分支、遗留项和下一步；代码与实际验证同步写英文 CHANGELOG，只增改自己的条目。按约定提交 PR、合并或停止。
 
 | 发生什么变化 | 更新什么文档 |
 | --- | --- |

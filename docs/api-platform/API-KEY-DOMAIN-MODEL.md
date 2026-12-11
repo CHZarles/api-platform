@@ -1,6 +1,6 @@
 # 个人 API Key 领域模型
 
-本页定义个人 Key 的归属与生命周期。[需求与 K-Q1](PRODUCT-SCOPE.md#个人-api-key-创建的需求分析计划)已确认。后端提供[HTTP 接口](API-KEY-HTTP-API.md)，[存储](API-KEY-DATABASE-DESIGN.md)使用 V9；[网页与页面恢复](API-KEY-IMPLEMENTATION.md#页面与秘密生命周期)尚未实现。实际验证状态见 [Issue #4](https://github.com/CHZarles/api-platform/issues/4) 和[开发日志](../../CHANGELOG.md)。
+本页定义个人 Key 的归属与生命周期。验收条件见[Key 需求](PRODUCT-SCOPE.md#个人-api-key-创建的需求分析计划)，请求与响应见[HTTP 契约](API-KEY-HTTP-API.md)，验证材料见[数据库设计](API-KEY-DATABASE-DESIGN.md)。
 
 ## 归属与凭证
 

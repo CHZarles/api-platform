@@ -1,10 +1,12 @@
 # 用户操作指南
 
-本页说明现有验证页面与 API 目录的使用方法。首次安装见[本地启动](DEVELOPMENT.md#本地启动)。账号由管理员创建，不开放自助注册。普通用户登录后可阅读已发布 API 文档，无需 API Key；HTTP 调用使用自己的 Key，见[调用接口](INVOCATION-HTTP-API.md)。正式前端独立设计和验收，见[协作边界](DEVELOPMENT.md#前端协作边界)。
+本页保留历史验证页面与 API 目录的操作说明，不作为正式前端的设计或验收依据。后端自用页面的约束见[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)。正式前端通过 [API 契约](API-CONTRACTS.md)独立设计和验收。
 
-个人 API Key 目前只有[HTTP 接口](API-KEY-HTTP-API.md)，尚无创建、查看或撤销的网页入口。调用路径从目录 HTTP 详情的 `invocationPath` 获取；创建 Key 本身不会发起调用。
+首次安装见[本地启动](DEVELOPMENT.md#本地启动)。账号由管理员创建，不开放自助注册。普通用户登录后可阅读已发布 API 文档，无需 API Key；HTTP 调用使用自己的 Key，见[调用接口](INVOCATION-HTTP-API.md)。
 
-管理员下架 API 目前只有[HTTP 接口](API-HTTP-API.md#api-下架与状态读取计划)，尚无正式网页入口。下架后重新读取目录不再显示该 API，旧详情地址也不返回文档。已打开页面不自动更新。管理员仍可通过管理接口读取原来源、发布版本和下架状态。
+个人 API Key 的创建、元数据读取和撤销见[HTTP 接口](API-KEY-HTTP-API.md)。调用路径从目录 HTTP 详情的 `invocationPath` 获取；创建 Key 本身不会发起调用。本页不维护正式前端的页面交付状态。
+
+管理员下架 API 及读取状态见[HTTP 接口](API-HTTP-API.md#api-下架与状态读取计划)。下架后重新读取目录不再显示该 API，旧详情地址也不返回文档。已打开页面不自动更新。管理员仍可读取原来源、发布版本和下架状态。
 
 ## 登录与退出
 

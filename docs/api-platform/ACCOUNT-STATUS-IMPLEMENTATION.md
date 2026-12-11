@@ -6,6 +6,8 @@
 
 本页说明账号列表、禁用和重新启用的组件边界及并发顺序。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md#账号管理规则)，请求与响应见 [HTTP 契约](IDENTITY-HTTP-API.md#查看和改变账号状态)，迁移和事务见[数据库设计](IDENTITY-DATABASE-DESIGN.md#管理写入事务与账号状态迁移)。本地复验见[开发指南](DEVELOPMENT.md)。
 
+本页的页面流程、客户端组件和浏览器断言仅约束[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)，正式前端依据 [API 契约](API-CONTRACTS.md)独立实现。
+
 [密码写入](ACCOUNT-PASSWORD-IMPLEMENTATION.md#组件接线)和[角色变更](ACCOUNT-ROLE-IMPLEMENTATION.md#组件接线)复用账号状态管理的事务锁、身份校验和 `UserManagement` 组件。
 
 ## 组件职责

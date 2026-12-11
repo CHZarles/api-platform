@@ -6,6 +6,8 @@
 
 本页说明授予和撤销管理员角色的组件边界、事务时序和测试入口。业务规则见[领域模型](IDENTITY-DOMAIN-MODEL.md#管理员角色变更)，接口与页面恢复见 [HTTP 契约](IDENTITY-HTTP-API.md#授予和撤销管理员角色)，表结构与提交边界见[数据库设计](IDENTITY-DATABASE-DESIGN.md#角色变更记录与事务)。
 
+本页的页面流程、客户端组件和浏览器断言仅约束[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)，正式前端依据 [API 契约](API-CONTRACTS.md)独立实现。
+
 ## 组件接线
 
 | 入口 | 当前职责与复用点 |
