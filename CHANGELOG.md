@@ -2,6 +2,8 @@
 
 ## 2026-12-11
 
+- Detail the proposed API identity foundation (Issue #35): a non-null composite current-version reference, one authoritative lifecycle state, transactional V10 data migration, short management/admission transactions and unchanged V1 HTTP contract. Specify the upgrade, rollback, strict-client compatibility and concurrency test plan; defer public multi-version decisions to their own contract task. Documentation only; no code, migration, executable test or dependency changes. No runtime validation or migration performed.
+
 - Record the confirmed API identity and publication lifecycle design (ADR-0022, Issue #33). Preserve first-publication identity and immutable receipts; define a shared working draft, lifecycle-gated publication, version selection and compatibility boundaries for future implementation. Documentation only; no runtime tests or migration executed.
 
 - Establish Frontend Standards v1.0 and the official frontend roadmap. Preserve the existing frontend collaboration rules; add scoped product, design, UI/UX, architecture, engineering and testing standards, plus milestone targets and issue-planning references. Planned tooling and features remain distinct from implemented capabilities.

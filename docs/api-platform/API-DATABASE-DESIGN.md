@@ -149,8 +149,69 @@ WHERE api_id = ? AND version_number = 1
 
 ## API 主实体与多版本迁移计划
 
-领域关系见[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)。本节是详细设计输入，不是已执行迁移或最终 DDL。
+状态：基础切片详细设计提议，尚未实现或执行迁移。依据 [ADR-0022](adr/0022-api-identity-and-publication-lifecycle.md) 与[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)。本次只使已有 API 具有独立身份、唯一生命周期和当前版本引用，仍只允许 V1。下列 SQL 片段是待评审的结构与查询设计，不是 Flyway 脚本。
 
-基础切片拟新增 API 主体及同一 API 的当前版本引用，将现有版本 1 与下架事实回填为相应状态。尚未首次发布的草稿保持原身份和数据，不提前生成对外 apiId。现行 V1–V10 不修改；若实施时仍以 V10 为最新，新增 V11。保留原版本、来源外键、修订、快照、调用地址、会话和 Key。旧下架记录不可丢失；切换后只有一个权威生命周期来源，禁止双写产生不一致。先停旧实例及流量，确认迁移成功才开放服务，不允许不识别新状态或版本的旧应用混服。
+### 基础切片数据字典与约束
 
-后续多版本切片需评估版本号约束、来源唯一约束、工作草稿唯一性、当前指针的同 API 引用约束以及下架记录的关联。拟保留每来源最多一个不可变版本，区分可编辑工作来源与已冻结历史来源。版本插入、冻结及指针切换必须原子提交；目录分页先按生命周期与当前版本过滤再限制行数。详细设计须确定 DDL、锁与约束、迁移失败处理、真实旧应用升级及重启断言后才实施。不得以本节替代迁移脚本审查。
+拟新增 `platform_api`，不复制版本配置、名称或来源修订。
+
+| 列或约束 | 提议 |
+| --- | --- |
+| `api_id uuid` | 非空、主键 `pk_platform_api`；沿用已发布 API 编号；新编号仍在首次发布时分配。无数据库默认值。 |
+| `current_version_number integer` | 非空，正整数；引用同一 API 的配置版本。基础切片保持 V8 的 version_number = 1 约束，故有效引用只能为 1。 |
+| `status varchar(16)` | 非空，CHECK 仅允许 PUBLISHED、UNPUBLISHED。无默认状态；首次发布明确写 PUBLISHED。下架保留当前版本引用。 |
+| `fk_platform_api_current_version` | 复合外键 (api_id, current_version_number) → api_config_version(api_id, version_number)，ON DELETE NO ACTION，DEFERRABLE INITIALLY DEFERRED。 |
+| `fk_api_config_version_api` | api_config_version.api_id → platform_api.api_id，ON DELETE RESTRICT，非延迟。已有主键、来源唯一键、来源外键及配置约束均保留。 |
+
+复合外键防止指针引用另一个 API 的版本；非空及外键防止已提交的主体没有版本。选择延迟检查当前引用，是为了首次发布在同一事务先插入主体、再插入版本，避免允许永久空指针、临时生命周期值或额外事务。版本写入后主动执行 `SET CONSTRAINTS fk_platform_api_current_version IMMEDIATE`，检查通过才构造预备回执；事务确认结束才返回。反向外键禁止无主体版本。管理 API 无删除或改写历史版本的入口。版本内容继续仅插入、读取；SQL 外键不替代来源冻结和服务层不可变规则。所有可达写入由[实施设计](API-CONFIGURATION-IMPLEMENTATION.md#api-主体与后续发布的实施边界计划)控制。
+
+草稿 V6/V7 不新增列、不改 revision 或其默认值。初始草稿仍未关联主体，版本形成后才可通过来源唯一键追溯。旧 `api_unpublication` 只有 api_id 与固定版本 1 两项事实；回填后以主体中的同一编号、UNPUBLISHED 和当前 V1 完整表达。基础切片迁移成功后移除该冗余表，不保留可被误用的第二状态来源；不是删除下架 API 或历史版本，也不凭空添加原因、操作者和时间。若将来允许恢复上架，须另行明确是否保留独立操作历史。
+
+主键索引支持按 API UUID 排序及范围读取；版本复合主键支持精确 join；来源唯一索引支持按来源核对。基础切片不增加名称索引、JSON 索引或额外目录表，也不因假设的未来负载增加索引；性能另按实际测量决定。
+
+### V10 升级与切换顺序
+
+以 PostgreSQL 16 的事务型 DDL 和 Flyway 追加迁移为设计基础。实施前重新确认最高版本；若仍为 V10，新增 V11，V1–V10 原文件和校验和不变。此处不授权创建迁移脚本。切换只允许旧后端全部停止后由新后端迁移，不允许滚动混服。
+
+1. 记录旧应用提交、Flyway 已应用版本、目标库与可恢复备份；停止入口的新请求，排空已受理调用与旧管理事务，停止全部旧实例（含可能访问该库的后台进程）。未排空或无法确认无旧写入则不开始。不得以兼容旧客户端推断兼容旧后端。
+2. 在单一迁移事务中创建主体表及指向现有版本的复合外键；按版本表全部 V1 记录插入一行主体。按旧下架记录判断 PUBLISHED / UNPUBLISHED，不重新生成 UUID，不从草稿推断状态。
+3. 在旧表仍存在时验证回填：主体与版本行数一致；按 api_id 双向反连接均无缺项，指针等于原 version_number；主体 UNPUBLISHED 集合与旧下架集合双向差集为空，其余均为 PUBLISHED。任何校验失败中止迁移；不忽略、不自动补造版本或状态。草稿、版本的所有原列与 Key、账号、会话数据不重写。
+4. 在回填后增加版本到主体的反向外键并验证；确认新约束有效后移除旧下架表。上述 DDL、回填、校验及移除须同一事务，要么全部完成，要么回滚。禁止以 IF EXISTS、ON CONFLICT DO NOTHING 等方式掩盖部分执行或不一致。迁移中断时按 Flyway 历史和实际结构确认状态，不手工修改已执行迁移记录。
+5. 启动新应用并完成 Flyway、Hibernate 校验及原启动流程；先在关闭的入口内做结构与原 HTTP 行为检查，再开放新流量。升级后的应用不得再查询或写旧下架表。旧 V10 二进制因缺少主体插入且依赖旧表，不能重新接入该库。基础切片仅旧客户端兼容，旧服务端不兼容。
+6. 迁移失败保持入口关闭，核对事务、版本与备份后修正并复验；升级成功后的应用故障优先前滚修正。已开始新写入后不得简单还原旧备份造成数据丢失。生产备份/恢复演练、具体权限和切换窗口另行授权，不提供降级脚本或本阶段生产操作。
+
+回填关系的评审查询形状：
+
+```sql
+SELECT v.api_id, v.version_number AS current_version_number,
+       CASE WHEN u.api_id IS NULL THEN 'PUBLISHED'
+            ELSE 'UNPUBLISHED' END AS status
+FROM api_config_version v
+LEFT JOIN api_unpublication u ON u.api_id = v.api_id
+WHERE v.version_number = 1;
+```
+
+回填应将上述投影完整插入主体，校验时用全部版本/下架记录的双向差集而不是只校验过滤后的计数。空库须可全量迁移；含同名 API、非零修订、未发布草稿及已下架 API 的 V10 库须无损升级。执行与证据要求见[基础验收计划](API-CONFIGURATION-IMPLEMENTATION.md#基础切片验收计划)。
+
+### 当前版本读取与可见性
+
+管理状态按主体编号单条语句 join 当前版本，返回原字段及主体状态，管理侧不以 PUBLISHED 为过滤条件；来源回执和草稿冻结检查仍按来源唯一键读取全部版本，绝不跟随当前指针。目录/调用先按 PUBLISHED 选择主体，再精确匹配指针，不把每个历史版本当一个 API。读操作和受理各使用其既有白名单，不能把管理完整快照直接公开。目录列表示意：
+
+```sql
+SELECT a.api_id, v.name
+FROM platform_api a
+JOIN api_config_version v
+  ON v.api_id = a.api_id
+ AND v.version_number = a.current_version_number
+WHERE a.status = 'PUBLISHED' AND a.api_id > ?
+ORDER BY a.api_id
+LIMIT 51;
+```
+
+首页省略游标谓词；详情改按编号等值条件并仅选择原 HTTP 白名单。管理状态查询同样按编号等值，不限制状态；调用投影仅取原受理所需的生效字段。连接键必须包含两个字段，不能靠 MAX(version_number)、版本 1 常量或无排序 LIMIT 1 选择当前版本。单条语句快照保证状态及配置一致。现有读取或解码失败仍走读取失败，不以无效数据构造默认配置。分页不承诺跨请求快照；游标指向的 API 下架后仍按 UUID 范围继续。锁及事务顺序由[配置实施](API-CONFIGURATION-IMPLEMENTATION.md#api-主体与后续发布的实施边界计划)与[调用实施](INVOCATION-IMPLEMENTATION.md#当前版本选择的演进计划)维护。
+
+### 后续多版本存储演进边界
+
+此处只记录候选物理方案供后续切片审查，不纳入 V11、不放宽现行版本约束、不新增接口。建议用独立活动槽 `api_working_draft` 持有 api_id（主键）、draft_id（唯一）、base_version_number，前两项分别引用主体与草稿，(api_id, base_version_number) 复合引用既有版本。槽只表示尚未发布的共享来源；冻结的来源归属由不可变版本与 source_draft_id 追溯，发布事务删除活动槽而不删除草稿。原初始来源无需迁移到槽。数据库唯一键保证每 API 最多一槽且同一草稿不会属于两个活动槽；“槽中草稿尚未形成版本”及基线等于当前选择由同一管理锁内的服务写入检查保证（跨表条件不能用普通 CHECK）。后续实施须覆盖所有来源入口，防止通过原初始发布入口绕过归属检查。若确需数据库额外防御约束，由该切片证明必要性后决定。
+
+多版本切片另加迁移将 V8 固定 1 的 CHECK 放宽为正整数（先从数据库目录确认实际约束名）；版本主键、来源唯一约束与主体复合指针外键保留。服务锁内使用当前版本 + 1，不用跨 API 全局序列、不覆盖历史快照；在正整数上限前检查溢出，其拒绝语义留待 HTTP 契约明确。新版本、槽移除、指针切换须原子提交。历史不删除、下架不丢引用；不支持重新上架、归档执行或回滚，亦不在基础切片存储未确定的审计字段。
