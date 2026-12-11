@@ -30,18 +30,10 @@ jobs:
           npm view vitest@4.1.12 version engines peerDependencies license --json
           cp package.json "$RUNNER_TEMP/original-package.json"
           cp package-lock.json "$RUNNER_TEMP/original-lock.json"
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from 'node:fs'
-          const pkg=JSON.parse(readFileSync('package.json','utf8'))
-          pkg.devDependencies.vitest='4.1.12'
-          writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n')
-          const lock=JSON.parse(readFileSync('package-lock.json','utf8'))
-          for (const path of Object.keys(lock.packages)) {
-            if (/^node_modules\/(vitest(?:\/|$)|@vitest\/)/.test(path)) delete lock.packages[path]
-          }
-          writeFileSync('package-lock.json',JSON.stringify(lock,null,2)+'\n')
-          JS
-          npm install --package-lock-only --ignore-scripts
+          npm exec --yes --package=npm@11.21.2 -- npm --version
+          npm exec --yes --package=npm@11.21.2 -- npm install --package-lock-only --ignore-scripts --save-dev --save-exact vitest@4.1.12
+          echo "Install and verification CLI: $(npm --version)"
+          test "$(npm --version)" = 10.9.8
           node --input-type=module <<'JS'
           import { readFileSync } from 'node:fs'
           import assert from 'node:assert/strict'
