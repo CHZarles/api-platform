@@ -63,6 +63,22 @@
         </configuration>
       </plugin>
       <plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin>
+      <!-- Isolated validation branch only: execute the final artifact after repackaging. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>packaged-api-identity</id>
+            <phase>verify</phase>
+            <goals><goal>test</goal></goals>
+            <configuration>
+              <includes><include>**/PackagedApiIdentityIT.java</include></includes>
+              <reportsDirectory>${project.build.directory}/packaged-api-identity-reports</reportsDirectory>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
     </plugins>
   </build>
 </project>
