@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  BASELINE_SHA: bb29a5636fa56e61b2516c58e23aca9c3d8f23e0
+  BASELINE_SHA: cbf183d5acfe733deb9183b4b2c1496804ef245a
 jobs:
   candidate:
     runs-on: ubuntu-24.04
@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: bb29a5636fa56e61b2516c58e23aca9c3d8f23e0
+          ref: cbf183d5acfe733deb9183b4b2c1496804ef245a
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: bb29a5636fa56e61b2516c58e23aca9c3d8f23e0
+          ref: cbf183d5acfe733deb9183b4b2c1496804ef245a
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
