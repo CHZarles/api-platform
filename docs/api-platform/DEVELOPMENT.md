@@ -156,7 +156,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 迁移由 Flyway 在启动时执行，已执行的迁移文件不修改。需要变更表结构时新增迁移。[ADR-0008](adr/0008-flyway-migrations.md)
 
-当前代码包含 V1 至 V10。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订、配置版本及下架记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。
+当前代码包含 V1 至 V11。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订、配置版本及下架记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。
 
 升级时按跨越的版本执行：
 
@@ -165,6 +165,8 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 - 升级 V8：先更新后端，再更新前端；所有管理写入进入新后端。旧 V7 不检查来源冻结，不能在已形成版本后恢复写入。[发布迁移](API-DATABASE-DESIGN.md#首次发布)
 - 升级 V9：新后端新增空的 Key 表和索引，不回填账号、会话或 API 配置。先部署后端并确认迁移成功，再开放未来的 Key 网页；本轮没有 Key 网页。[Key 迁移](API-KEY-DATABASE-DESIGN.md#只读与部署)
 - 升级 V10：先停止旧后端流量及实例，再由新应用迁移并提供服务。旧 V9 忽略下架记录，不能混服，也不能在下架后接回目录或调用流量。升级失败时保持入口关闭，修正后继续使用支持下架的版本；不提供降级或恢复系统。[下架升级](API-DATABASE-DESIGN.md#旧应用升级计划)
+
+- 升级 V11：停止入口、排空受理调用和管理事务、停止所有旧实例；追加迁移以主体接收全部旧下架事实，校验后移除冗余表。新旧服务不得混用；旧客户端仍按原契约。[V11 切换顺序](API-DATABASE-DESIGN.md#v10-升级与切换顺序)
 
 旧 Cookie 或旧响应兼容测试不代表可以混用新旧应用部署。
 

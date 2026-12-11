@@ -43,13 +43,13 @@
 
 ## 受理事务与数据读取
 
-调用模块不单独写入持久化对象。当前受理查询依赖 V10 的下架表，结构及升级见[下架记录与可见性](API-DATABASE-DESIGN.md#下架记录与可见性计划)。V1 至 V9、Key 摘要和会话序列化保持不变，无须数据回填。依赖索引及读取关系如下。
+调用模块不单独写入持久化对象。受理查询使用 V11 的 API 主体状态及当前版本，结构及升级见[下架记录与可见性](API-DATABASE-DESIGN.md#下架记录与可见性计划)。旧下架事实回填至主体，Key 摘要和会话序列化保持不变。依赖索引及读取关系如下。
 
 | 数据关系 | 读取与用途 |
 | --- | --- |
 | `api_key.owner_id -> platform_user.id` | 用现有摘要唯一索引定位 Key，再检查 `revoked_at IS NULL` 和账号 `enabled`。不检查 role、must_change_password、auth_version 或网页登录期限。 |
-| `api_config_version(api_id, version_number)` | 用现有复合主键读取版本 `1` 的目标原点、路径、字段定义、生效超时和固定方法、认证方式。无需读取来源草稿、说明或示例。 |
-| `api_unpublication.api_id` | 用主键排除已下架 API，不改变已发布快照。完整可见性条件见[数据库设计](API-DATABASE-DESIGN.md#下架记录与可见性计划)。 |
+| `api_config_version(api_id, version_number)` | 用主体当前引用和现有复合主键读取所选版本的目标原点、路径、字段定义、生效超时和固定方法、认证方式；V8 约束仍只允许版本 1。无需读取来源草稿、说明或示例。 |
+| `platform_api(api_id, current_version_number, status)` | 用主键定位主体，仅允许 PUBLISHED，并以复合引用选择配置，不改变已发布快照。完整可见性条件见[数据库设计](API-DATABASE-DESIGN.md#下架记录与可见性计划)。 |
 | `AdmittedCall` | 只存在本次请求内，绑定 Key、用户和实际配置版本，供本次响应及未来调用记录集成。后续任务不能改为根据结束时的配置反推版本。 |
 
 受理使用具名 `invocation-admit` 的 TransactionTemplate，READ_COMMITTED、5 秒超时，参加现有主数据源事务管理器。它取得 `pg_advisory_xact_lock(348345, 1)`，与当前禁用、启用、Key 撤销、发布和下架使用相同顺序。事务不是只读模式，避免只读事务与数据库咨询锁的兼容问题。
@@ -60,11 +60,11 @@ FROM api_key k
 JOIN platform_user u ON u.id = k.owner_id
 WHERE k.secret_digest = ? AND k.revoked_at IS NULL AND u.enabled;
 
-SELECT api_id, version_number, method, upstream_base_url, upstream_path,
-       input_fields_json, upstream_auth, timeout_seconds
-FROM api_config_version v
-WHERE api_id = ? AND version_number = 1
-  AND NOT EXISTS (SELECT 1 FROM api_unpublication u WHERE u.api_id = v.api_id);
+SELECT a.api_id, v.version_number, v.method, v.upstream_base_url, v.upstream_path,
+       v.input_fields_json, v.upstream_auth, v.timeout_seconds
+FROM platform_api a JOIN api_config_version v
+  ON v.api_id=a.api_id AND v.version_number=a.current_version_number
+WHERE a.api_id = ? AND a.status='PUBLISHED';
 ```
 
 第一条只绑定本请求完整 Key 的 SHA-256 字节，查到即证明提交凭证的摘要与唯一验证材料一致。没有行即统一凭证拒绝；数据库异常不能当成没有行。不将摘要读取出来再做字符串比较，不用公开 Key 编号查询调用资格。
@@ -161,7 +161,7 @@ sequenceDiagram
     participant Call as 调用受理
     participant Net as 上游
     alt 下架先取得锁并提交
-        Admin->>DB: 复核权限，插入下架记录
+        Admin->>DB: 复核权限，条件更新主体状态
         Call->>DB: 等同一把事务锁
         Admin->>DB: 提交，释放锁
         DB-->>Call: 获锁，验证 Key，版本查询无可用行
@@ -201,7 +201,7 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 
 并发测试通过同步点及数据库锁等待确认顺序。禁用或撤销先提交时拒绝；受理先完成时继续，上游暂停不阻塞管理事务。最终状态或 `sleep` 不能代替顺序证据。
 
-打包验收使用最终 JAR、独立 PostgreSQL 与可计数模拟上游，通过 HTTP 完成发布、创建 Key、读取调用路径、成功调用及必要失败流程。完整构建保留旧 Cookie、V1 至 V10 迁移、目录字段及权限回归；JAR 不含测试夹具，生成示例须脱敏。命令见[开发指南](DEVELOPMENT.md#http-复验)，历史执行结果及限制见[开发日志](../../CHANGELOG.md)。调用记录、性能、平台级保护及生产部署另行验收。
+打包验收使用最终 JAR、独立 PostgreSQL 与可计数模拟上游，通过 HTTP 完成发布、创建 Key、读取调用路径、成功调用及必要失败流程。完整构建保留旧 Cookie、V1 至 V11 迁移、目录字段及权限回归；JAR 不含测试夹具，生成示例须脱敏。命令见[开发指南](DEVELOPMENT.md#http-复验)，历史执行结果及限制见[开发日志](../../CHANGELOG.md)。调用记录、性能、平台级保护及生产部署另行验收。
 
 后端若需要页面或浏览器断言，适用[后端自用验证客户端范围](DEVELOPMENT.md#后端自用验证客户端)。正式前端依据 [API 契约](API-CONTRACTS.md)独立接入与验收。
 
@@ -211,7 +211,7 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 
 保留 invocation-admit 短事务，主数据源、READ_COMMITTED、5 秒超时，先取 `pg_advisory_xact_lock(348345, 1)`，复核 Key 与归属账号资格，再用上述单条查询选状态和快照，再按已选字段进行输入校验。事务正常结束才交付不可变 AdmittedCall（实际 apiId、versionNumber、目标、查询编码、超时等），之后执行原上游逻辑。拒绝、锁/读取/解码故障或事务结束失败均不请求上游；响应及日志沿用原契约，不改鉴权或错误顺序。不得在上游等待时持有连接或管理锁、或在调用完成时再取当前版本。版本头来自实际受理对象。
 
-| 确定交错 | 计划断言 |
+| 确定交错 | 验收断言 |
 | --- | --- |
 | 首次发布双 INSERT 后暂停、调用尝试受理 | 用实际 PostgreSQL 锁等待证实调用尚未受理；发布提交后可读 V1，回滚后拒绝且零上游，不见半成品。 |
 | 下架 UPDATE 后暂停、调用尝试受理 | 锁等待后下架提交则新调用原 404 且零上游；下架回滚则可按 V1 完成。 |
