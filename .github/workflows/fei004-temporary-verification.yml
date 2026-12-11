@@ -1,0 +1,200 @@
+name: FE-I004 M1 regression verification
+on:
+  push:
+    branches: [frontend/verify/fe-i004]
+permissions:
+  contents: read
+env:
+  BASELINE_SHA: 72381bc0706d4b38cfd13ec38f5bc030475b0418
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 72381bc0706d4b38cfd13ec38f5bc030475b0418
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: Verify unchanged dependency blobs
+        id: install
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
+          node --version
+          npm --version
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
+          npm ci
+      - name: Full and production security audit
+        shell: bash
+        run: |
+          set +e
+          npm audit --json > "$RUNNER_TEMP/full.json"
+          full_rc=$?
+          npm audit --omit=dev --json > "$RUNNER_TEMP/production.json"
+          prod_rc=$?
+          echo "AUDIT_EXIT full=$full_rc production=$prod_rc"
+          cat "$RUNNER_TEMP/full.json" "$RUNNER_TEMP/production.json"
+          test "$full_rc" = 0 && test "$prod_rc" = 0
+      - name: Existing unit and component tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+      - name: TypeScript and production build
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run build
+      - name: Verify checkout unchanged
+        if: always()
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fei004-audit
+          path: |
+            ${{ runner.temp }}/full.json
+            ${{ runner.temp }}/production.json
+          if-no-files-found: warn
+          retention-days: 7
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 72381bc0706d4b38cfd13ec38f5bc030475b0418
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .fei004-harness
+          sparse-checkout: .github/verification
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare isolated environment
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASELINE_SHA"
+          git rev-parse HEAD
+          node --version
+          npm --version
+          java -version
+          dbpass=$(openssl rand -hex 24)
+          adminpass=$(openssl rand -hex 24)
+          echo "::add-mask::$dbpass"
+          echo "::add-mask::$adminpass"
+          docker run --name fei004-db -d -p 127.0.0.1:15432:5432 -e POSTGRES_DB=identity -e POSTGRES_USER=identity -e POSTGRES_PASSWORD="$dbpass" postgres:16-alpine
+          for i in $(seq 1 60); do
+            if docker exec fei004-db pg_isready -U identity -d identity; then break; fi
+            sleep 2
+          done
+          docker exec fei004-db pg_isready -U identity -d identity
+          docker exec fei004-db postgres --version
+          {
+            echo 'DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/identity'
+            echo 'DATABASE_USERNAME=identity'
+            echo "DATABASE_PASSWORD=$dbpass"
+            echo 'BOOTSTRAP_ADMIN_USERNAME=admin'
+            echo "BOOTSTRAP_ADMIN_PASSWORD=$adminpass"
+            echo 'SESSION_COOKIE_SECURE=false'
+            echo 'E2E_ADMIN_USERNAME=admin'
+            echo "E2E_ADMIN_PASSWORD=$adminpass"
+            echo 'API_PROXY_TARGET=http://127.0.0.1:18080'
+          } >> "$GITHUB_ENV"
+      - name: Install frontend and browser
+        working-directory: frontend
+        run: |
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright --version
+          node --input-type=module -e "import { chromium } from '@playwright/test'; const b = await chromium.launch(); console.log('Browser version '+b.version()); await b.close()"
+      - name: Start matching backend and verify readiness
+        working-directory: backend
+        shell: bash
+        run: |
+          setsid ./mvnw --batch-mode spring-boot:run -Dspring-boot.run.arguments='--server.port=18080 --server.address=127.0.0.1' > "$RUNNER_TEMP/fei004-backend.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/fei004-backend.pid"
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:18080/api/auth/csrf > /dev/null 2>&1; then
+              echo 'Backend ready: GET /api/auth/csrf'
+              docker exec fei004-db psql -U identity -d identity -Atc "SELECT version || ':' || success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank"
+              test "$(docker exec fei004-db psql -U identity -d identity -Atc "SELECT count(*) FROM flyway_schema_history WHERE version='11' AND success")" = 1
+              echo 'FEI004_MIGRATION V11 applied'
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Backend readiness failed; see sanitized status only'
+          exit 1
+      - name: Original 31 real-service Playwright tests
+        if: ${{ !cancelled() && (success() || failure()) }}
+        working-directory: frontend
+        shell: bash
+        run: |
+          if ! curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null 2>&1; then
+            echo 'BLOCKED: backend unavailable'
+            exit 1
+          fi
+          npm run test:e2e -- --workers=1 --reporter=line --output="$RUNNER_TEMP/fei004-e2e"
+      - name: Independent real-browser UI probes
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        shell: bash
+        run: |
+          curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null
+          mkdir -p "$RUNNER_TEMP/fei004-ui"
+          test -f ../.fei004-harness/.github/verification/fei004-probe.mjs
+          setsid npm run dev -- --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/fei004-vite.log" 2>&1 &
+          vitepid=$!
+          trap 'kill -TERM -- "-$vitepid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do if curl -fsS http://127.0.0.1:4173/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          curl -fsS http://127.0.0.1:4173/ >/dev/null
+          FEI004_OUTPUT="$RUNNER_TEMP/fei004-ui" node ../.fei004-harness/.github/verification/fei004-probe.mjs
+      - name: Verify checkout unchanged
+        if: always()
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
+          cd frontend
+          test "$(git hash-object package.json)" = 6b81548a4dfa5417831dde21a081f7a992947cfe
+          test "$(git hash-object package-lock.json)" = 005969576c6e97a00aa3d888a200ca79a79ea106
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fei004-real-e2e-screenshots
+          path: ${{ runner.temp }}/fei004-e2e/**/*.png
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fei004-ui-evidence
+          path: ${{ runner.temp }}/fei004-ui/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Cleanup isolated services
+        if: always()
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/fei004-backend.pid"; then kill -TERM -- "-$(cat "$RUNNER_TEMP/fei004-backend.pid")" 2>/dev/null || true; fi
+          if docker inspect fei004-db >/dev/null 2>&1; then docker rm -f fei004-db >/dev/null; fi
+          for i in $(seq 1 20); do if test -z "$(ss -H -ltn 'sport = :18080')"; then break; fi; sleep 1; done
+          ! docker inspect fei004-db >/dev/null 2>&1
+          test -z "$(ss -H -ltn 'sport = :18080')"
+          test -z "$(ss -H -ltn 'sport = :4173')"
+          echo 'FEI004_CLEANUP database absent; frontend and backend listening sockets absent'
