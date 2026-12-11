@@ -6,12 +6,13 @@ import { ApiCatalog } from './ApiCatalog'
 
 const apiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const otherId = '8f86a16c-4598-48bc-9762-28ec7fbd80e8'
-const detail = { apiId, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [] }
+const detail = { apiId, invocationPath: `/api/invoke/${apiId}`, versionNumber: 1, name: '库存查询', method: 'GET', inputFields: [] }
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const problem = (code: string, status: number) => json({ code, message: '服务端提示' }, status)
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   window.history.replaceState(null, '', '/')
 })
@@ -169,7 +170,7 @@ test('换 API 与手动重读先撤下旧文档，再显示当前读取结果', 
   await navigate(`#/catalog/${otherId}`)
   expect(screen.queryByText('库存查询')).toBeNull()
   expect(screen.getByText('正在读取 API 目录…')).toBeTruthy()
-  await act(async () => next.resolve(json({ ...detail, apiId: otherId, name: '当前文档' })))
+  await act(async () => next.resolve(json({ ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}`, name: '当前文档' })))
   await screen.findByText('当前文档')
   await userEvent.setup().click(screen.getByRole('button', { name: '重新读取 API 文档' }))
   expect(screen.queryByText('当前文档')).toBeNull()
@@ -182,7 +183,7 @@ test.each(['success', 'failure', 'expired', 'restricted'])('旧地址迟到的 %
   window.history.replaceState(null, '', `#/catalog/${apiId}`)
   const old = deferred()
   vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(old.promise)
-    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, name: '当前文档' })))
+    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}`, name: '当前文档' })))
   const { recoverSession, reloadIdentity } = mount()
   await navigate(`#/catalog/${otherId}`)
   await screen.findByText('当前文档')
@@ -258,7 +259,7 @@ test('地址已经变化但 hashchange 尚未派发时，旧 401 不能恢复身
   window.history.replaceState(null, '', `#/catalog/${apiId}`)
   const old = deferred()
   vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(old.promise)
-    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, name: '当前文档' })))
+    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}`, name: '当前文档' })))
   const { recoverSession, reloadIdentity } = mount()
   await act(async () => {
     window.history.replaceState(null, '', `#/catalog/${otherId}`)
@@ -274,13 +275,83 @@ test('原生 hash 赋值到 hashchange 事件之间的旧 401 不触发身份恢
   window.history.replaceState(null, '', `#/catalog/${apiId}`)
   const old = deferred()
   vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(old.promise)
-    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, name: '当前文档' })))
+    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}`, name: '当前文档' })))
   const { recoverSession, reloadIdentity } = mount()
   await act(async () => {
     window.location.hash = `#/catalog/${otherId}`
     old.resolve(problem('SESSION_EXPIRED', 401))
   })
   await screen.findByText('当前文档')
+  expect(recoverSession).not.toHaveBeenCalled()
+  expect(reloadIdentity).not.toHaveBeenCalled()
+})
+
+test('键盘复制真实路径，成功与失败均不请求后端或导航', async () => {
+  const user = userEvent.setup()
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
+  const fetchMock = vi.fn().mockResolvedValue(json(detail))
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState(null, '', `#/catalog/${apiId}`)
+  mount()
+  const button = await screen.findByRole('button', { name: '复制路径', exact: true })
+  expect(screen.getByText(detail.invocationPath, { exact: true })).toBeTruthy()
+  button.focus()
+  await user.keyboard('{Enter}')
+  await screen.findByText('路径已复制。')
+  expect(write).toHaveBeenCalledWith(detail.invocationPath)
+  expect(document.activeElement).toBe(button)
+  await user.keyboard(' ')
+  await screen.findByText('复制失败，请手动选择路径复制。')
+  expect(screen.queryByText('路径已复制。')).toBeNull()
+  expect(write).toHaveBeenCalledTimes(2)
+  expect(fetchMock.mock.calls).toEqual([[`/api/catalog/${apiId}`, undefined]])
+  expect(window.location.hash).toBe(`#/catalog/${apiId}`)
+})
+
+test('剪贴板不可用时显示失败而不是成功', async () => {
+  const user = userEvent.setup()
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+  try {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(detail)))
+    window.history.replaceState(null, '', `#/catalog/${apiId}`)
+    mount()
+    await user.click(await screen.findByRole('button', { name: '复制路径' }))
+    await screen.findByText('复制失败，请手动选择路径复制。')
+    expect(screen.queryByText('路径已复制。')).toBeNull()
+  } finally {
+    if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
+    else Reflect.deleteProperty(navigator, 'clipboard')
+  }
+})
+
+test('旧路径复制迟到不会覆盖新详情反馈', async () => {
+  const user = userEvent.setup()
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockReturnValueOnce(pending)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(detail))
+    .mockResolvedValueOnce(json({ ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}`, name: '当前文档' })))
+  window.history.replaceState(null, '', `#/catalog/${apiId}`)
+  mount()
+  const button = await screen.findByRole('button', { name: '复制路径' })
+  await user.click(button)
+  expect(screen.getByText('正在复制…')).toBeTruthy()
+  await user.click(button)
+  expect(write).toHaveBeenCalledTimes(1)
+  await navigate(`#/catalog/${otherId}`)
+  await screen.findByText(`/api/invoke/${otherId}`)
+  await act(async () => finish())
+  expect(screen.queryByText('路径已复制。')).toBeNull()
+  expect(screen.queryByText(detail.invocationPath)).toBeNull()
+})
+
+test('无效路径不会展示复制入口或触发身份恢复', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json({ ...detail, invocationPath: '/api/invoke/other' })))
+  window.history.replaceState(null, '', `#/catalog/${apiId}`)
+  const { recoverSession, reloadIdentity } = mount()
+  await screen.findByText('暂时无法读取 API 目录，请重试。')
+  expect(screen.queryByRole('button', { name: '复制路径' })).toBeNull()
   expect(recoverSession).not.toHaveBeenCalled()
   expect(reloadIdentity).not.toHaveBeenCalled()
 })

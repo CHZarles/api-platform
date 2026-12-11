@@ -129,7 +129,7 @@ test('管理员网页发布后，普通用户找到文档、刷新与直接打�
       const forbidden: string[] = []
       first.page.on('request', incoming => {
         const path = new URL(incoming.url()).pathname
-        if (path.startsWith('/api/admin/') || path.startsWith('/api/catalog') && incoming.method() !== 'GET') forbidden.push(`${incoming.method()} ${path}`)
+        if (path.startsWith('/api/invoke/') || path.startsWith('/api/admin/') || path.startsWith('/api/catalog') && incoming.method() !== 'GET') forbidden.push(`${incoming.method()} ${path}`)
       })
       await expect(first.page.getByRole('region', { name: 'API 目录', exact: true }).getByRole('link', { name: / · / }).first()).toBeVisible()
       await first.page.screenshot({ path: testInfo.outputPath('catalog-list.png'), fullPage: true })
@@ -137,6 +137,7 @@ test('管理员网页发布后，普通用户找到文档、刷新与直接打�
       const catalog = first.page.getByRole('region', { name: 'API 目录', exact: true })
       await expect(catalog.getByText(name, { exact: true })).toBeVisible()
       await expect(catalog.getByText(version.apiId, { exact: true })).toBeVisible()
+      await expect(catalog.getByText(`/api/invoke/${version.apiId}`, { exact: true })).toBeVisible()
       await expect(catalog.getByText('sku', { exact: true })).toBeVisible()
       await expect(catalog.getByText('includeEmpty', { exact: true })).toBeVisible()
       await expect(catalog.getByText('false', { exact: true })).toBeVisible()
@@ -297,4 +298,54 @@ test('旧详情迟到的真实响应不能覆盖新编号或把新页面当成�
     await expect(catalog.getByText(second.apiId, { exact: true })).toBeVisible()
     await expect(catalog.getByText(first.apiId, { exact: true })).toHaveCount(0)
   } finally { release(); await user.context.close() }
+})
+
+test('真实目录在桌面及移动视口展示并复制精确路径，不发起调用', async ({ browser }, testInfo) => {
+  const version = await publish(`路径-${randomUUID()}`, { inputFields: [{ location: 'QUERY', name: 'sku', type: 'STRING', required: true }] })
+  const path = `/api/invoke/${version.apiId}`
+  const account = await reader()
+  const user = await userPage(browser, account, `#/catalog/${version.apiId}`)
+  try {
+    await user.context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const catalog = user.page.getByRole('region', { name: 'API 目录', exact: true })
+    const response = await user.context.request.get(`/api/catalog/${version.apiId}`)
+    expect(response.status()).toBe(200)
+    expect((await response.json()).invocationPath).toBe(path)
+    await expect(catalog.getByText(path, { exact: true })).toBeVisible()
+    const requests: string[] = []
+    user.page.on('request', incoming => {
+      const pathname = new URL(incoming.url()).pathname
+      if (pathname.startsWith('/api/')) requests.push(`${incoming.method()} ${pathname}`)
+    })
+    const url = user.page.url()
+    for (const width of [1440, 390]) {
+      await user.page.setViewportSize({ width, height: 900 })
+      const text = catalog.getByText(path, { exact: true })
+      await expect(text).toBeVisible()
+      const geometry = await text.evaluate(element => ({
+        viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+        pathWidth: element.clientWidth, pathScrollWidth: element.scrollWidth,
+      }))
+      console.log('FEI003_LAYOUT ' + JSON.stringify(geometry))
+      expect(geometry.documentWidth).toBeLessThanOrEqual(width)
+      expect(geometry.pathScrollWidth).toBeLessThanOrEqual(geometry.pathWidth)
+      await user.page.evaluate(() => navigator.clipboard.writeText('sentinel'))
+      const copy = catalog.getByRole('button', { name: '复制路径', exact: true })
+      await copy.focus()
+      await copy.press('Enter')
+      await expect(catalog.getByText('路径已复制。', { exact: true })).toBeVisible()
+      await expect.poll(() => user.page.evaluate(() => navigator.clipboard.readText())).toBe(path)
+      await expect(copy).toBeFocused()
+      await expect(user.page).toHaveURL(url)
+      await user.page.screenshot({ path: testInfo.outputPath(`catalog-path-${width}.png`), fullPage: true })
+    }
+    expect(requests).toEqual([])
+    await user.page.setViewportSize({ width: 320, height: 900 })
+    const narrow = await catalog.getByText(path, { exact: true }).evaluate(element => ({
+      viewport: innerWidth, documentWidth: document.documentElement.scrollWidth,
+      pathWidth: element.clientWidth, pathScrollWidth: element.scrollWidth,
+    }))
+    console.log('FEI003_320_REFLOW ' + JSON.stringify(narrow))
+    expect(narrow.pathScrollWidth).toBeLessThanOrEqual(narrow.pathWidth)
+  } finally { await user.context.close() }
 })

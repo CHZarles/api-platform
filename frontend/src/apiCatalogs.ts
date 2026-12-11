@@ -6,6 +6,7 @@ export type CatalogInputField = { location: 'QUERY'; name: string; type: 'STRING
 export type CatalogDetail = CatalogSummary & {
   versionNumber: 1
   method: 'GET'
+  invocationPath: string
   description?: string
   inputFields: CatalogInputField[]
   requestExample?: string
@@ -53,7 +54,8 @@ export async function listCatalog(after?: string): Promise<CatalogPage> {
 export async function getCatalogApi(apiId: string): Promise<CatalogDetail> {
   if (!isCatalogId(apiId)) throw new Error('Invalid catalog API ID')
   const value = await apiRequest<unknown>(`/api/catalog/${apiId}`, undefined, 200)
-  if (!record(value, ['apiId', 'versionNumber', 'name', 'method', 'inputFields'], ['description', 'requestExample', 'responseExample'])
+  if (!record(value, ['apiId', 'versionNumber', 'invocationPath', 'name', 'method', 'inputFields'], ['description', 'requestExample', 'responseExample'])
+    || value.invocationPath !== `/api/invoke/${apiId}`
     || value.apiId !== apiId || value.versionNumber !== 1 || typeof value.name !== 'string' || value.method !== 'GET'
     || !['description', 'requestExample', 'responseExample'].every(key => !Object.hasOwn(value, key) || typeof value[key] === 'string')
     || !Array.isArray(value.inputFields) || !value.inputFields.every(field => record(field, ['location', 'name', 'type', 'required'])

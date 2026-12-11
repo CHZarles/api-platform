@@ -26,6 +26,29 @@ function route(): CatalogView {
 // 文档页按“概览、字段、示例”的阅读顺序排布：宽屏把编号与版本固定在左栏，
 // 读长示例时仍能对照；示例保持原文，交给浏览器滚动，不重新格式化。
 function Documentation({ detail }: { detail: CatalogDetail }) {
+  const [copyState, setCopyState] = useState<'idle' | 'pending' | 'success' | 'failed'>('idle')
+  const copyGeneration = useRef(0)
+  const copying = useRef(false)
+  useEffect(() => () => { copyGeneration.current += 1 }, [])
+
+  async function copyPath() {
+    const address = window.location.hash
+    if (address !== `#/catalog/${detail.apiId}` || copying.current) return
+    const started = ++copyGeneration.current
+    copying.current = true
+    setCopyState('pending')
+    let result: 'success' | 'failed'
+    try {
+      await navigator.clipboard.writeText(detail.invocationPath)
+      result = 'success'
+    } catch {
+      result = 'failed'
+    }
+    if (copyGeneration.current !== started) return
+    copying.current = false
+    if (window.location.hash === address) setCopyState(result)
+  }
+
   const spec: [string, string][] = [['API 编号', detail.apiId], ['HTTP 方法', detail.method], ['版本号', String(detail.versionNumber)]]
   const examples: [string, string | undefined][] = [['请求示例', detail.requestExample], ['响应示例', detail.responseExample]]
   return <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
@@ -38,7 +61,15 @@ function Documentation({ detail }: { detail: CatalogDetail }) {
           </div>)}
         </dl>
       </Card>
-      <p className="rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">当前仅供查阅，暂不支持通过平台调用</p>
+      <Card className="min-w-0 space-y-2 p-3.5">
+        <h3 className="text-sm font-semibold text-foreground">调用路径</h3>
+        <code className="block break-all font-mono text-xs leading-relaxed text-foreground">{detail.invocationPath}</code>
+        <Button type="button" variant="secondary" className="w-full" aria-disabled={copyState === 'pending'} onClick={() => void copyPath()}>复制路径</Button>
+        <p role="status" className="text-xs leading-5 text-muted-foreground">{copyState === 'pending' ? '正在复制…'
+          : copyState === 'success' ? '路径已复制。'
+          : copyState === 'failed' ? '复制失败，请手动选择路径复制。' : ''}</p>
+      </Card>
+      <p className="rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">当前仅供查阅，本页面不直接发起 API 调用。</p>
     </aside>
     <div className="min-w-0 space-y-6">
       {detail.description !== undefined && <section className="space-y-1.5">
@@ -182,7 +213,7 @@ export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
             </div>
           </Card>)}
         {view.kind === 'detail' && view.result.kind === 'notFound' && <Callout variant="error" role="alert" title="本次未查到此 API。" />}
-        {detail && <Documentation detail={detail} />}
+        {detail && <Documentation key={detail.apiId} detail={detail} />}
       </>}
   </section>
 }

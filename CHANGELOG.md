@@ -2,6 +2,8 @@
 
 ## 2026-12-11
 
+- Align the official frontend API catalog detail with the existing V1 invocationPath contract (FE-I003, #31). Require the exact relative path for the requested API ID without relaxing the response whitelist, display the verified path and provide an explicit clipboard action with success/failure feedback. Preserve raw examples, read-only navigation and session/request isolation; no backend, contract or dependency changes. Add contract, component and real-service regression coverage. Actual verification results are tracked in Issue #31.
+
 - Detail the proposed API identity foundation (Issue #35): a non-null composite current-version reference, one authoritative lifecycle state, transactional V10 data migration, short management/admission transactions and unchanged V1 HTTP contract. Specify the upgrade, rollback, strict-client compatibility and concurrency test plan; defer public multi-version decisions to their own contract task. Documentation only; no code, migration, executable test or dependency changes. No runtime validation or migration performed.
 
 - Record the confirmed API identity and publication lifecycle design (ADR-0022, Issue #33). Preserve first-publication identity and immutable receipts; define a shared working draft, lifecycle-gated publication, version selection and compatibility boundaries for future implementation. Documentation only; no runtime tests or migration executed.
