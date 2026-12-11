@@ -688,7 +688,7 @@ class LegacySessionCompatibilityTests {
                 });
                 assertThat(failure.getSQLState()).isEqualTo(sqlState);
                 if (constraint != null) {
-                    assertThat(failure).isInstanceOf(org.postgresql.util.PSQLException.class);
+                    org.junit.jupiter.api.Assertions.assertInstanceOf(org.postgresql.util.PSQLException.class, failure);
                     assertThat(((org.postgresql.util.PSQLException) failure).getServerErrorMessage().getConstraint())
                             .isEqualTo(constraint);
                 }
