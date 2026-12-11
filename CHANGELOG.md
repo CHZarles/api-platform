@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026-12-11
 
 - Rebuild the console pages on one header primitive and one section rhythm. Add `components/PageHeader` (small step label, optional primary title, meta badges, description, right-aligned actions) and use it on the catalog, the drafts workspace and user management instead of each page inventing its own header row.
 
@@ -16,6 +16,8 @@
 
   No backend, contract, session or CSRF behaviour changes; all uncertain-write, revision and identity-recovery paths are untouched. Not deployed.
   Verification (2026-12-11): `npx tsc --noEmit`, the production build and all 329 frontend tests in 8 files pass. All 30 Chromium scenarios pass in 49 s against the real backend proxy at `127.0.0.1:18080`. Screenshots of the catalog list, catalog document, draft list, draft detail, new-draft form and user management were captured at 1440 px and 390 px and visually inspected, with zero horizontal overflow. The sticky save bar was measured with the form extended past the viewport: the button held the same viewport position at scroll offsets 520 and 1200 on both widths.
+
+- Remove the read-only footnote under the sidebar navigation. The account block is now the last element of the desktop sidebar, matching the mobile drawer, so the navigation ends on the signed-in user instead of on explanatory copy. Verification (2026-12-11): `npx tsc --noEmit` and all 329 frontend tests in 8 files pass. Not deployed.
 
 ## 2026-12-10
 

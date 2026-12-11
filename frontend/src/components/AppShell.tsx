@@ -130,9 +130,6 @@ export function AppShell({ identity, activeSection, logoutDisabled, onLogout, ch
           <NavLinks items={items} activeSection={activeSection} />
         </div>
         <div className="border-t border-sidebar-border p-2">
-          <p className="px-2.5 pb-2 text-[0.6875rem] leading-4 text-muted-foreground">
-            仅供查阅与配置，调用请走平台网关。
-          </p>
           <AccountBlock identity={identity} logoutDisabled={logoutDisabled} onLogout={onLogout} />
         </div>
       </aside>
