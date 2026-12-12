@@ -29,6 +29,12 @@ test('管理员重置后旧会话失效，用户完成强制改密并用新密�
   const row = management.getByRole('row').filter({ hasText: username })
   // 重置表单在弹窗内，弹窗由 portal 渲染到 body，不在“用户管理”区域里，需按弹窗名称定位。
   const resetDialog = page.getByRole('dialog', { name: `重置 ${username} 的密码` })
+  const writes: { method: string; path: string; body: string | null }[] = []
+  page.on('request', request => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
+      writes.push({ method: request.method(), path: new URL(request.url()).pathname, body: request.postData() })
+    }
+  })
   const first = await browser.newContext()
   const second = await browser.newContext()
   try {
@@ -39,10 +45,28 @@ test('管理员重置后旧会话失效，用户完成强制改密并用新密�
     await signIn(userPage, username, original)
     await signIn(otherPage, username, original)
     await expect(userPage.getByRole('heading', { name: '控制台' })).toBeVisible()
-    await row.getByRole('button', { name: '重置密码', exact: true }).click()
+    const resetButton = row.getByRole('button', { name: '重置密码', exact: true })
+    await resetButton.click()
+    for (const close of ['取消', 'Escape', '关闭']) {
+      await expect(resetDialog.getByLabel('临时密码')).toHaveValue('')
+      await resetDialog.getByLabel('临时密码').fill(temporary)
+      if (close === 'Escape') await page.keyboard.press('Escape')
+      else await resetDialog.getByRole('button', { name: close, exact: true }).click()
+      await expect(resetDialog).toHaveCount(0)
+      await expect(resetButton).toBeFocused()
+      expect(writes).toEqual([])
+      await page.keyboard.press('Enter')
+    }
+    await expect(resetDialog.getByLabel('临时密码')).toHaveValue('')
     await resetDialog.getByLabel('临时密码').fill(temporary)
     await resetDialog.getByRole('button', { name: '确认重置密码' }).click()
     await expect(management.getByRole('status')).toContainText(`已重置用户 ${username}`)
+    await expect(resetDialog).toHaveCount(0)
+    await expect(resetButton).toBeFocused()
+    expect(writes).toEqual([{
+      method: 'POST', path: expect.stringMatching(/^\/api\/admin\/users\/[^/]+\/reset-password$/),
+      body: JSON.stringify({ temporaryPassword: temporary }),
+    }])
     await userPage.reload()
     await otherPage.reload()
     await expect(userPage.getByRole('heading', { name: '登录', exact: true })).toBeVisible()

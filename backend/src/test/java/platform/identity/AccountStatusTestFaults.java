@@ -117,7 +117,10 @@ class AccountStatusTestFaults {
                         public void beforeCommit(TransactionExecution transaction) {
                             if (("api-draft-create".equals(transaction.getTransactionName())
                                     || "api-draft-update".equals(transaction.getTransactionName())
-                                    || "api-draft-publish".equals(transaction.getTransactionName()))
+                                    || "api-draft-publish".equals(transaction.getTransactionName())
+                                    || "api-working-draft-create".equals(transaction.getTransactionName())
+                                    || "api-working-draft-update".equals(transaction.getTransactionName())
+                                    || "api-working-draft-publish".equals(transaction.getTransactionName()))
                                     && marker().equals("draft-before-commit")) gate.pause();
                         }
                     });
@@ -136,6 +139,9 @@ class AccountStatusTestFaults {
                 || "api-draft-create".equals(transaction.getTransactionName())
                 || "api-draft-update".equals(transaction.getTransactionName())
                 || "api-draft-publish".equals(transaction.getTransactionName())
+                || "api-working-draft-create".equals(transaction.getTransactionName())
+                || "api-working-draft-update".equals(transaction.getTransactionName())
+                || "api-working-draft-publish".equals(transaction.getTransactionName())
                 || "api-key-create".equals(transaction.getTransactionName())
                 || "api-key-revoke".equals(transaction.getTransactionName());
     }
@@ -170,6 +176,7 @@ class AccountStatusTestFaults {
 
     // 只注入指定 SQL 阶段，其他数据库和会话操作继续使用真实 PostgreSQL。
     private static Object database(InvocationOnMock invocation) throws Throwable {
+        if (ApiWorkingDraftTestFaults.handles(invocation)) return ApiWorkingDraftTestFaults.database(invocation);
         if (invocation.getArguments().length > 0 && invocation.getArgument(0) instanceof String sql) {
             if (sql.startsWith("UPDATE api_key") && marker().startsWith("key-revoke-after-write")) {
                 Object result = invocation.callRealMethod();

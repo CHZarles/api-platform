@@ -27,6 +27,12 @@ test('授予和撤销管理员均撤销两份旧会话，新登录使用当前�
   await form.getByRole('button', { name: '创建账号' }).click()
   await expect(page.getByRole('status')).toHaveText(`已创建普通用户 ${username}。`)
   const row = management.getByRole('row').filter({ hasText: username })
+  const writes: { method: string; path: string; body: string | null }[] = []
+  page.on('request', request => {
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) {
+      writes.push({ method: request.method(), path: new URL(request.url()).pathname, body: request.postData() })
+    }
+  })
   const first = await browser.newContext()
   const second = await browser.newContext()
   try {
@@ -34,14 +40,27 @@ test('授予和撤销管理员均撤销两份旧会话，新登录使用当前�
     const secondPage = await second.newPage()
     await login(firstPage, username, password)
     await login(secondPage, username, password)
-    await row.getByRole('button', { name: '授予管理员' }).click()
+    const grantButton = row.getByRole('button', { name: '授予管理员', exact: true })
+    const roleDialog = page.getByRole('dialog', { name: `修改 ${username} 的角色` })
+    await grantButton.click()
     const confirmation = page.getByRole('form', { name: `修改 ${username} 的角色` })
-    await expect(confirmation.getByText('普通用户 → 管理员')).toBeVisible()
-    await confirmation.getByRole('button', { name: '取消' }).click()
-    await expect(row.getByText('普通用户', { exact: true })).toBeVisible()
-    await row.getByRole('button', { name: '授予管理员' }).click()
+    for (const close of ['取消', 'Escape', '关闭']) {
+      await expect(confirmation.getByText('普通用户 → 管理员')).toBeVisible()
+      if (close === 'Escape') await page.keyboard.press('Escape')
+      else await roleDialog.getByRole('button', { name: close, exact: true }).click()
+      await expect(roleDialog).toHaveCount(0)
+      await expect(grantButton).toBeFocused()
+      await expect(row.getByText('普通用户', { exact: true })).toBeVisible()
+      expect(writes).toEqual([])
+      await page.keyboard.press('Enter')
+    }
     await confirmation.getByRole('button', { name: '确认修改角色' }).click()
     await expect(row.getByText('管理员', { exact: true })).toBeVisible()
+    await expect(roleDialog).toHaveCount(0)
+    await expect(row.getByRole('button', { name: '撤销管理员', exact: true })).toBeFocused()
+    expect(writes).toEqual([{
+      method: 'PUT', path: expect.stringMatching(/^\/api\/admin\/users\/[^/]+\/role$/), body: JSON.stringify({ role: 'ADMIN' }),
+    }])
     for (const target of [firstPage, secondPage]) {
       await target.reload()
       await expect(target.getByRole('heading', { name: '登录', exact: true })).toBeVisible()
@@ -52,6 +71,10 @@ test('授予和撤销管理员均撤销两份旧会话，新登录使用当前�
     await expect(confirmation.getByText('管理员 → 普通用户')).toBeVisible()
     await confirmation.getByRole('button', { name: '确认修改角色' }).click()
     await expect(row.getByText('普通用户', { exact: true })).toBeVisible()
+    await expect(roleDialog).toHaveCount(0)
+    await expect(grantButton).toBeFocused()
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toEqual({ method: 'PUT', path: writes[0].path, body: JSON.stringify({ role: 'USER' }) })
     for (const target of [firstPage, secondPage]) {
       await target.reload()
       await expect(target.getByRole('heading', { name: '登录', exact: true })).toBeVisible()

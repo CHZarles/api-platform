@@ -108,7 +108,7 @@ final class DraftValidation {
     }
 
     // 创建和修改共享配置规则，缺项保持为空且允许部分配置。
-    private static DraftContent validateContent(JsonNode body, List<FieldError> errors) {
+    static DraftContent validateContent(JsonNode body, List<FieldError> errors) {
         String name = name(body, "name", "name", true, errors);
         String description = string(body, "description", "description", false, errors);
         if (description != null && description.codePointCount(0, description.length()) > 4096) add(errors, "description", "OUT_OF_RANGE");
@@ -255,7 +255,7 @@ final class DraftValidation {
     }
 
     // 未知成员仅定位所属对象，避免把任意提交内容回显。
-    private static void unexpected(JsonNode object, Set<String> allowed, String field, List<FieldError> errors) {
+    static void unexpected(JsonNode object, Set<String> allowed, String field, List<FieldError> errors) {
         if (object.propertyNames().stream().anyMatch(member -> !allowed.contains(member))) add(errors, field, "UNEXPECTED_FIELD");
     }
 
@@ -265,7 +265,7 @@ final class DraftValidation {
     }
 
     // 错误消息只描述字段规则，不附带提交值。
-    private static void add(List<FieldError> errors, String field, String code) {
+    static void add(List<FieldError> errors, String field, String code) {
         String message = switch (code) {
             case "REQUIRED" -> "请填写此字段。";
             case "INVALID_TYPE" -> "此字段的类型有误。";

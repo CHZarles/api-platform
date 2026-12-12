@@ -55,7 +55,7 @@ class ApiDraftApiTests {
     @BeforeEach
     void resetClock() {
         clock.setInstant(AuthApiTests.TEST_NOW);
-        jdbc.execute("TRUNCATE platform_api, api_config_version, api_draft");
+        jdbc.execute("TRUNCATE api_working_draft, platform_api, api_config_version, api_draft");
     }
 
     // 完整草稿首次发布后，独立管理员会话读取同一版本及全部生效配置。
