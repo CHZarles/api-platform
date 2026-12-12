@@ -101,8 +101,10 @@ abstract class WorkingDraftHttpTestSupport {
     // 普通错误体与字段错误体只有各自允许的成员。
     JsonNode problem(HttpResponse<String> response, int status, String code) throws Exception {
         JsonNode body = json(response, status);
-        if (body.has("errors")) {
+        if (code.equals("VALIDATION_FAILED") || code.equals("DRAFT_NOT_PUBLISHABLE")) {
             assertThat(body.propertyNames()).containsExactlyInAnyOrder("code", "message", "request_id", "errors");
+            assertThat(body.path("errors").isArray()).isTrue();
+            assertThat(body.path("errors").size()).isPositive();
         } else {
             assertThat(body.propertyNames()).containsExactlyInAnyOrder("code", "message", "request_id");
         }
@@ -169,7 +171,7 @@ abstract class WorkingDraftHttpTestSupport {
             return send(jsonRequest(path, method, body, csrf()));
         }
 
-        // 显式令牌允许测试缺失或失效令牌的处理顺序。
+        // 使用指定请求头令牌，便于验证失效令牌的拒绝顺序。
         HttpRequest.Builder jsonRequest(String path, String method, String body, String token) {
             return request(path).header("Content-Type", "application/json").header("X-CSRF-TOKEN", token)
                     .method(method, HttpRequest.BodyPublishers.ofString(body));
