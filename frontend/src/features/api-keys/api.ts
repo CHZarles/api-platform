@@ -108,15 +108,18 @@ function rejection(operation: Operation, status: number, body: unknown): never {
   throw new KeyRejection({ code: known[1], message: known[2] }, known[0])
 }
 
-function headers(csrf?: Token, json = false): Headers {
-  const value = new Headers({ Accept: 'application/json' })
-  if (csrf !== undefined) {
-    if (typeof csrf.headerName !== 'string' || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(csrf.headerName)
-      || ['accept', 'content-type', 'authorization', 'cookie', 'host', 'origin', 'referer'].includes(csrf.headerName.toLowerCase())
-      || typeof csrf.token !== 'string' || !/\S/u.test(csrf.token)) throw new KeyBoundaryError('invalid-input')
-    try { value.set(csrf.headerName, csrf.token) }
-    catch { throw new KeyBoundaryError('invalid-input') }
+function readHeaders() { return new Headers({ Accept: 'application/json' }) }
+
+// 身份契约固定返回 X-CSRF-TOKEN；不接受缺失、异常头名或会被浏览器裁剪的值。
+function writeHeaders(csrf: Token, json = false): Headers {
+  if (!record(csrf, ['headerName', 'token']) || typeof csrf.headerName !== 'string'
+    || csrf.headerName.toLowerCase() !== 'x-csrf-token' || typeof csrf.token !== 'string'
+    || csrf.token.length === 0 || csrf.token !== csrf.token.trim() || /[\x00-\x1f\x7f]/.test(csrf.token)) {
+    throw new KeyBoundaryError('invalid-input')
   }
+  const value = readHeaders()
+  try { value.set(csrf.headerName, csrf.token) }
+  catch { throw new KeyBoundaryError('invalid-input') }
   if (json) value.set('Content-Type', 'application/json')
   return value
 }
@@ -139,7 +142,7 @@ async function request(path: string, operation: Operation, status: number, init:
 
 export async function listKeys(after?: string, signal?: AbortSignal): Promise<KeyPage> {
   if (after !== undefined) requireId(after)
-  const value = await request('/api/keys' + (after === undefined ? '' : '?after=' + after), 'list', 200, { headers: headers(), signal })
+  const value = await request('/api/keys' + (after === undefined ? '' : '?after=' + after), 'list', 200, { headers: readHeaders(), signal })
   if (!record(value, ['items', 'nextAfter']) || !Array.isArray(value.items) || value.items.length > 50) return unverified()
   const items: KeyMetadata[] = []
   let previous = after ?? ''
@@ -154,13 +157,13 @@ export async function listKeys(after?: string, signal?: AbortSignal): Promise<Ke
 
 export async function getKey(id: string, signal?: AbortSignal): Promise<KeyMetadata> {
   requireId(id)
-  return metadata(await request('/api/keys/' + id, 'detail', 200, { headers: headers(), signal }), id)
+  return metadata(await request('/api/keys/' + id, 'detail', 200, { headers: readHeaders(), signal }), id)
 }
 
 export async function createKey(id: string, csrf: Token, signal?: AbortSignal): Promise<CreatedKey> {
   requireId(id)
   const value = await request('/api/keys', 'create', 201, {
-    method: 'POST', headers: headers(csrf, true), body: JSON.stringify({ id }), signal,
+    method: 'POST', headers: writeHeaders(csrf, true), body: JSON.stringify({ id }), signal,
   }, '/api/keys/' + id)
   if (!record(value, ['key', 'secret']) || !isMetadata(value.key) || value.key.id !== id
     || value.key.revokedAt !== null || !isSecret(value.secret)) return unverified()
@@ -171,7 +174,7 @@ export async function createKey(id: string, csrf: Token, signal?: AbortSignal): 
 export async function revokeKey(id: string, csrf: Token, signal?: AbortSignal): Promise<KeyMetadata> {
   requireId(id)
   const value = metadata(await request('/api/keys/' + id + '/revoke', 'revoke', 200, {
-    method: 'POST', headers: headers(csrf), signal,
+    method: 'POST', headers: writeHeaders(csrf), signal,
   }), id)
   if (value.revokedAt === null) return unverified()
   return value

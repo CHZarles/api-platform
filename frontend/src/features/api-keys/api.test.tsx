@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { createKey, getKey, isKeyRejection, KeyBoundaryError, listKeys, revokeKey } from './api'
-import { AuthError } from '../../auth'
+import { AuthError, type Token } from '../../auth'
 
 const id = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const nextId = '8f86a16c-4598-48bc-9762-28ec7fbd80e8'
@@ -198,4 +198,24 @@ describe('strict, sanitized rejections', () => {
     }
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
+})
+
+
+test.each([
+  undefined, null, {}, {headerName:'Authorization',token:'fixture'}, {headerName:'X-Other',token:'fixture'},
+  {headerName:'X-CSRF-TOKEN',token:''}, {headerName:'X-CSRF-TOKEN',token:' fixture'},
+  {headerName:'X-CSRF-TOKEN',token:'fixture\r\ninjected'}, {headerName:'X-CSRF-TOKEN',token:12},
+])('invalid or missing CSRF never submits a Key mutation %#', async invalid => {
+  const fetchMock = useFetch()
+  await expect(createKey(id, invalid as Token)).rejects.toMatchObject({kind:'invalid-input'})
+  await expect(revokeKey(id, invalid as Token)).rejects.toMatchObject({kind:'invalid-input'})
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+test('valid returned CSRF header is case-insensitive and canonical nonzero base64url bytes round-trip', async () => {
+  const bytes = String.fromCharCode(...Array.from({length:32},(_,i)=>(i*37+251)%256))
+  const value = {key,secret:'apk_'+btoa(bytes).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')}
+  const fetchMock=useFetch(creation(value))
+  expect(await createKey(id,{...csrf,headerName:'x-csrf-token'})).toEqual(value)
+  expect(new Headers(fetchMock.mock.calls[0][1].headers).get('x-csrf-token')).toBe(csrf.token)
 })

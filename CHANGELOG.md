@@ -2,7 +2,7 @@
 
 ## 2026-12-13
 
-- Implement the initial personal API Key HTTP boundary for FE-013 (Issue #54): four same-origin operations, strict DTO, cursor, timestamp, status, Location and canonical secret validation; sanitize errors and prohibit automatic retries or response caching. Add focused contract tests. No Key page, navigation entry, backend change, real-service acceptance or production enablement claimed.
+- Implement the initial personal API Key HTTP boundary for FE-013 (Issue #54): four same-origin operations, strict DTO, cursor, timestamp, status, Location and canonical secret validation; sanitize errors, reject missing or unexpected CSRF headers before mutation, and prohibit automatic retries or response caching. Add focused contract tests. No Key page, navigation entry, backend change, real-service acceptance or production enablement claimed.
 
 ## 2026-12-12
 
