@@ -16,6 +16,7 @@ jobs:
         with:
           ref: db6d38f328116547280871690bc58d8697335247
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version-file: frontend/.nvmrc
