@@ -119,3 +119,37 @@ test.each(dialogs)('$action 触发按钮变为禁用后，Escape 返回账号搜
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: '搜索用户名' })))
   expect(fetchMock.mock.calls.filter(([, options]) => options?.method)).toHaveLength(0)
 })
+
+test('轮流关闭角色和密码弹窗时，各自返回本次触发按钮', async () => {
+  const { fetchMock } = managementPage()
+  const user = userEvent.setup()
+  const row = within(await screen.findByRole('row', { name: /alice/ }))
+  for (const dialog of [dialogs[0], dialogs[1], dialogs[0]]) {
+    const trigger = row.getByRole('button', { name: dialog.action })
+    await user.click(trigger)
+    await screen.findByRole('dialog', { name: dialog.title })
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: dialog.title })).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(trigger))
+  }
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method)).toHaveLength(0)
+})
+
+test.each(dialogs)('$action 确认后登录失效，关闭弹窗不抢走新页面焦点', async dialog => {
+  const { fetchMock, props, rerender } = managementPage()
+  const user = userEvent.setup()
+  const row = within(await screen.findByRole('row', { name: /alice/ }))
+  fetchMock.mockResolvedValueOnce(Response.json({ code: 'AUTHENTICATION_REQUIRED', message: '请重新登录' }, { status: 401 }))
+  props.recoverSession.mockImplementation(async () => {
+    rerender(<><button autoFocus>重新登录</button><button>帮助</button></>)
+    return true
+  })
+  await user.click(row.getByRole('button', { name: dialog.action }))
+  if (dialog.method === 'POST') await user.type(screen.getByLabelText('临时密码'), dialog.body.temporaryPassword)
+  await user.click(screen.getByRole('button', { name: dialog.confirmation }))
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: '重新登录' })))
+  await user.tab()
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '帮助' }))
+  expect(props.recoverSession).toHaveBeenCalledTimes(1)
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method)).toHaveLength(1)
+})

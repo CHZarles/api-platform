@@ -60,6 +60,9 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
   const [query, setQuery] = useState('')
   const [narrow, setNarrow] = useState(narrowViewport)
   const generation = useRef(0)
+  const roleTrigger = useRef<HTMLButtonElement>(null)
+  const resetTrigger = useRef<HTMLButtonElement>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
 
   // 卸载和 StrictMode 重挂载都使旧请求失效，避免旧响应修改新登录身份。
   useEffect(() => {
@@ -237,6 +240,13 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
   const keyword = query.trim().toLowerCase()
   const visible = keyword ? users.filter(account => account.username.toLowerCase().includes(keyword)) : users
 
+  // 行内按钮在受控弹窗外；原按钮已被替换或禁用时，返回仍可用的搜索框。
+  function restoreDialogFocus(event: Event, trigger: HTMLButtonElement | null) {
+    event.preventDefault()
+    const target = trigger?.isConnected && !trigger.disabled ? trigger : searchInput.current
+    target?.focus()
+  }
+
   // 行内操作在表格和窄屏卡片里共用，避免两套禁用条件走样。
   function rowActions(account: Account) {
     return <>
@@ -246,9 +256,11 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
         : <Button variant="ghost" size="xs" disabled={blocked || account.id === currentUserId}
           onClick={() => void changeStatus(account)}>重新启用</Button>}
       <Button variant="ghost" size="xs" disabled={blocked || account.id === currentUserId}
-        onClick={() => selectResetTarget(account)}>重置密码</Button>
+        onClick={event => { resetTrigger.current = event.currentTarget; selectResetTarget(account) }}>重置密码</Button>
       <Button variant="ghost" size="xs" disabled={blocked || account.id === currentUserId}
-        onClick={() => selectRoleTarget(account)}>{account.role === 'ADMIN' ? '撤销管理员' : '授予管理员'}</Button>
+        onClick={event => { roleTrigger.current = event.currentTarget; selectRoleTarget(account) }}>
+        {account.role === 'ADMIN' ? '撤销管理员' : '授予管理员'}
+      </Button>
     </>
   }
 
@@ -276,7 +288,7 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
           </p>
           <p className="hidden text-xs text-muted-foreground tabular-nums sm:block">{adminCount} 名管理员</p>
           <div className="ml-auto w-full sm:w-56">
-            <Input type="search" value={query} onChange={event => setQuery(event.target.value)}
+            <Input ref={searchInput} type="search" value={query} onChange={event => setQuery(event.target.value)}
               placeholder="搜索用户名" aria-label="搜索用户名" className="[&_input]:h-8 [&_input]:text-[0.8125rem]" />
           </div>
         </div>
@@ -359,7 +371,7 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
 
       <Dialog open={roleTarget !== null} onOpenChange={open => { if (!open) setRoleTarget(null) }}>
         {roleTarget && (
-          <DialogContent aria-labelledby="role-title">
+          <DialogContent aria-labelledby="role-title" onCloseAutoFocus={event => restoreDialogFocus(event, roleTrigger.current)}>
             <DialogHeader>
               <DialogTitle id="role-title">修改 {roleTarget.account.username} 的角色</DialogTitle>
               <DialogDescription>角色变化后该用户的全部旧会话失效，需重新登录。</DialogDescription>
@@ -379,7 +391,7 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
 
       <Dialog open={resetTarget !== null} onOpenChange={open => { if (!open) selectResetTarget(null) }}>
         {resetTarget && (
-          <DialogContent aria-labelledby="reset-title">
+          <DialogContent aria-labelledby="reset-title" onCloseAutoFocus={event => restoreDialogFocus(event, resetTrigger.current)}>
             <DialogHeader>
               <DialogTitle id="reset-title">重置 {resetTarget.username} 的密码</DialogTitle>
               <DialogDescription>确认后该用户的旧密码和全部会话失效。</DialogDescription>
