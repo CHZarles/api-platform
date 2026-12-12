@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-13
+
+- Implement the initial personal API Key HTTP boundary for FE-013 (Issue #54): four same-origin operations, strict DTO, cursor, timestamp, status, Location and canonical secret validation; sanitize errors, reject missing or unexpected CSRF headers before mutation, and prohibit automatic retries or response caching. Add focused contract tests. No Key page, navigation entry, backend change, real-service acceptance or production enablement claimed.
+
 ## 2026-12-12
 
 - Improve Claude primary action text contrast (Issue #46): darken the light-theme primary background and use dark foreground text on the existing dark-theme primary background. Add an isolated browser regression that measures ordinary, hover, keyboard-focus and active states across six primary actions at 1440px, 390px and 320px in both modes. Keep read-only API fixtures separate from the original real-service E2E suite; no dependency, backend or shared component changes.
