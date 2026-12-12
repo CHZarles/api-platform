@@ -4,7 +4,14 @@ async function textContrast(button: Locator) {
   return button.evaluate(async element => {
     const ancestors = []
     for (let node: Element | null = element; node; node = node.parentElement) ancestors.unshift(node)
-    await Promise.all(ancestors.flatMap(node => node.getAnimations()).map(animation => animation.finished))
+    while (true) {
+      const animations = ancestors.flatMap(node => node.getAnimations())
+        .filter(animation => animation.pending || animation.playState === 'running')
+      if (animations.length === 0) break
+      await Promise.all(animations.map(animation => animation.finished.catch(error => {
+        if (error?.name !== 'AbortError') throw error
+      })))
+    }
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
     const context = canvas.getContext('2d')!
@@ -49,7 +56,6 @@ for (const width of [1440, 390, 320]) {
       let identity: 'anonymous' | 'admin' | 'restricted' = 'anonymous'
       const writes: string[] = []
       const samples: Array<{ action: string; state: string; foreground: number[]; background: number[]; ratio: number }> = []
-      // These read-only fixtures isolate rendering; real-service E2E remains in e2e/.
       await page.route('**/api/**', async route => {
         const request = route.request(), path = new URL(request.url()).pathname
         if (request.method() !== 'GET') {
