@@ -96,14 +96,18 @@ async function tabTo(page, loc, max = 70) {
 async function contrast(loc) {
   // Sample actual flat-background text. Canvas converts CSS colors (including OKLCH)
   // to sRGB and composites alpha; no claim for gradients/images/opacity or full AA.
-  const r = await loc.evaluate(el => {
+  // Read the resting surface after the freshly mounted route has painted twice.
+  // Never force opacity to 1 or bypass unsupported surfaces; persistent opacity remains BLOCKED.
+  const r = await loc.evaluate(async el => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     const chain = []; for (let p = el; p; p = p.parentElement) chain.unshift(p)
     const c = document.createElement('canvas'); c.width = c.height = 1
     const x = c.getContext('2d', { willReadFrequently: true })
     x.fillStyle = '#fff'; x.fillRect(0,0,1,1)
     for (const p of chain) {
       const s = getComputedStyle(p)
-      if (s.backgroundImage !== 'none' || Number(s.opacity) !== 1) return { unsupported: 'image/opacity' }
+      if (s.backgroundImage !== 'none' || Number(s.opacity) !== 1) return { unsupported: 'image/opacity', node: p.tagName, classes: typeof p.className === 'string' ? p.className : '', opacity: s.opacity, hasImage: s.backgroundImage !== 'none', animations: p.getAnimations().map(a => a.playState) }
       x.fillStyle = s.backgroundColor; x.fillRect(0,0,1,1)
     }
     const bg = [...x.getImageData(0,0,1,1).data].slice(0,3)
