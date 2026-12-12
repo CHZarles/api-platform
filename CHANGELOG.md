@@ -2,6 +2,8 @@
 
 ## 2026-12-13
 
+- Implement the first approved console layout slice for Issue #49: role-specific navigation groups, a result-first initial publication receipt with expandable snapshot/source details and preserved read-only recovery, and a discovery-oriented catalog with full identifiers, cursor-empty recovery and invocation-path-first documentation. Add four component regression cases and adapt existing browser assertions to explicitly open receipt details before checking the same data. No new endpoints, role permissions, backend, dependencies, deployment or runtime verification claim in this entry.
+
 - Record the owner-approved target console layout and detailed implementation specification for Issue #49. Document role-specific navigation, route compatibility, publication receipt states, catalog information hierarchy, responsive/accessibility checks and the staged Key and API-management boundaries. Design preparation only; no runtime, contract, dependency or workflow changes and no new runtime verification claimed.
 
 ## 2026-12-12
