@@ -8,7 +8,7 @@
 | --- | --- |
 | 登录、会话、CSRF、账号、密码和角色 | [身份 HTTP 接口](IDENTITY-HTTP-API.md) |
 | 草稿、首次发布、API 状态、下架和目录 | [API 配置与目录 HTTP 接口](API-HTTP-API.md) |
-| 工作草稿与再次发布，提案待确认 | [工作草稿与再次发布 HTTP 契约提案](API-WORKING-DRAFT-HTTP-API.md) |
+| 工作草稿与再次发布，已确认尚未实现 | [工作草稿与再次发布 HTTP 契约](API-WORKING-DRAFT-HTTP-API.md) |
 | 个人 Key 创建、元数据和撤销 | [API Key HTTP 接口](API-KEY-HTTP-API.md) |
 | 使用 Key 调用已发布 GET API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
 
