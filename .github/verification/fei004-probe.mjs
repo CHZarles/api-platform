@@ -1,0 +1,346 @@
+// Temporary FE-I004 harness. Product checkout remains pinned and untouched.
+import { createRequire } from 'node:module'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+const require = createRequire(join(process.cwd(), 'package.json'))
+const { chromium, request, expect } = require('@playwright/test')
+const origin = 'http://127.0.0.1:4173', out = process.env.FEI004_OUTPUT
+const adminCreds = { username: process.env.E2E_ADMIN_USERNAME, password: process.env.E2E_ADMIN_PASSWORD }
+if (!out || !adminCreds.username || !adminCreds.password) throw Error('Missing isolated test environment')
+await mkdir(out, { recursive: true })
+const secrets = [adminCreds.password], results = []
+const browser = await chromium.launch()
+const admin = await request.newContext({ baseURL: origin })
+let headers
+function log(kind, data) { console.log('FEI004_' + kind + ' ' + JSON.stringify(data)) }
+function sanitize(s) {
+  for (const value of secrets) s = s.split(value).join('[redacted]')
+  return s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').slice(0, 1600)
+}
+function blocked(message) { const e = Error(message); e.blocked = true; throw e }
+async function record(name, fn) {
+  let item
+  try { item = { name, status: 'PASS', detail: await fn() } }
+  catch (e) { item = { name, status: e.blocked ? 'BLOCKED' : 'FAIL', error: sanitize(String(e?.message || e)) } }
+  results.push(item); log('RESULT', item)
+}
+async function authFixture() {
+  const token = await (await admin.get('/api/auth/csrf')).json()
+  expect((await admin.post('/api/auth/login', { headers: { [token.headerName]: token.token }, form: adminCreds })).status()).toBe(200)
+  const next = await (await admin.get('/api/auth/csrf')).json()
+  headers = { [next.headerName]: next.token }
+}
+async function account() {
+  const username = 'fei004-' + randomUUID(), password = randomUUID()
+  secrets.push(password)
+  expect((await admin.post('/api/admin/users', { headers, data: { username, password } })).status()).toBe(201)
+  return { username, password }
+}
+async function published() {
+  const id = randomUUID(), name = 'FE-I004 文档 ' + randomUUID()
+  const responseExample = '{\n "count":9007199254740993, "html":"<b>原文</b>"\n}'
+  const saved = await admin.post('/api/admin/api-drafts', { headers, data: {
+    id, name, method: 'GET', upstreamBaseUrl: 'http://127.0.0.1:9', upstreamPath: '/isolated',
+    upstreamAuth: 'NONE', inputFields: [{ location: 'QUERY', name: 'warehouse_identifier_long_field', type: 'STRING', required: true }, { location: 'QUERY', name: 'sku', type: 'STRING', required: false }], requestExample: 'null', responseExample
+  } })
+  expect(saved.status()).toBe(201)
+  const receipt = await admin.post('/api/admin/api-drafts/' + id + '/publication', { headers, data: { revision: 0 } })
+  expect(receipt.status()).toBe(200)
+  const v = await receipt.json()
+  expect(v.versionNumber).toBe(1); expect(v.apiId).not.toBe(id)
+  return { id: v.apiId, name, path: '/api/invoke/' + v.apiId, responseExample }
+}
+async function context(width, dark = false, hasTouch = false) {
+  const ctx = await browser.newContext({ baseURL: origin, viewport: { width, height: 900 }, reducedMotion: 'reduce', colorScheme: dark ? 'dark' : 'light', hasTouch })
+  const page = await ctx.newPage(); page.setDefaultTimeout(12000)
+  return { ctx, page }
+}
+async function theme(page, dark) {
+  // Fixture applies existing CSS only, not evidence of a theme-switching feature.
+  await page.evaluate(d => { document.documentElement.dataset.theme = 'claude'; document.documentElement.classList.toggle('dark', d) }, dark)
+}
+async function login(page, creds, hash = '', dark = false) {
+  await page.goto('/' + hash); await theme(page, dark)
+  await page.getByLabel('用户名', { exact: true }).fill(creds.username)
+  await page.getByLabel('密码', { exact: true }).fill(creds.password)
+  const button = page.getByRole('button', { name: '登录', exact: true })
+  await expect(button).toBeEnabled()
+  await button.press('Enter')
+  await expect(page.getByRole('heading', { name: '控制台', exact: true })).toBeVisible({ timeout: 12000 })
+}
+const catalog = page => page.getByRole('region', { name: 'API 目录', exact: true })
+const copy = page => catalog(page).getByRole('button', { name: '复制路径', exact: true })
+async function detail(page, doc) {
+  await expect(catalog(page).getByText(doc.path, { exact: true })).toBeVisible({ timeout: 12000 })
+  await expect(catalog(page).locator('pre').filter({ hasText: '9007199254740993' })).toHaveJSProperty('textContent', doc.responseExample)
+  await expect(catalog(page).locator('b')).toHaveCount(0)
+}
+async function capture(page, name) { await page.screenshot({ path: join(out, name + '.png'), fullPage: true, animations: 'disabled' }) }
+async function geometry(page, scene, width, dark) {
+  await page.evaluate(() => document.fonts.ready)
+  await capture(page, scene + '-' + width + '-' + (dark ? 'dark' : 'light'))
+  const g = await page.evaluate(() => ({ viewport: innerWidth, documentWidth: document.documentElement.scrollWidth, bodyWidth: document.body.scrollWidth, theme: document.documentElement.dataset.theme, dark: document.documentElement.classList.contains('dark') }))
+  log('GEOMETRY', { scene, ...g })
+  expect(g.viewport).toBe(width); expect(g.documentWidth).toBeLessThanOrEqual(width); expect(g.bodyWidth).toBeLessThanOrEqual(width)
+  expect(g.dark).toBe(dark); expect(g.theme).toBe('claude')
+  return g
+}
+async function tabTo(page, loc, max = 70) {
+  for (let i = 0; i < max; i++) {
+    if (await loc.evaluate(el => el === document.activeElement)) return i
+    await page.keyboard.press('Tab')
+  }
+  throw Error('Control not reachable by sequential Tab: ' + await loc.evaluate(el => el.tagName + ':' + (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 50)))
+}
+async function contrast(loc) {
+  // Sample actual flat-background text. Canvas converts CSS colors (including OKLCH)
+  // to sRGB and composites alpha; no claim for gradients/images/opacity or full AA.
+  const r = await loc.evaluate(el => {
+    const chain = []; for (let p = el; p; p = p.parentElement) chain.unshift(p)
+    const c = document.createElement('canvas'); c.width = c.height = 1
+    const x = c.getContext('2d', { willReadFrequently: true })
+    x.fillStyle = '#fff'; x.fillRect(0,0,1,1)
+    for (const p of chain) {
+      const s = getComputedStyle(p)
+      if (s.backgroundImage !== 'none' || Number(s.opacity) !== 1) return { unsupported: 'image/opacity' }
+      x.fillStyle = s.backgroundColor; x.fillRect(0,0,1,1)
+    }
+    const bg = [...x.getImageData(0,0,1,1).data].slice(0,3)
+    const s = getComputedStyle(el); x.fillStyle = s.color; x.fillRect(0,0,1,1)
+    const fg = [...x.getImageData(0,0,1,1).data].slice(0,3)
+    const lum = a => a.map(v => v/255).map(v => v <= .04045 ? v/12.92 : ((v+.055)/1.055)**2.4).reduce((s,v,i) => s + v*[.2126,.7152,.0722][i],0)
+    const l = lum(fg), b = lum(bg), size = parseFloat(s.fontSize), weight = parseFloat(s.fontWeight)
+    return { fg, bg, size, weight, ratio: (Math.max(l,b)+.05)/(Math.min(l,b)+.05), threshold: size >= 24 || size >= 18.667 && weight >= 700 ? 3 : 4.5 }
+  })
+  log('CONTRAST', r)
+  if (r.unsupported) blocked('Unsupported contrast surface: ' + r.unsupported)
+  expect(r.ratio).toBeGreaterThanOrEqual(r.threshold); return r
+}
+async function main() {
+  await authFixture()
+  const reader = await account(), managed = await account(), first = await published(), second = await published()
+  log('ENV', { browser: browser.version(), theme: 'Claude light/dark CSS fixture', backend: 'real isolated matching service' })
+  for (const width of [1440,390,320]) for (const dark of [false,true]) {
+    const tag = width + '-' + (dark ? 'dark' : 'light')
+    const {ctx,page} = await context(width,dark)
+    try {
+      await record('login-layout-' + tag, async () => {
+        await page.goto('/'); await theme(page,dark)
+        await expect(page.getByRole('button',{name:'登录',exact:true})).toBeEnabled()
+        await expect(page.getByLabel('用户名',{exact:true})).toBeVisible()
+        await expect(page.getByLabel('密码',{exact:true})).toBeVisible()
+        const n = await tabTo(page,page.getByLabel('用户名',{exact:true}))
+        const focused = await page.getByLabel('用户名',{exact:true}).evaluate(e => ({ outline: getComputedStyle(e).outlineStyle, shadow: getComputedStyle(e).boxShadow, focusVisible: e.matches(':focus-visible') }))
+        expect(focused.focusVisible).toBe(true)
+        await page.keyboard.press('Shift+Tab')
+        await page.keyboard.press('Tab')
+        await expect(page.getByLabel('用户名',{exact:true})).toBeFocused()
+        return { ...(await geometry(page,'login',width,dark)), tabs:n, focused }
+      })
+      await record('login-button-contrast-' + tag, async () => contrast(page.getByRole('button',{name:'登录',exact:true})))
+      await record('admin-account-layout-' + tag, async () => {
+        await login(page,adminCreds,'#/users',dark)
+        await expect(page.getByRole('region',{name:'用户管理'})).toBeVisible()
+        await page.getByRole('searchbox',{name:'搜索用户名'}).fill(managed.username)
+        await expect(page.getByText(managed.username,{exact:true})).toBeVisible()
+        return geometry(page,'accounts',width,dark)
+      })
+      await record('account-dialog-keyboard-' + tag, async () => {
+        const trigger = page.getByRole('button',{name:'创建用户',exact:true})
+        await tabTo(page,trigger); await page.keyboard.press('Enter')
+        const dialog = page.getByRole('dialog',{name:'创建普通用户',exact:true})
+        await expect(dialog).toBeVisible()
+        await expect(dialog.getByLabel('用户名',{exact:true})).toBeVisible()
+        await expect(dialog.getByLabel('密码',{exact:true})).toBeVisible()
+        await geometry(page,'account-dialog',width,dark)
+        await page.keyboard.press('Escape'); await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused()
+      })
+      await record('dangerous-confirmation-focus-' + tag, async () => {
+        const trigger = page.getByRole('button',{name:'授予管理员',exact:true})
+        await expect(trigger).toBeEnabled()
+        await tabTo(page,trigger); await page.keyboard.press('Enter')
+        const dialog = page.getByRole('dialog',{name:'修改 '+managed.username+' 的角色'})
+        await expect(dialog).toBeVisible()
+        await expect(dialog.getByText('普通用户 → 管理员')).toBeVisible()
+        await geometry(page,'role-dialog',width,dark)
+        await page.keyboard.press('Escape'); await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused()
+      })
+      if (width < 768) await record('mobile-navigation-keyboard-' + tag, async () => {
+        const trigger = page.getByRole('button',{name:'打开导航',exact:true})
+        await tabTo(page,trigger); await page.keyboard.press('Enter')
+        const dialog = page.getByRole('dialog',{name:'主导航',exact:true})
+        await expect(dialog).toBeVisible(); await geometry(page,'nav',width,dark)
+        await page.keyboard.press('Escape'); await expect(dialog).toHaveCount(0); await expect(trigger).toBeFocused()
+        await page.keyboard.press('Enter'); await tabTo(page,dialog.getByRole('link',{name:'API 草稿管理',exact:true})); await page.keyboard.press('Enter')
+        await expect(dialog).toHaveCount(0); await expect(page.getByRole('region',{name:'API 草稿',exact:true})).toBeVisible()
+      })
+      await record('draft-form-layout-' + tag, async () => {
+        await page.goto('/#/drafts/new'); await theme(page,dark)
+        const name = page.getByLabel('API 名称',{exact:true})
+        await expect(name).toBeVisible(); await name.fill('FE-I004 layout ' + randomUUID())
+        await page.getByLabel('HTTP 方法',{exact:true}).selectOption('GET')
+        await page.getByLabel('上游地址',{exact:true}).fill('http://127.0.0.1:9')
+        await page.getByLabel('上游路径',{exact:true}).fill('/stock')
+        await page.getByLabel('填写输入字段定义',{exact:true}).check()
+        await page.getByLabel('上游认证',{exact:true}).selectOption('NONE')
+        await page.getByRole('button',{name:'添加输入字段',exact:true}).click()
+        await page.getByLabel('位置',{exact:true}).selectOption('QUERY')
+        await page.getByLabel('字段名称',{exact:true}).fill('warehouse_identifier_long_field')
+        await page.getByLabel('类型',{exact:true}).selectOption('STRING')
+        await page.getByLabel('必填',{exact:true}).selectOption('true')
+        const g = await geometry(page,'draft-form',width,dark)
+        await page.getByRole('button',{name:'保存草稿',exact:true}).click()
+        await expect(page.getByRole('heading',{name:'草稿详情',exact:true})).toBeVisible()
+        const id = new URL(page.url()).hash.slice('#/drafts/'.length)
+        expect(id).toMatch(/^[0-9a-f-]{36}$/)
+        await geometry(page,'draft-detail',width,dark)
+        await page.getByRole('link',{name:'首次发布检查',exact:true}).click()
+        const publish = page.getByRole('button',{name:'首次发布',exact:true})
+        await expect(publish).toBeEnabled()
+        await geometry(page,'publish-check',width,dark)
+        const received = page.waitForResponse(r => r.url().endsWith('/api/admin/api-drafts/'+id+'/publication') && r.request().method()==='POST')
+        await publish.press('Enter'); const r=await received; expect(r.status()).toBe(200)
+        const v=await r.json(); expect(v.sourceDraftId).toBe(id); expect(v.versionNumber).toBe(1)
+        await expect(page.getByText('此来源已有配置版本 1',{exact:true})).toBeVisible()
+        await geometry(page,'publish-receipt',width,dark)
+        return { ...g, publishedV1:true }
+      })
+    } finally { await ctx.close() }
+    const user = await context(width,dark)
+    try {
+      await record('catalog-list-detail-layout-' + tag, async () => {
+        await login(user.page,reader,'#/catalog',dark)
+        await expect(catalog(user.page).getByRole('link',{name:/ · /}).first()).toBeVisible()
+        await geometry(user.page,'catalog-list',width,dark)
+        await user.page.goto('/#/catalog/'+first.id); await theme(user.page,dark); await detail(user.page,first)
+        const g=await geometry(user.page,'catalog-detail',width,dark)
+        await user.page.reload(); await theme(user.page,dark); await detail(user.page,first)
+        return g
+      })
+      await record('copy-button-contrast-' + tag, async () => contrast(copy(user.page)))
+      await record('clipboard-keyboard-' + tag, async () => {
+        await user.ctx.grantPermissions(['clipboard-read','clipboard-write'],{origin})
+        const page=user.page, button=copy(page); await page.evaluate(()=>navigator.clipboard.writeText('sentinel'))
+        const requests=[]; const onRequest=r=>{if(new URL(r.url()).pathname.startsWith('/api/')) requests.push(r.method()+' '+new URL(r.url()).pathname)}
+        page.on('request',onRequest); const address=page.url()
+        try {
+          await tabTo(page,button); await page.keyboard.press('Enter')
+          await expect(catalog(page).getByRole('status')).toHaveText('路径已复制。')
+          await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe(first.path)
+          await expect(button).toBeFocused()
+          await page.evaluate(()=>navigator.clipboard.writeText('sentinel2')); await page.keyboard.press('Space')
+          await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe(first.path)
+          await expect(button).toBeFocused(); await expect(page).toHaveURL(address); expect(requests).toEqual([])
+          const box=await button.boundingBox(); expect(box.width).toBeGreaterThanOrEqual(24); expect(box.height).toBeGreaterThanOrEqual(24)
+          await capture(page,'copy-success-'+tag); return { realClipboard:true, keys:['Enter','Space'], requests, target:{width:box.width,height:box.height} }
+        } finally { page.off('request',onRequest) }
+      })
+      if(width<768) await record('table-keyboard-scroll-'+tag,async()=>{
+        const page=user.page, table=catalog(page).getByRole('table',{name:'输入字段定义',exact:true})
+        const scroll=table.locator('xpath=..')
+        const dimensions=await scroll.evaluate(el=>({client:el.clientWidth,scroll:el.scrollWidth,tabIndex:el.tabIndex}))
+        log('TABLE',dimensions)
+        if(dimensions.scroll>dimensions.client){
+          await tabTo(page,scroll)
+          for(let i=0;i<30;i++)await page.keyboard.press('ArrowRight')
+          await expect.poll(()=>scroll.evaluate(el=>el.scrollLeft+el.clientWidth>=el.scrollWidth-2)).toBe(true)
+          const visible=await scroll.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.querySelector('thead th:last-child').getBoundingClientRect();return b.left>=a.left-2&&b.right<=a.right+2})
+          expect(visible).toBe(true)
+        }
+        await capture(page,'table-keyboard-'+tag);return dimensions
+      })
+    }finally{await user.ctx.close()}
+  }
+  for(const mode of ['native-denial','injected-rejection','unavailable','stale-navigation','stale-reread']){
+    const {ctx,page}=await context(390,false)
+    try{
+      await record('clipboard-'+mode,async()=>{
+        await login(page,reader,'#/catalog/'+first.id); await detail(page,first)
+        if(mode==='native-denial'){
+          const session=await ctx.newCDPSession(page)
+          const browserSession=await browser.newBrowserCDPSession()
+          try{
+            const info=(await session.send('Target.getTargetInfo')).targetInfo
+            if(!info.browserContextId)blocked('No isolated context ID for CDP permission')
+            try{await browserSession.send('Browser.setPermission',{permission:{name:'clipboard-write',allowWithoutSanitization:false},setting:'denied',origin,browserContextId:info.browserContextId})}
+            catch(e){blocked('Native permission configuration unavailable: '+String(e.message))}
+            const permission=await page.evaluate(()=>navigator.permissions.query({name:'clipboard-write'}).then(x=>x.state))
+            log('PERMISSION',{mode,permission});if(permission!=='denied')blocked('Browser permission is not denied: '+permission)
+          }finally{await session.detach();await browserSession.detach()}
+        }else if(mode==='injected-rejection'){
+          await page.evaluate(()=>{Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:()=>Promise.reject(new DOMException('Injected denial','NotAllowedError'))})})
+        }else if(mode==='unavailable'){
+          await page.evaluate(()=>{Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined})})
+        }else{
+          await page.evaluate(()=>{window.__fei004Writes=0;Object.defineProperty(navigator.clipboard,'writeText',{configurable:true,value:()=>{window.__fei004Writes++;return new Promise(resolve=>{window.__fei004Resolve=resolve})}})})
+        }
+        const requests=[];const url=page.url();const listener=r=>{if(new URL(r.url()).pathname.startsWith('/api/'))requests.push(r.method()+' '+new URL(r.url()).pathname)}
+        page.on('request',listener)
+        await copy(page).press('Enter')
+        if(mode.startsWith('stale')){
+          await expect(catalog(page).getByRole('status')).toHaveText('正在复制…')
+          await copy(page).press('Enter');expect(await page.evaluate(()=>window.__fei004Writes)).toBe(1)
+          expect(requests).toEqual([]);await expect(page).toHaveURL(url);page.off('request',listener)
+          if(mode==='stale-navigation'){await page.evaluate(id=>{location.hash='#/catalog/'+id},second.id);await detail(page,second)}
+          else{await catalog(page).getByRole('button',{name:'重新读取 API 文档',exact:true}).click();await detail(page,first)}
+          await page.evaluate(()=>window.__fei004Resolve())
+          await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+          await expect(catalog(page).getByRole('status')).toHaveText('')
+          return {mode:'injected delayed clipboard',feedbackIsolated:true}
+        }
+        await expect(catalog(page).getByRole('status')).toHaveText('复制失败，请手动选择路径复制。')
+        await expect(copy(page)).toBeFocused();await expect(page).toHaveURL(url);expect(requests).toEqual([])
+        await capture(page,'clipboard-'+mode);return {mode,requests,feedback:'failure'}
+      })
+    }finally{await ctx.close()}
+  }
+  await record('narrow-table-touch-scroll',async()=>{
+    const {ctx,page}=await context(390,false,true)
+    try{
+      await login(page,reader,'#/catalog/'+first.id);await detail(page,first)
+      const scroll=catalog(page).getByRole('table',{name:'输入字段定义',exact:true}).locator('xpath=..')
+      await scroll.scrollIntoViewIfNeeded();const box=await scroll.boundingBox()
+      const before=await scroll.evaluate(el=>({client:el.clientWidth,scroll:el.scrollWidth,x:el.scrollLeft}))
+      if(before.scroll<=before.client)return {...before,overflow:false}
+      const s=await ctx.newCDPSession(page);const x=box.x+box.width-20,y=box.y+Math.min(30,box.height/2)
+      try{
+        await s.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]})
+        for(let i=1;i<=8;i++)await s.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-i*(box.width-40)/8,y}]})
+        await s.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      }finally{await s.detach()}
+      await expect.poll(()=>scroll.evaluate(el=>el.scrollLeft+el.clientWidth>=el.scrollWidth-2)).toBe(true)
+      await capture(page,'table-touch');return{...before,after:await scroll.evaluate(el=>el.scrollLeft)}
+    }finally{await ctx.close()}
+  })
+  for(const width of [1440,390,320])await record('forced-password-change-layout-'+width,async()=>{
+    const target=await account(),{ctx,page}=await context(width)
+    try{
+      const a=await context(width)
+      const temporary=randomUUID(),newPassword=randomUUID();secrets.push(temporary,newPassword)
+      try{
+        await login(a.page,adminCreds,'#/users')
+        await a.page.getByRole('searchbox',{name:'搜索用户名'}).fill(target.username)
+        await a.page.getByRole('button',{name:'重置密码',exact:true}).click()
+        const d=a.page.getByRole('dialog',{name:'重置 '+target.username+' 的密码'})
+        await expect(d).toBeVisible();await d.getByLabel('临时密码').fill(temporary);await d.getByRole('button',{name:'确认重置密码'}).click()
+        await expect(a.page.getByRole('region',{name:'用户管理'}).getByRole('status')).toContainText('已重置用户 '+target.username)
+      }finally{await a.ctx.close()}
+      await page.goto('/');await page.getByLabel('用户名',{exact:true}).fill(target.username);await page.getByLabel('密码',{exact:true}).fill(temporary);await page.getByRole('button',{name:'登录',exact:true}).press('Enter')
+      await expect(page.getByRole('heading',{name:'设置新密码',exact:true})).toBeVisible()
+      await expect(page.getByLabel('新密码',{exact:true})).toBeVisible();const g=await geometry(page,'forced-password',width,false)
+      await page.getByLabel('新密码',{exact:true}).fill(newPassword);await page.getByRole('button',{name:'设置新密码',exact:true}).press('Enter')
+      await expect(page.getByRole('heading',{name:'登录',exact:true})).toBeVisible()
+      await login(page,{username:target.username,password:newPassword});return g
+    }finally{await ctx.close()}
+  })
+}
+try { await main() } catch(e){results.push({name:'harness-setup-or-unhandled',status:'BLOCKED',error:sanitize(String(e?.message||e))});log('RESULT',results.at(-1))}
+finally{
+  await admin.dispose();await browser.close()
+  const counts=Object.fromEntries(['PASS','FAIL','BLOCKED'].map(s=>[s,results.filter(x=>x.status===s).length]))
+  await writeFile(join(out,'results.json'),JSON.stringify({results,counts,limitations:['Claude CSS fixture only, no theme-switch UI claim','Flat surface sampled text contrast only, not full WCAG AA','Chromium only','Optional backend session fault fixture not enabled','Conflict/recovery and permission regressions additionally covered by unchanged real E2E; no claim of every scenario at every viewport']},null,2))
+  log('SUMMARY',counts)
+  if(!results.length||counts.FAIL||counts.BLOCKED)process.exitCode=1
+}
+
