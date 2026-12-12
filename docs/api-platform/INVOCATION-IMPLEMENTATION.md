@@ -48,7 +48,7 @@
 | 数据关系 | 读取与用途 |
 | --- | --- |
 | `api_key.owner_id -> platform_user.id` | 用现有摘要唯一索引定位 Key，再检查 `revoked_at IS NULL` 和账号 `enabled`。不检查 role、must_change_password、auth_version 或网页登录期限。 |
-| `api_config_version(api_id, version_number)` | 用主体当前引用和现有复合主键读取所选版本的目标原点、路径、字段定义、生效超时和固定方法、认证方式；V8 约束仍只允许版本 1。无需读取来源草稿、说明或示例。 |
+| `api_config_version(api_id, version_number)` | 用主体当前引用和现有复合主键读取所选版本的目标原点、路径、字段定义、生效超时和固定方法、认证方式；V12 约束与调用解码接受正整数版本。无需读取来源草稿、说明或示例。 |
 | `platform_api(api_id, current_version_number, status)` | 用主键定位主体，仅允许 PUBLISHED，并以复合引用选择配置，不改变已发布快照。完整可见性条件见[数据库设计](API-DATABASE-DESIGN.md#下架记录与可见性计划)。 |
 | `AdmittedCall` | 只存在本次请求内，绑定 Key、用户和实际配置版本，供本次响应及未来调用记录集成。后续任务不能改为根据结束时的配置反推版本。 |
 
@@ -112,7 +112,7 @@ sequenceDiagram
     Edge->>Edge: 方法、凭证格式、HTTP 输入检查
     Edge->>Admit: 摘要、apiId、解码查询
     Admit->>DB: 开启短事务，取得现有管理锁
-    Admit->>DB: 检查 Key 与 enabled，读取版本 1
+    Admit->>DB: 检查 Key 与 enabled，读取当前版本
     Admit->>Admit: 校验字段，构造版本绑定快照
     Admit->>DB: 结束事务并释放锁
     Admit-->>Edge: AdmittedCall
@@ -152,7 +152,7 @@ sequenceDiagram
 <a id="受理与下架的时序计划"></a>
 ## 受理与下架的时序
 
-`InvocationAdmission.admit` 取现有事务咨询锁 `(348345, 1)` 并验证 Key 与账号，再按[版本可见性条件](API-DATABASE-DESIGN.md#下架记录与可见性计划)读取版本 1。SQL 异常和事务结束异常沿用 `503 INVOCATION_READ_FAILED`。只有取得版本、通过输入校验且事务正常结束才交付 `AdmittedCall`。`UpstreamClient.execute` 仅使用该对象里的配置。
+`InvocationAdmission.admit` 取现有事务咨询锁 `(348345, 1)` 并验证 Key 与账号，再按[版本可见性条件](API-DATABASE-DESIGN.md#下架记录与可见性计划)读取当前已发布版本。SQL 异常和事务结束异常沿用 `503 INVOCATION_READ_FAILED`。只有取得版本、通过输入校验且事务正常结束才交付 `AdmittedCall`。`UpstreamClient.execute` 仅使用该对象里的配置。
 
 ```mermaid
 sequenceDiagram
@@ -207,7 +207,7 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 
 ## 当前版本选择的演进（计划）
 
-基础切片改变 `InvocationAdmission` 的版本选择查询，不改变 G-Q2、调用接口或上游执行。按[存储投影](API-DATABASE-DESIGN.md#当前版本读取与可见性)由 platform_api 连接复合主键，以 API 编号及 PUBLISHED 过滤，并读取原受理白名单。不可硬编码版本 1 作为选择条件、按 MAX 取版本、或脱离状态查询后另查快照。基础切片仍由数据库 V8 约束保证实际选定版本仅为 1；保留现有解码器的 V1 检查直至后续契约获准放宽。配置数据损坏仍为读取失败，不以默认值或另一版本继续。
+基础切片改变 `InvocationAdmission` 的版本选择查询，不改变 G-Q2、调用接口或上游执行。按[存储投影](API-DATABASE-DESIGN.md#当前版本读取与可见性)由 platform_api 连接复合主键，以 API 编号及 PUBLISHED 过滤，并读取原受理白名单。不可硬编码版本 1 作为选择条件、按 MAX 取版本、或脱离状态查询后另查快照。Issue #43 的实现分支依据已确认契约使数据库和解码器接受 1 至 2147483647；新发布开关不参与版本读取或调用选择。配置数据损坏仍为读取失败，不以默认值或另一版本继续。
 
 保留 invocation-admit 短事务，主数据源、READ_COMMITTED、5 秒超时，先取 `pg_advisory_xact_lock(348345, 1)`，复核 Key 与归属账号资格，再用上述单条查询选状态和快照，再按已选字段进行输入校验。事务正常结束才交付不可变 AdmittedCall（实际 apiId、versionNumber、目标、查询编码、超时等），之后执行原上游逻辑。拒绝、锁/读取/解码故障或事务结束失败均不请求上游；响应及日志沿用原契约，不改鉴权或错误顺序。不得在上游等待时持有连接或管理锁、或在调用完成时再取当前版本。版本头来自实际受理对象。
 
@@ -221,4 +221,4 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 
 复用既有测试同步点、真实阻塞 PID、计数上游及 HTTP 断言；具体实施测试不得通过模拟数据库结果代替真实 join 或真实提交。测试接线及完整验收见[基础切片验收计划](API-CONFIGURATION-IMPLEMENTATION.md#基础切片验收计划)。
 
-后续多版本切片在独立契约批准后放宽版本解码边界，并保留同一锁序。受理与发布的提交先后决定 V1 或 V2，已受理的输入校验和上游目标绑定同一快照；在暂停 V1 上游时发布 V2、发新请求验证 V2，再释放 V1 验证其原状态/字节/版本头。若 V2 事务回滚，新调用仍使用 V1。发布后下架和下架后新发布的事务顺序由同一管理锁决定，不用请求送达时间推断。未来调用记录若实现应引用实际受理版本，不读取完成时指针。本段是后续计划，不授权版本值域变更。
+工作草稿契约已获批准，Issue #43 实现分支放宽版本解码边界并保留同一锁序。受理与发布的提交先后决定 V1 或 V2，已受理的输入校验和上游目标绑定同一快照；在暂停 V1 上游时发布 V2、发新请求验证 V2，再释放 V1 验证其原状态/字节/版本头。若 V2 事务回滚，新调用仍使用 V1。发布后下架和下架后新发布的事务顺序由同一管理锁决定，不用请求送达时间推断。未来调用记录若实现应引用实际受理版本，不读取完成时指针。实际断言结果由 Issue #43 和 CHANGELOG 记录，本页不表示已部署或客户端验收完成。

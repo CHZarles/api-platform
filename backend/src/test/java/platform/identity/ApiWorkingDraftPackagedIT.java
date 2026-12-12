@@ -573,9 +573,13 @@ class ApiWorkingDraftPackagedIT {
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(CURRENT_JAR)));
         Path head = FIXTURE.resolve("commit.txt");
         run(Path.of("").toAbsolutePath(), head, List.of("git", "rev-parse", "HEAD"));
-        Files.writeString(FIXTURE.resolve("verification.txt"), "commit=" + Files.readString(head).strip()
+        String commit = Files.readString(head).strip();
+        assertThat(commit).matches("[0-9a-f]{40}");
+        assertThat(digest).matches("[0-9a-f]{64}");
+        Files.writeString(FIXTURE.resolve("verification.txt"), "commit=" + commit
                 + "\njar=target/identity-0.1.0.jar\nsha256=" + digest + "\nbaseline=" + BASELINE
                 + "\nverified=V11 upgrade, final V12 DDL rollback, default off, environment on, V2 off restart, down restart, packaged docs\n");
+        System.out.println("WORKING_DRAFT_PACKAGED_VERIFIED commit=" + commit + " jar=identity-0.1.0.jar sha256=" + digest);
     }
 
     // 独立 Cookie 容器模拟两个真实浏览器，进程重启时不重新登录。

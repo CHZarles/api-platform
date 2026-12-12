@@ -35,6 +35,8 @@ SESSION_COOKIE_SECURE=false ./mvnw spring-boot:run
 
 应用默认监听 `8080`。Flyway 自动执行迁移，首次初始化创建管理员。已有初始化记录时保留原账号和密码，修改环境变量不会重置它们。
 
+工作草稿的新发布开关 `api.publication.republish-enabled` 默认 false，环境变量为 `API_REPUBLICATION_ENABLED`。关闭时仍可建立、读取、保存工作来源，保留初始发布、历史回执和已有 V2 的正常读取及调用。只有需要验证新发布的独立开发/测试环境显式开启；生产启用须先按[客户端兼容条件](API-WORKING-DRAFT-HTTP-API.md#兼容方案与启用条件)验收并取得部署授权。
+
 端口占用时，改用以下命令，例如监听 `18080`：
 
 ```sh
@@ -64,11 +66,11 @@ API_PROXY_TARGET=http://127.0.0.1:18080 npm run dev
 
 | 目的 | 命令 | 验证范围 |
 | --- | --- | --- |
-| 后端完整验证和打包 | `cd backend && ./mvnw clean verify` | JUnit、真实 HTTP、Testcontainers PostgreSQL、接口文档和 JAR |
+| 后端完整验证和打包 | `cd backend && ./mvnw clean verify` | Surefire 真实 HTTP、Testcontainers PostgreSQL、接口文档、JAR 打包及 Failsafe 实际 JAR 进程验证 |
 | 前端组件测试 | `cd frontend && npm test` | 模拟 HTTP 的页面与客户端行为 |
 | 前端构建 | `cd frontend && npm run build` | TypeScript 检查和生产构建 |
 
-后端测试自行启动临时 PostgreSQL，不使用上面的开发库。完整验证包含构建真实旧应用的迁移测试，需要保留 Git 历史；所需基线由 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 维护。浅克隆应先补齐历史：
+后端测试自行启动临时 PostgreSQL，不使用上面的开发库。完整验证包含构建真实旧应用的迁移测试，需要保留 Git 历史；历史 Cookie 与 V9/V10 基线由 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 维护，V11 至当前最终 JAR 的独立进程基线由 [ApiWorkingDraftPackagedIT](../../backend/src/test/java/platform/identity/ApiWorkingDraftPackagedIT.java) 维护。浅克隆应先补齐历史：
 
 ```sh
 git fetch --unshallow
@@ -132,6 +134,8 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 | 重置密码与强制改密 | `PasswordApiTests` | [密码流程](ACCOUNT-PASSWORD-IMPLEMENTATION.md) |
 | 授予与撤销管理员角色 | `AccountRoleApiTests` | [角色变更](ACCOUNT-ROLE-IMPLEMENTATION.md) |
 | 草稿保存、修改与首次发布 | `ApiDraftApiTests,DraftValidationTests` | [配置模型](API-DOMAIN-MODEL.md) · [实施设计](API-CONFIGURATION-IMPLEMENTATION.md) |
+| 共享工作来源、版本回执、默认关闭与严格边界 | `ApiWorkingDraftApiTests,ApiWorkingDraftDisabledApiTests,ApiWorkingDraftBoundaryApiTests` | [工作草稿契约](API-WORKING-DRAFT-HTTP-API.md) |
+| 工作来源真实锁竞争、失权、回滚与结果未知 | `ApiWorkingDraftConcurrencyApiTests,ApiWorkingDraftFaultApiTests` | [完整验收范围](API-CONFIGURATION-IMPLEMENTATION.md#可执行验收设计) |
 | 独立登录身份读取目录 | `ApiCatalogApiTests` | [目录规则](API-DOMAIN-MODEL.md#目录阅读规则计划) |
 | 个人 Key 创建、元数据与撤销 | `ApiKeyApiTests,ApiKeyMaterialTests` | [Key 模型](API-KEY-DOMAIN-MODEL.md) · [实施设计](API-KEY-IMPLEMENTATION.md) |
 | GET 调用、故障与受理顺序 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
@@ -139,6 +143,8 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 | V9 升级 V10 并重启 | `LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart` | [迁移要求](API-DATABASE-DESIGN.md#旧应用升级计划) |
 
 例如，单独复验下架时运行 `./mvnw -Dtest=ApiUnpublicationApiTests test`。这些是定向入口；交付所需完整回归使用上方 `clean verify`，不能以一个选择器替代全部验证。
+
+实际打包 JAR 测试使用 Failsafe 选择器：`./mvnw -Dit.test=ApiWorkingDraftPackagedIT clean verify`。该命令仍运行 Surefire 断言并生成全部文档，package 后以 `java -jar target/identity-0.1.0.jar` 启动被测进程；不能用 `-Dtest=... test` 代替。IT 构建并完全停止固定 V11 旧进程后，同库验证 V12 末端 DDL 故障回滚、默认关闭、环境变量开启、已有 V2 关闭后重启、下架和服务中的文档。全部成功后输出无秘密的 `WORKING_DRAFT_PACKAGED_VERIFIED` 行，记录本次提交和实际 JAR SHA-256。
 
 HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序与状态断言；`ApiKeyMaterialTests` 单独验证随机材料与摘要。需要手工请求时，按运行中 `/docs/` 的示例取得 CSRF、登录，再使用登录后的 Cookie 和新令牌提交写操作。具体字段、错误码和顺序以[账号接口](IDENTITY-HTTP-API.md)、[草稿接口](API-HTTP-API.md)和[Key 接口](API-KEY-HTTP-API.md)为准。不得在日志、终端输出或请求附件中保存创建返回的完整 Key。
 
@@ -156,7 +162,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 迁移由 Flyway 在启动时执行，已执行的迁移文件不修改。需要变更表结构时新增迁移。[ADR-0008](adr/0008-flyway-migrations.md)
 
-当前代码包含 V1 至 V11。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，草稿、内部修订、配置版本及下架记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。
+当前实现分支包含 V1 至 V12。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，初始及工作来源、内部修订、配置版本和下架记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。本页描述代码与验证步骤，生产迁移状态由部署记录确定。
 
 升级时按跨越的版本执行：
 
@@ -167,6 +173,8 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 - 升级 V10：先停止旧后端流量及实例，再由新应用迁移并提供服务。旧 V9 忽略下架记录，不能混服，也不能在下架后接回目录或调用流量。升级失败时保持入口关闭，修正后继续使用支持下架的版本；不提供降级或恢复系统。[下架升级](API-DATABASE-DESIGN.md#旧应用升级计划)
 
 - 升级 V11：停止入口、排空受理调用和管理事务、停止所有旧实例；追加迁移以主体接收全部旧下架事实，校验后移除冗余表。新旧服务不得混用；旧客户端仍按原契约。[V11 切换顺序](API-DATABASE-DESIGN.md#v10-升级与切换顺序)
+
+- 升级 V12：先停止入口并排空在途调用和管理事务，完全停止旧 V11 实例，再迁移永久来源归属、活动槽和正整数版本约束。旧 V11 缺少工作来源隔离，即使尚无 V2 也不能混服。先以新发布默认关闭验证旧 Cookie、Key、初始 V1 和来源隔离；正式客户端及直接调用者独立验收后，才按部署授权开放新发布。已有 V2 后关闭开关不回退版本，也不能接回旧后端。[V12 存储与切换](API-DATABASE-DESIGN.md#工作来源的存储提案)
 
 旧 Cookie 或旧响应兼容测试不代表可以混用新旧应用部署。
 

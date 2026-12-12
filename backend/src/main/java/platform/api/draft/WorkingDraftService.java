@@ -53,7 +53,8 @@ class WorkingDraftService {
 
     private record ApiHead(UUID id, int version, ApiStatus status, UUID sourceId) { }
     private record SourceIdentity(UUID id, UUID owner, Integer base) { }
-    private record SourceData(long revision, DraftContent content, PublishedVersion publication, UUID slotOwner) { }
+    private record SourceData(long revision, DraftSnapshots.StoredContent raw,
+                              DraftSnapshots.StoredVersion publication, UUID slotOwner) { }
     private sealed interface StoredSource permits InitialSource, WorkingSource, ForeignSource { }
     private record InitialSource(SourceIdentity identity, SourceData data) implements StoredSource { }
     private record WorkingSource(SourceIdentity identity, SourceData data) implements StoredSource { }
@@ -142,7 +143,7 @@ class WorkingDraftService {
                             """, command.id(), apiId, command.baseVersionNumber(), current.api().sourceId(), original.revision()));
                     requireOneRow(jdbc.update("INSERT INTO api_working_draft (api_id,draft_id) VALUES (?,?)", apiId, command.id()));
                     return new Created(new WorkingDraftDetail(command.id(), apiId, command.baseVersionNumber(), 0,
-                            SourceState.EDITABLE, original.content()));
+                            SourceState.EDITABLE, DraftSnapshots.content(original.raw(), mapper)));
                 } catch (DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new CreateRejected(CreateFailure.ROLLED_BACK);
@@ -203,13 +204,13 @@ class WorkingDraftService {
                     if (snapshot.api() == null) return new PublishRejected(PublishFailure.API_NOT_FOUND);
                     if (!(snapshot.source() instanceof WorkingSource source)) return new PublishRejected(PublishFailure.NOT_FOUND);
                     if (source.data().publication() != null) return new Published(frozen(snapshot, source.identity(), source.data()));
-                    editable(snapshot, source);
+                    DraftContent saved = editable(snapshot, source);
                     if (snapshot.api().status() != ApiStatus.PUBLISHED) return new PublishRejected(PublishFailure.API_UNPUBLISHED);
                     if (!republishEnabled) return new PublishRejected(PublishFailure.DISABLED);
                     if (source.data().revision() != command.revision()) return new PublishRejected(PublishFailure.CONFLICT);
                     if (source.identity().base() != snapshot.api().version()) return new PublishRejected(PublishFailure.BASE_CONFLICT);
                     var errors = new ArrayList<FieldError>();
-                    PublishableContent content = DraftValidation.forPublication(source.data().content(), errors);
+                    PublishableContent content = DraftValidation.forPublication(saved, errors);
                     if (!errors.isEmpty()) return new InvalidContent(WorkingDraftValidation.configurationErrors(errors));
                     if (snapshot.api().version() == Integer.MAX_VALUE) return new PublishRejected(PublishFailure.VERSION_LIMIT);
                     int next = snapshot.api().version() + 1;
@@ -318,8 +319,8 @@ class WorkingDraftService {
                 && (!apiId.equals(publicationApi) || row.getInt("p_version_number") != 1))
             return new Snapshot(api, activeId, new ForeignSource(identity));
         if ((owner == null) != (base == null) || base != null && base < 1) throw corrupt();
-        PublishedVersion version = publicationApi == null ? null : DraftSnapshots.version(row, "p_", mapper);
-        var data = new SourceData(row.getLong("revision"), DraftSnapshots.content(row, mapper), version,
+        var version = publicationApi == null ? null : DraftSnapshots.storedVersion(row, "p_");
+        var data = new SourceData(row.getLong("revision"), DraftSnapshots.storedContent(row, ""), version,
                 row.getObject("source_slot_owner", UUID.class));
         StoredSource source = owner == null ? new InitialSource(identity, data) : new WorkingSource(identity, data);
         return new Snapshot(api, activeId, source);
@@ -337,26 +338,27 @@ class WorkingDraftService {
             state = SourceState.FROZEN;
         }
         return new WorkingDraftDetail(source.identity().id(), source.identity().owner(), source.identity().base(),
-                source.data().revision(), state, source.data().content());
+                source.data().revision(), state, DraftSnapshots.content(source.data().raw(), mapper));
     }
 
     // 可编辑来源必须是本 API 的唯一槽，基准冲突留给发布命令的规定顺序处理。
-    private void editable(Snapshot snapshot, WorkingSource source) {
+    private DraftContent editable(Snapshot snapshot, WorkingSource source) {
         if (source.data().publication() != null || !source.identity().id().equals(snapshot.activeSourceId())
                 || !snapshot.api().id().equals(source.data().slotOwner())) throw corrupt();
-        validateRaw(source.data());
+        return validateRaw(source.data());
     }
 
     // 冻结关系同时核对身份、修订、版本相邻性和原始配置对应的有效快照。
     private PublishedVersion frozen(Snapshot snapshot, SourceIdentity identity, SourceData data) {
-        PublishedVersion version = data.publication();
+        var stored = data.publication();
         long expected = identity.base() == null ? 1L : (long) identity.base() + 1;
-        if (version == null || !snapshot.api().id().equals(version.apiId()) || !identity.id().equals(version.sourceDraftId())
-                || version.sourceRevision() != data.revision() || version.versionNumber() != expected
-                || version.versionNumber() > snapshot.api().version() || data.slotOwner() != null) throw corrupt();
-        validateRaw(data);
+        if (stored == null || !snapshot.api().id().equals(stored.apiId()) || !identity.id().equals(stored.sourceDraftId())
+                || stored.sourceRevision() != data.revision() || stored.versionNumber() != expected
+                || stored.versionNumber() > snapshot.api().version() || data.slotOwner() != null) throw corrupt();
+        DraftContent saved = validateRaw(data);
         var errors = new ArrayList<FieldError>();
-        PublishableContent content = DraftValidation.forPublication(data.content(), errors);
+        PublishableContent content = DraftValidation.forPublication(saved, errors);
+        PublishedVersion version = DraftSnapshots.version(stored, mapper);
         if (!errors.isEmpty() || !version.configuration().equals(content)) throw corrupt();
         return version;
     }
@@ -378,11 +380,9 @@ class WorkingDraftService {
     }
 
     // 存储损坏不能以成功详情或发布完整性提示掩盖。
-    private void validateRaw(SourceData data) {
+    private DraftContent validateRaw(SourceData data) {
         if (data.revision() < 0 || data.revision() > 9007199254740991L) throw corrupt();
-        var errors = new ArrayList<FieldError>();
-        DraftValidation.validateContent(mapper.valueToTree(data.content()), errors);
-        if (!errors.isEmpty()) throw corrupt();
+        return DraftSnapshots.content(data.raw(), mapper);
     }
 
     // 管理锁内任何非一行写入都回滚，不能返回未发生的成功。
