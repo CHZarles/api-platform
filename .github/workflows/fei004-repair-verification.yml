@@ -1,0 +1,53 @@
+name: FE-I004 repair verification
+on:
+  push:
+    branches: [frontend/verify/fe-i004-repairs]
+permissions:
+  contents: read
+jobs:
+  contrast-baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a1bb94d7e9c0861513720c8f4af379334673050e
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+      - name: Pin unchanged product and install
+        run: |
+          test "$(git rev-parse HEAD)" = "a1bb94d7e9c0861513720c8f4af379334673050e"
+          node --version
+          npm --version
+          git diff --exit-code 72381bc0706d4b38cfd13ec38f5bc030475b0418 -- src package.json package-lock.json
+          npm ci
+      - name: Install matching browser
+        run: |
+          npx playwright install --with-deps chromium
+          node --input-type=module -e "import { chromium } from '@playwright/test'; const b=await chromium.launch(); console.log('Chromium '+b.version()); await b.close()"
+      - name: Contrast regression against original product
+        run: |
+          set +e
+          npx playwright test --config=playwright.ui.config.ts --workers=1 --reporter=json --output="$RUNNER_TEMP/contrast-ui" > "$RUNNER_TEMP/contrast-report.json"
+          result=$?
+          node -e "const r=JSON.parse(require('fs').readFileSync(process.env.RUNNER_TEMP+'/contrast-report.json','utf8')); console.log(JSON.stringify(r.stats))"
+          exit "$result"
+      - name: Verify source unchanged
+        if: always()
+        run: |
+          git diff --exit-code
+          git diff --cached --exit-code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contrast-baseline-evidence
+          path: |
+            ${{ runner.temp }}/contrast-report.json
+            ${{ runner.temp }}/contrast-ui/
+          if-no-files-found: warn
+          retention-days: 14
