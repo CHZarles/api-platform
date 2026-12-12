@@ -10,7 +10,7 @@
 <a id="记录与编号选择"></a>
 ## 数据与编号
 
-`api_draft` 保存一份完整草稿，字段定义编码为有序 JSON 文本，两个示例保留源文本。内部修订控制整体修改。`api_config_version` 保存首次发布的不可变快照，来源唯一约束保证同一来源只有一个首次版本。V11 的 `platform_api` 持有稳定编号、当前版本指针及唯一生命周期状态；仍只允许 V1，不新增草稿或版本管理端点。
+`api_draft` 保存原始配置，字段定义编码为有序 JSON 文本，两个示例保留源文本。内部修订控制整体修改。`api_config_version` 保存不可变生效快照，来源唯一约束保证同一来源只有一个版本。V11 的 `platform_api` 持有稳定编号、当前版本指针及唯一生命周期状态；Issue #43 实现分支追加 V12 的永久来源归属和活动槽，独立端点负责工作来源与后续版本。原初始来源仍只形成一个新 API 和 V1。
 
 浏览器用 `crypto.randomUUID()` 分配创建编号。发送前先保留该编号的核对地址，回执丢失后可直接读取，不需要另存操作号，也不依赖名称定位。服务端只插入该编号，不使用 JPA `merge` 覆盖已有记录。
 
@@ -397,7 +397,7 @@ sequenceDiagram
 | D-A7 · `oldOrRestrictedAdministratorIdentitiesCannotUnpublish` 及主流程、故障用例 | 覆盖匿名、普通用户、撤权及禁用旧会话、待改密管理员、缺失或错误形式 CSRF、非法请求和无目标编号。仅有草稿的编号仍未发布。 |
 | D-A8 · `rollbackAndUnknownCommitRequireReadingCurrentState`、`readsCommittedStateAfterLosingTheHttpReceipt` | 真实 UPDATE 后故障回滚保留原状态。提交确认异常和客户端丢失回执后只 GET 核对；管理读取故障返回读取失败，不推断状态。 |
 
-升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行后续迁移（当前包括 V10 和 V11）。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
+升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行后续迁移（当前实现分支为 V10 至 V12）。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
 
 [ApiUnpublicationTestFaults](../../backend/src/test/java/platform/identity/ApiUnpublicationTestFaults.java) 按单请求标记在真实状态 UPDATE 后、提交后确认及受理提交前暂停或抛错。`Gate` 保存持锁连接的 PostgreSQL PID，测试用 `pg_locks` 和 `pg_blocking_pids` 确认本用例的阻塞关系。等待有超时，夹具仅在测试类路径。丢失回执用例在真实提交后关闭客户端套接字，再 GET 状态，不重发 POST。
 
@@ -443,25 +443,25 @@ sequenceDiagram
 
 ### 后续发布的事务演进
 
-详细方案见下方[工作草稿实施提案](#工作草稿与再次发布的实施提案)。它与[存储提案](API-DATABASE-DESIGN.md#工作来源的存储提案)共同支持[工作草稿 HTTP 契约](API-WORKING-DRAFT-HTTP-API.md)，仍未实现。W-Q1、W-Q2 已获用户确认，后续先运行契约断言，再实施并复验，不将基础切片通过的旧回归计作新功能验收。
+详细方案见下方[工作草稿实施设计](#工作草稿与再次发布的实施提案)。它与[存储设计](API-DATABASE-DESIGN.md#工作来源的存储提案)共同支持[工作草稿 HTTP 契约](API-WORKING-DRAFT-HTTP-API.md)。W-Q1、W-Q2 已获用户确认；精确测试基线 `18ad9b4` 的 Backend CI #48916605169 已运行 324 项测试，14 项新 HTTP 断言 RED，原 310 项通过且 errors/skips 均为 0。实现分支已加入代码，完整运行及独立审查以 Issue #43 的当前提交为准，不将基础切片的旧回归计作新功能验收。
 
 ## 工作草稿与再次发布的实施提案
 
-本节依据 `72381bc0706d4b38cfd13ec38f5bc030475b0418` 的实际源码。当前 `ApiDraftService` 的全部来源入口查询整个 `api_draft` 表，尚无工作归属限定。管理、目录及调用 SQL 已精确关联当前指针，但 `InvocationAdmission.published` 明确拒绝版本不等于 1。实现必须同时覆盖来源隔离和版本解码，不能只增加新控制器或放宽数据库 CHECK。
+本节保留既有标题锚点，描述 Issue #43 实现分支。基准 `72381bc0706d4b38cfd13ec38f5bc030475b0418` 没有工作归属限定且调用解码只接受 1；新实现同时限定全部初始来源入口，并使 `InvocationAdmission` 接受正整数版本。管理、目录和调用继续精确关联当前指针。新增 V12、端点和可执行测试不代表已经通过完整运行验收或部署。
 
 ### 类型与职责
 
-| 组件 | 计划职责 |
+| 组件 | 实现职责 |
 | --- | --- |
 | 现有 `DraftContent`、`PublishableContent` | 分别表示原始保存值与生效快照。复制来源使用前者，发布校验后生成后者。 |
-| 工作来源详情 | 持有 `id`、`apiId`、`baseVersionNumber`、`revision`、`state` 和原始配置。EDITABLE 与 FROZEN 按活动槽及来源版本投影，不新增发布状态列。 |
+| `WorkingDraftModels`、`WorkingDraftValidation` | 详情持有 `id`、`apiId`、`baseVersionNumber`、`revision`、`state` 和原始配置；解析独立建立/保存命令及嵌套错误。EDITABLE 与 FROZEN 按活动槽及来源版本投影，不新增发布状态列。 |
 | `WorkingDraftController` | 在 `platform.api.draft` 内负责新端点、请求解析、字段错误前缀和 HTTP 映射。不持有跨请求可变来源状态。 |
 | `WorkingDraftService` | 负责建立、保存、再次发布、稳定来源读取与统一历史回执。以明确结果类型区分未找到、归属错误、尚未发布、字段问题、回滚与未知。 |
 | `ApiDraftService` | 原来源列表、详情、编辑、PUT 和 GET/POST publication 均限定初始来源。初始创建只能写空归属，不能接收新归属字段。 |
-| 共享校验与快照操作 | 只抽取新旧流程真正共用的字段校验、严格正文解析与版本编码、解码。保留两种命令不同的身份和幂等边界，不增加通用命令框架。 |
+| `DraftValidation`、`DraftSnapshots` | 新旧流程共用原始字段校验、严格 JSON 解析与不可变版本解码。保留两种命令不同的身份和幂等边界，不增加通用命令框架。 |
 | `ApiCatalogService`、`InvocationAdmission` | 继续使用各自投影与精确当前版本 join。调用解码接受合法正整数，受理后持有不可变版本，不再查询草稿或当前指针。 |
 
-新控制器须加入 `ManagementFailureHandler.assignableTypes`，保留锁等待期间权限失效的原 `401` 与 code。`SecurityConfig.resolveCsrfTokenValue` 须为新 POST、PUT 限定 CSRF 请求头，缺失头时不通过表单参数查找令牌。原 Key、下架和身份路径的规则保持不变。
+新控制器已加入 `ManagementFailureHandler.assignableTypes`，保留锁等待期间权限失效的原 `401` 与 code。`SecurityConfig.resolveCsrfTokenValue` 为新 POST、PUT 限定 CSRF 请求头，缺失头时不通过表单参数查找令牌。原 Key、下架和身份路径的规则保持不变。
 
 ### 事务与读取
 
@@ -486,7 +486,7 @@ sequenceDiagram
 
 ### 可执行验收设计
 
-下表是后续断言设计，不是执行记录。对外方案已确认，先在当前实现运行新增真实 HTTP 断言，记录实际 RED 或已有 GREEN，再实现。测试使用 Java 21、PostgreSQL 16 Testcontainers、独立 Cookie 客户端与可计数模拟上游。普通准备数据通过 HTTP 建立，结构查询用于补充证明约束和原子性。
+下表是完整断言范围，不是通过记录。对外方案已确认，新增真实 HTTP 断言的实际 RED 已在精确基线运行后记录。测试使用 Java 21、PostgreSQL 16 Testcontainers、独立 Cookie 客户端与可计数模拟上游。普通准备数据通过 HTTP 建立，结构查询用于补充证明约束和原子性。
 
 | 需求 | 正常、失败与交错断言 |
 | --- | --- |
@@ -510,7 +510,7 @@ sequenceDiagram
 
 现有测试有三个需要随模型变化同步调整的前提，不能删除相应行为断言。
 
-- `LegacySessionCompatibilityTests.verifyIdentityConstraints` 当前要求 V2 被 CHECK 拒绝。新迁移后的结构测试应拒绝非正版本，并证明合法 V2、来源唯一、owner、活动槽和当前引用的约束。真实旧 JAR 仍须证明原 V1 行为。
+- `LegacySessionCompatibilityTests.verifyIdentityConstraints` 已将旧版禁止 V2 的断言改为拒绝非正版本，保留其余身份约束；`ApiWorkingDraftPackagedIT` 验证合法 V2、来源唯一、owner、活动槽和当前引用。真实旧 JAR 继续验证原 V1 行为。
 - 旧数据指纹使用 `row_to_json` 全行。新增来源列后，对新旧库比较显式的旧列投影，并另断言旧来源新增两列均为空、活动表为空。不得通过丢弃其他旧字段规避数据保留检查。
 - `ApiDraftApiTests`、`ApiCatalogApiTests`、`ApiUnpublicationApiTests` 的显式 TRUNCATE 集合须包含新增引用表。故障夹具须识别新事务名和实际 SQL，记录注入点确实触发；未触发故障不算通过。
 
@@ -518,4 +518,4 @@ sequenceDiagram
 
 默认关闭与显式开启新发布开关分别验证。关闭且没有 V2 时保留原严格客户端场景；已有 V2 后关闭仍正确读取和调用 V2。最低兼容客户端须由对应独立任务给出，后端不能通过修改正式前端测试宣布兼容。
 
-完整执行 `cd backend && ./mvnw clean verify`，从已断言交互生成脱敏 REST Docs 并打包。另在独立 PostgreSQL 上启动最终 JAR，验证保存不生效、发布切换、历史读取、下架、重启和实际服务的 `/docs/`。所有故障夹具留在测试类路径，生产 JAR 不包含故障入口。命令、环境、提交、实际结果和未验证部分记录在本端 Issue，完整交付与生产部署分别判断。
+完整执行 `cd backend && ./mvnw clean verify`，Surefire 中的 `ApiWorkingDraftApiTests` 和 `ApiWorkingDraftDisabledApiTests` 从已断言安全交互生成脱敏 REST Docs，随后打包。Failsafe 在 package 后执行 `ApiWorkingDraftPackagedIT`，以独立 PostgreSQL、固定 V11 旧 JAR 和本次实际 `target/identity-0.1.0.jar` 验证迁移、开关环境映射、发布切换、历史读取、下架、重启和实际服务的 `/docs/`。旧 `LegacySessionCompatibilityTests` 的历史升级回归仍独立保留。所有故障夹具留在测试类路径，生产 JAR 不包含故障入口。命令、环境、提交、实际结果和未验证部分记录在本端 Issue，完整交付与生产部署分别判断。

@@ -310,10 +310,71 @@ include::{snippets}/draft-publish-outcome-unknown/http-response.adoc[]
 include::{snippets}/draft-already-published/http-request.adoc[]
 include::{snippets}/draft-already-published/http-response.adoc[]
 
+== 同一 API 的共享工作草稿
+
+管理员通过 `POST /api/admin/apis/{apiId}/working-drafts` 明确建立下一份工作来源。
+`id` 为客户端生成的规范 UUIDv4，`baseVersionNumber` 必须是已读取的当前正整数版本。
+真实新建返回 201；原编号重放或共享来源已存在返回 200，客户端使用正文与 Location 中的实际来源编号。
+保存和读取不会改变当前发布配置，API 编号与调用路径始终保持不变。
+
+include::{snippets}/working-draft-create/http-request.adoc[]
+include::{snippets}/working-draft-create/http-response.adoc[]
+
+=== 读取当前活动来源
+
+GET 不创建草稿。没有活动来源返回 `WORKING_DRAFT_NOT_FOUND`。
+所有新端点拒绝查询串，包括空查询标记；GET 正文必须为空，HEAD 沿用 GET 状态和响应头而不返回正文。
+
+include::{snippets}/working-draft-active/http-request.adoc[]
+include::{snippets}/working-draft-active/http-response.adoc[]
+
+=== 按修订整体保存
+
+PUT 只接受 `revision` 和 `configuration`。保存配置允许暂缺发布字段，省略或 null 的可选字段清除原值。
+每次成功保存增加一次修订，相同内容也递增；过时修订返回 `DRAFT_REVISION_CONFLICT`。
+原始配置不注入发布超时默认值，保留字段顺序、显式 false 和示例原文。
+
+include::{snippets}/working-draft-save/http-request.adoc[]
+include::{snippets}/working-draft-save/http-response.adoc[]
+
+=== 发布下一不可变版本
+
+发布命令只接受当前 `revision`。新版本、当前指针和活动槽释放在同一事务提交，回执只在确认完成后返回。
+初次发布版本为 1，此后同一 API 的版本连续递增至 2147483647；调用响应头报告实际受理的版本。
+已提交来源的合法重放返回原历史回执，优先于开关、下架或过期修订。
+
+include::{snippets}/working-draft-publish/http-request.adoc[]
+include::{snippets}/working-draft-publish/http-response.adoc[]
+
+=== 冻结来源和统一历史回执
+
+指定来源在发布后仍可读取，`state` 从 EDITABLE 变为 FROZEN，原始内容与修订不变。
+`GET /api/admin/apis/{apiId}/publications/{sourceDraftId}` 按来源返回不可变结果，同时支持初始 V1 和工作来源。
+旧初始草稿入口不展示或发布任何工作来源。
+
+include::{snippets}/working-draft-source/http-request.adoc[]
+include::{snippets}/working-draft-source/http-response.adoc[]
+include::{snippets}/working-draft-receipt/http-request.adoc[]
+include::{snippets}/working-draft-receipt/http-response.adoc[]
+include::{snippets}/working-draft-frozen/http-request.adoc[]
+include::{snippets}/working-draft-frozen/http-response.adoc[]
+
+=== 默认关闭产生新版本
+
+`api.publication.republish-enabled` 默认 false，环境变量为 `API_REPUBLICATION_ENABLED`。
+关闭只拒绝尚未形成结果的新发布，返回 `API_REPUBLICATION_DISABLED`。读取、保存、初次发布、历史重放和已有 V2 调用仍可使用。
+正式客户端和直接调用者须独立完成正整数版本验收，再按部署授权开启。
+
+include::{snippets}/working-draft-disabled/http-request.adoc[]
+include::{snippets}/working-draft-disabled/http-response.adoc[]
+
+提交或响应确认丢失时，按原来源编号 GET 核对；当前版本不是历史命令是否成功的证明。
+写请求只接受请求头 CSRF，正文限制 256 KiB，严格 UTF-8 和 JSON；错误和日志不保存秘密或提交值。
+
 == 管理 API 状态与下架
 
 管理员按 API 编号读取当前服务状态。下架结果确认后返回原来源、修订、版本和调用路径。
-重复下架返回相同状态。下架保留首次发布快照，不会恢复目录或调用资格。
+重复下架返回相同状态。版本和来源取自当前配置，下架保留全部历史快照，不会恢复目录或调用资格。
 
 include::{snippets}/admin-api-state/http-request.adoc[]
 include::{snippets}/admin-api-state/http-response.adoc[]

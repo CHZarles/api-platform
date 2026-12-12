@@ -23,6 +23,8 @@ class ApiDraft {
     @Column(name = "request_example", columnDefinition = "text") private String requestExample;
     @Column(name = "response_example", columnDefinition = "text") private String responseExample;
     @Column(nullable = false, insertable = false, updatable = false) private long revision;
+    @Column(name = "owner_api_id", insertable = false, updatable = false) private UUID ownerApiId;
+    @Column(name = "base_version_number", insertable = false, updatable = false) private Integer baseVersionNumber;
 
     // 供 JPA 装载已保存的草稿。
     protected ApiDraft() { }
@@ -46,6 +48,11 @@ class ApiDraft {
     // 修订只由数据库默认值和条件更新管理。
     long revision() {
         return revision;
+    }
+
+    // 旧入口只识别初始来源，永久归属不随工作槽释放而改变。
+    boolean initialSource() {
+        return ownerApiId == null && baseVersionNumber == null;
     }
 
     // 详情只从已保存的配置构造，不生成发布状态或调用地址。
