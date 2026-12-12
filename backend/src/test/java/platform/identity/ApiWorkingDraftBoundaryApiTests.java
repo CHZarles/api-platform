@@ -1,10 +1,18 @@
 package platform.identity;
 
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import javax.net.ssl.SSLSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,7 +63,9 @@ class ApiWorkingDraftBoundaryApiTests extends WorkingDraftHttpTestSupport {
                     var request = admin.request(route.path() + suffix).header("Content-Type", "text/plain")
                             .header("X-CSRF-TOKEN", admin.csrf()).method(route.method(),
                                     route.method().equals("GET") ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString("broken"));
-                    problem(admin.send(request), 400, "INVALID_REQUEST");
+                    var response = suffix.equals("?") ? sendEmptyQuery(admin, request.build(), route.method().equals("GET") ? "" : "broken")
+                            : admin.send(request);
+                    problem(response, 400, "INVALID_REQUEST");
                 }
                 if (route.method().equals("GET")) {
                     problem(admin.send(admin.request(route.path()).method("GET", HttpRequest.BodyPublishers.ofString("x"))),
@@ -455,6 +465,53 @@ class ApiWorkingDraftBoundaryApiTests extends WorkingDraftHttpTestSupport {
         assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         assertThat(response.headers().firstValue("X-Request-ID").orElseThrow()).isNotBlank();
         assertThat(response.headers().firstValue("Content-Type").orElseThrow()).startsWith("application/json");
+    }
+
+    // JDK HttpClient 会删除空问号；独立 TCP 探针确认 URLConnection 保留该请求目标。
+    private HttpResponse<String> sendEmptyQuery(Browser browser, HttpRequest request, String body) throws Exception {
+        assertThat(request.uri().getRawQuery()).isEmpty();
+        var connection = (HttpURLConnection) request.uri().toURL().openConnection();
+        assertThat(connection.getURL().getFile()).isEqualTo(request.uri().getRawPath() + "?");
+        connection.setInstanceFollowRedirects(false);
+        connection.setConnectTimeout(20000);
+        connection.setReadTimeout(20000);
+        connection.setRequestMethod(request.method());
+        request.headers().map().forEach((name, values) -> values.forEach(value -> connection.addRequestProperty(name, value)));
+        connection.setRequestProperty("Cookie", "SESSION=" + browser.session());
+        try {
+            if (!request.method().equals("GET")) {
+                byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+                connection.setDoOutput(true);
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (var output = connection.getOutputStream()) { output.write(bytes); }
+            }
+            int status = connection.getResponseCode();
+            var headers = new LinkedHashMap<String, List<String>>();
+            connection.getHeaderFields().forEach((name, values) -> { if (name != null) headers.put(name, values); });
+            byte[] bytes;
+            try (var input = status >= 400 ? connection.getErrorStream() : connection.getInputStream()) {
+                assertThat(input).as("empty-query probe has a response body").isNotNull();
+                bytes = input.readNBytes(1024 * 1024 + 1);
+            }
+            assertThat(bytes.length).isLessThanOrEqualTo(1024 * 1024);
+            return new EmptyQueryResponse(request, status, HttpHeaders.of(headers, (name, value) -> true),
+                    new String(bytes, StandardCharsets.UTF_8));
+        } finally { connection.disconnect(); }
+    }
+
+    private record EmptyQueryResponse(HttpRequest request, int statusCode, HttpHeaders headers, String body)
+            implements HttpResponse<String> {
+        // 探针禁用跳转，没有前一跳响应。
+        @Override public Optional<HttpResponse<String>> previousResponse() { return Optional.empty(); }
+
+        // 本机测试使用 HTTP，没有 TLS 会话。
+        @Override public Optional<SSLSession> sslSession() { return Optional.empty(); }
+
+        // 保留带空查询标记的原请求 URI，供公共断言定位路由。
+        @Override public URI uri() { return request.uri(); }
+
+        // URLConnection 的本机探针使用 HTTP/1.1。
+        @Override public HttpClient.Version version() { return HttpClient.Version.HTTP_1_1; }
     }
 
     // 合法数据准备走 HTTP，仅上限与损坏关系使用明确隔离的 SQL 夹具。
