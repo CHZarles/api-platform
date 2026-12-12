@@ -36,8 +36,9 @@ class ApiWorkingDraftDisabledApiTests extends WorkingDraftHttpTestSupport {
             json(admin.write(APIS + api.apiId() + "/working-drafts", "POST", createCommand(id, 1)), 201);
             var partial = mapper.createObjectNode().put("name", "尚未开放发布");
             assertSource(json(admin.write(path, "PUT", saveCommand(0, partial)), 200), api.apiId(), id, 1, 1, "EDITABLE", partial);
-            problem(admin.write(path + "/publication", "POST", "{\"revision\":0}"),
-                    409, "API_REPUBLICATION_DISABLED", "当前尚未开放新版本发布。");
+            var disabled = admin.write(path + "/publication", "POST", "{\"revision\":0}");
+            problem(disabled, 409, "API_REPUBLICATION_DISABLED", "当前尚未开放新版本发布。");
+            AuthDocumentation.documentDraft("working-draft-disabled", disabled, admin.session(), "{\"revision\":0}", mapper);
             assertSource(json(admin.get(path), 200), api.apiId(), id, 1, 1, "EDITABLE", partial);
             assertThat(json(admin.get(APIS + api.apiId()), 200).path("versionNumber").intValue()).isEqualTo(1);
             assertThat(json(admin.get(DRAFTS + "/" + api.sourceId() + "/publication"), 200)).isEqualTo(api.version());

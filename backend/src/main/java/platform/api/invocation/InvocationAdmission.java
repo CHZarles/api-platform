@@ -95,7 +95,7 @@ class InvocationAdmission {
             }
             UUID apiId = row.getObject("api_id", UUID.class);
             int version = row.getInt("version_number");
-            if (apiId == null || apiId.version() != 4 || apiId.variant() != 2 || version != 1)
+            if (apiId == null || apiId.version() != 4 || apiId.variant() != 2 || version < 1)
                 throw new IllegalArgumentException("Invalid version");
             return new PublishedGet(apiId, version, URI.create(origin.getScheme() + "://" + origin.getRawAuthority() + fixedPath.getRawPath()), fields, timeout);
         } catch (RuntimeException | URISyntaxException failure) { throw new IllegalArgumentException("Invalid invocation snapshot"); }

@@ -158,6 +158,12 @@ abstract class WorkingDraftHttpTestSupport {
             return mapper.readTree(response.body()).path("token").asText();
         }
 
+        // 文档生成器仅在内存核对原 Cookie 已脱敏，不把真实会话写入片段。
+        String session() {
+            return ((CookieManager) client.cookieHandler().orElseThrow()).getCookieStore().getCookies().stream()
+                    .filter(cookie -> cookie.getName().equals("SESSION")).map(java.net.HttpCookie::getValue).findFirst().orElseThrow();
+        }
+
         // 成功登录是后续新接口断言的前置事实。
         void login(String username) throws Exception {
             var response = send(request("/api/auth/login").header("Content-Type", "application/x-www-form-urlencoded")

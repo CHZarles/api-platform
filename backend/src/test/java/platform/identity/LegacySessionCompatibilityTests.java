@@ -458,6 +458,9 @@ class LegacySessionCompatibilityTests {
                                 .isEqualTo(1L);
                         assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(2L);
                         assertThat(jdbc.queryForObject("SELECT count(*) FROM api_draft", Long.class)).isEqualTo(4L);
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_draft WHERE owner_api_id IS NOT NULL "
+                                + "OR base_version_number IS NOT NULL", Long.class)).isZero();
+                        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_working_draft", Long.class)).isZero();
                         assertThat(jdbc.queryForObject("SELECT count(*) FROM flyway_schema_history WHERE version='11' AND success", Long.class))
                                 .isEqualTo(1L);
                         assertThat(jdbc.queryForObject("SELECT to_regclass('public.api_unpublication') IS NULL", Boolean.class))
@@ -556,13 +559,17 @@ class LegacySessionCompatibilityTests {
         }
     }
 
-    // 比较完整持久行的稳定摘要，诊断不输出 Key、密码哈希或配置原文。
+    // 比较旧版本全部持久字段的稳定摘要，不让新增归属列改变旧数据指纹。
     private java.util.Map<String, String> persistentDataFingerprint() throws Exception {
         var result = new java.util.LinkedHashMap<String, String>();
         try (var connection = legacyDatabase(); var statement = connection.createStatement()) {
             for (String table : List.of("api_draft", "api_config_version", "platform_user", "api_key")) {
+                String source = table.equals("api_draft")
+                        ? "(SELECT id,name,description,method,upstream_base_url,upstream_path,input_fields_json,"
+                                + "upstream_auth,timeout_seconds,request_example,response_example,revision FROM api_draft)"
+                        : table;
                 try (var rows = statement.executeQuery("SELECT md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' "
-                        + "ORDER BY row_to_json(t)::text),'')) FROM " + table + " t")) {
+                        + "ORDER BY row_to_json(t)::text),'')) FROM " + source + " t")) {
                     assertThat(rows.next()).isTrue();
                     result.put(table, rows.getString(1));
                 }
@@ -638,7 +645,7 @@ class LegacySessionCompatibilityTests {
         }
     }
 
-    // 在隔离库用实际约束拒绝孤儿、跨 API 引用、非法状态、重复来源和 V2。
+    // 在隔离库用实际约束拒绝孤儿、跨 API 引用、非法状态、重复来源和非正版本。
     private void verifyIdentityConstraints(java.util.UUID apiId, java.util.UUID publishedSource,
                                            java.util.UUID unusedSource) throws Exception {
         var orphan = java.util.UUID.randomUUID();
@@ -660,8 +667,10 @@ class LegacySessionCompatibilityTests {
                 executeIdentitySql(connection, insertSubject, orphan, 1, "DRAFT"));
         rejectsConstraint("23503", "fk_api_config_version_api", connection ->
                 executeIdentitySql(connection, copyVersion, orphan, 1, unusedSource, apiId));
-        rejectsConstraint("23514", null, connection ->
-                executeIdentitySql(connection, copyVersion, apiId, 2, unusedSource, apiId));
+        for (int invalidVersion : List.of(0, -1)) {
+            rejectsConstraint("23514", "ck_api_config_version_positive", connection ->
+                    executeIdentitySql(connection, copyVersion, apiId, invalidVersion, unusedSource, apiId));
+        }
         rejectsConstraint("23505", "uq_api_config_version_source_draft", connection -> {
             executeIdentitySql(connection, insertSubject, orphan, 1, "PUBLISHED");
             executeIdentitySql(connection, copyVersion, orphan, 1, publishedSource, apiId);

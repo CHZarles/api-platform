@@ -108,9 +108,9 @@ class ApiDraftService {
     DraftPage list(UUID after) {
         return reads.execute(status -> {
             var items = after == null
-                    ? jdbc.query("SELECT id, name FROM api_draft ORDER BY id LIMIT 51", (row, index) ->
+                    ? jdbc.query("SELECT id, name FROM api_draft WHERE owner_api_id IS NULL AND base_version_number IS NULL ORDER BY id LIMIT 51", (row, index) ->
                             new DraftSummary(row.getObject("id", UUID.class), row.getString("name"), "DRAFT"))
-                    : jdbc.query("SELECT id, name FROM api_draft WHERE id > ? ORDER BY id LIMIT 51", (row, index) ->
+                    : jdbc.query("SELECT id, name FROM api_draft WHERE owner_api_id IS NULL AND base_version_number IS NULL AND id > ? ORDER BY id LIMIT 51", (row, index) ->
                             new DraftSummary(row.getObject("id", UUID.class), row.getString("name"), "DRAFT"), after);
             return new DraftPage(java.util.List.copyOf(items.subList(0, Math.min(50, items.size()))),
                     items.size() > 50 ? items.get(49).id() : null);
@@ -121,7 +121,7 @@ class ApiDraftService {
     DraftDetail find(UUID id) {
         return reads.execute(status -> {
             ApiDraft draft = entities.find(ApiDraft.class, id);
-            return draft == null ? null : draft.detail(mapper);
+            return draft == null || !draft.initialSource() ? null : draft.detail(mapper);
         });
     }
 
@@ -129,7 +129,7 @@ class ApiDraftService {
     EditableDraftDetail findEditable(UUID id) {
         return reads.execute(status -> {
             ApiDraft draft = entities.find(ApiDraft.class, id);
-            return draft == null ? null : new EditableDraftDetail(draft.detail(mapper), draft.revision());
+            return draft == null || !draft.initialSource() ? null : new EditableDraftDetail(draft.detail(mapper), draft.revision());
         });
     }
 
@@ -140,7 +140,7 @@ class ApiDraftService {
                 try {
                     authority.lockAndCheck(actor, expiresAt);
                     ApiDraft current = entities.find(ApiDraft.class, id);
-                    if (current == null) return new UpdateRejected(UpdateFailure.NOT_FOUND);
+                    if (current == null || !current.initialSource()) return new UpdateRejected(UpdateFailure.NOT_FOUND);
                     if (hasPublication(id)) return new UpdateRejected(UpdateFailure.ALREADY_PUBLISHED);
                     if (current.revision() != command.revision()) return new UpdateRejected(UpdateFailure.CONFLICT);
                     if (current.revision() == 9007199254740991L) return new UpdateRejected(UpdateFailure.REVISION_LIMIT);
@@ -148,6 +148,7 @@ class ApiDraftService {
                     int changed = jdbc.update("UPDATE api_draft SET name=?, description=?, method=?, upstream_base_url=?, "
                                     + "upstream_path=?, input_fields_json=?, upstream_auth=?, timeout_seconds=?, request_example=?, "
                                     + "response_example=?, revision=revision+1 WHERE id=? AND revision=? AND revision<9007199254740991"
+                                    + " AND owner_api_id IS NULL AND base_version_number IS NULL"
                                     + " AND NOT EXISTS (SELECT 1 FROM api_config_version WHERE source_draft_id=api_draft.id)",
                             content.name(), content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
                             content.inputFields() == null ? null : mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(),
@@ -178,11 +179,11 @@ class ApiDraftService {
             return publications.execute(status -> {
                 try {
                     authority.lockAndCheck(actor, expiresAt);
+                    ApiDraft draft = entities.find(ApiDraft.class, id);
+                    if (draft == null || !draft.initialSource()) return new PublishRejected(PublishFailure.NOT_FOUND);
                     var existing = jdbc.query("SELECT * FROM api_config_version WHERE source_draft_id=?",
                             (row, index) -> version(row), id);
                     if (!existing.isEmpty()) return new Published(existing.getFirst());
-                    ApiDraft draft = entities.find(ApiDraft.class, id);
-                    if (draft == null) return new PublishRejected(PublishFailure.NOT_FOUND);
                     if (draft.revision() != command.revision()) return new PublishRejected(PublishFailure.CONFLICT);
                     var errors = new ArrayList<FieldError>();
                     var content = DraftValidation.forPublication(draft.content(mapper), errors);
@@ -214,7 +215,8 @@ class ApiDraftService {
     // 一次主库快照区分无来源、尚无版本和完整版本，读取故障由控制器独立映射。
     PublicationRead findPublication(UUID id) {
         return reads.execute(status -> {
-            var results = jdbc.query("SELECT v.* FROM api_draft d LEFT JOIN api_config_version v ON v.source_draft_id=d.id WHERE d.id=?",
+            var results = jdbc.query("SELECT v.* FROM api_draft d LEFT JOIN api_config_version v ON v.source_draft_id=d.id WHERE d.id=?"
+                            + " AND d.owner_api_id IS NULL AND d.base_version_number IS NULL",
                     (row, index) -> new PublicationRead(true, row.getObject("api_id") == null ? null : version(row)), id);
             return results.isEmpty() ? new PublicationRead(false, null) : results.getFirst();
         });
@@ -277,17 +279,7 @@ class ApiDraftService {
 
     // 读取仅解码版本列，损坏快照不能伪装为尚未发布。
     private PublishedVersion version(ResultSet row) throws SQLException {
-        try {
-            List<PublishedInputField> fields = mapper.readValue(row.getString("input_fields_json"),
-                    mapper.getTypeFactory().constructCollectionType(List.class, PublishedInputField.class));
-            var content = new PublishableContent(row.getString("name"), row.getString("description"), row.getString("method"),
-                    row.getString("upstream_base_url"), row.getString("upstream_path"), fields, row.getString("upstream_auth"),
-                    row.getInt("timeout_seconds"), row.getBoolean("timeout_defaulted"), row.getString("request_example"), row.getString("response_example"));
-            return new PublishedVersion(row.getObject("api_id", UUID.class), row.getInt("version_number"),
-                    row.getObject("source_draft_id", UUID.class), row.getLong("source_revision"), content);
-        } catch (tools.jackson.core.JacksonException | IllegalArgumentException | NullPointerException failure) {
-            throw new org.springframework.dao.DataRetrievalFailureException("Invalid publication snapshot", failure);
-        }
+        return DraftSnapshots.version(row, "", mapper);
     }
 
     // 只把主键唯一约束视为编号冲突。

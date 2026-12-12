@@ -63,7 +63,7 @@ class ApiCatalogApiTests {
     @BeforeEach
     void resetCatalog() {
         clock.setInstant(AuthApiTests.TEST_NOW);
-        jdbc.execute("TRUNCATE platform_api, api_config_version, api_draft");
+        jdbc.execute("TRUNCATE api_working_draft, platform_api, api_config_version, api_draft");
     }
 
     // 普通用户从目录打开已发布文档，刷新后仍读取同一版本及原始示例。

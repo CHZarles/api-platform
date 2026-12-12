@@ -35,6 +35,49 @@ class ApiWorkingDraftApiTests extends WorkingDraftHttpTestSupport {
         database(registry, postgres);
     }
 
+    // 通过成功与拒绝断言后生成六个新端点的安全示例，查询令牌探针不进入文档。
+    @Test
+    void documentsVerifiedWorkingSourceLifecycle() throws Exception {
+        try (var admin = new Browser()) {
+            admin.login("admin");
+            var raw = completeContent();
+            var api = initialApi(admin, raw);
+            String id = UUID.randomUUID().toString();
+            String path = sourcePath(api.apiId(), id);
+            String createBody = createCommand(id, 1);
+            var created = admin.write(APIS + api.apiId() + "/working-drafts", "POST", createBody);
+            JsonNode source = json(created, 201);
+            assertSource(source, api.apiId(), id, 1, 0, "EDITABLE", raw);
+            assertThat(created.headers().firstValue("Location").orElseThrow()).isEqualTo(path);
+            AuthDocumentation.documentDraft("working-draft-create", created, admin.session(), createBody, mapper);
+            var active = admin.get(APIS + api.apiId() + "/working-draft");
+            assertThat(json(active, 200)).isEqualTo(source);
+            AuthDocumentation.documentDraft("working-draft-active", active, admin.session(), "", mapper);
+            var changed = raw.deepCopy().put("name", "库存查询第二版");
+            String saveBody = saveCommand(0, changed);
+            var saved = admin.write(path, "PUT", saveBody);
+            assertSource(json(saved, 200), api.apiId(), id, 1, 1, "EDITABLE", changed);
+            AuthDocumentation.documentDraft("working-draft-save", saved, admin.session(), saveBody, mapper);
+            var published = admin.write(path + "/publication", "POST", "{\"revision\":1}");
+            JsonNode receipt = json(published, 200);
+            assertThat(receipt.propertyNames()).containsExactlyInAnyOrder("apiId", "versionNumber", "sourceDraftId", "sourceRevision", "configuration");
+            assertThat(receipt.path("apiId").asText()).isEqualTo(api.apiId());
+            assertThat(receipt.path("versionNumber").intValue()).isEqualTo(2);
+            assertThat(receipt.path("sourceDraftId").asText()).isEqualTo(id);
+            assertThat(receipt.path("sourceRevision").longValue()).isEqualTo(1);
+            AuthDocumentation.documentDraft("working-draft-publish", published, admin.session(), "{\"revision\":1}", mapper);
+            var frozen = admin.get(path);
+            assertSource(json(frozen, 200), api.apiId(), id, 1, 1, "FROZEN", changed);
+            AuthDocumentation.documentDraft("working-draft-source", frozen, admin.session(), "", mapper);
+            var historical = admin.get(receiptPath(api.apiId(), id));
+            assertThat(json(historical, 200)).isEqualTo(receipt);
+            AuthDocumentation.documentDraft("working-draft-receipt", historical, admin.session(), "", mapper);
+            var rejected = admin.write(path, "PUT", saveBody);
+            problem(rejected, 409, "DRAFT_ALREADY_PUBLISHED", "此来源已形成配置版本，无法继续修改。");
+            AuthDocumentation.documentDraft("working-draft-frozen", rejected, admin.session(), saveBody, mapper);
+        }
+    }
+
     // L-A3、L-A4：复制原始值，另一管理员取回既有来源而不重置内容或修订。
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
