@@ -355,3 +355,17 @@ test('无效路径不会展示复制入口或触发身份恢复', async () => {
   expect(recoverSession).not.toHaveBeenCalled()
   expect(reloadIdentity).not.toHaveBeenCalled()
 })
+
+test('目录文档将调用路径置于技术编号与参数之前，不额外读取或调用 API', async () => {
+  window.history.replaceState(null, '', `#/catalog/${apiId}`)
+  const fetchMock = vi.fn().mockResolvedValue(json(detail))
+  vi.stubGlobal('fetch', fetchMock)
+  mount()
+  const path = await screen.findByText(detail.invocationPath, { exact: true })
+  const id = screen.getByText(apiId, { exact: true })
+  const fields = screen.getByRole('heading', { name: '输入字段定义' })
+  expect(path.compareDocumentPosition(id) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(path.compareDocumentPosition(fields) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(screen.getByRole('button', { name: '复制路径' })).toBeTruthy()
+  expect(fetchMock.mock.calls).toEqual([[`/api/catalog/${apiId}`, undefined]])
+})

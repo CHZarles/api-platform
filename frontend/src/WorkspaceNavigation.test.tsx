@@ -67,3 +67,17 @@ test('退出按钮保留调用方的禁用约束', async () => {
   await user.click(screen.getByRole('button', { name: '退出登录' }))
   expect(logout).toHaveBeenCalledTimes(1)
 })
+
+test.each([
+  ['ADMIN', '运营管理中心', '平台管理', ['API 草稿管理', '用户管理', 'API 目录']],
+  ['USER', '开发者中心', '开发者服务', ['API 目录']],
+] as const)('角色工作区 %s 只展示已交付导航及正确分组', (role, title, group, labels) => {
+  const current = { ...identity, user: { ...identity.user, role } }
+  render(<AppShell identity={current} activeSection="catalog" logoutDisabled={false} onLogout={() => {}}><p>目录内容</p></AppShell>)
+  const nav = screen.getByRole('navigation', { name: '主导航' })
+  expect(screen.getByText(title)).toBeTruthy()
+  expect(within(nav).getByText(group)).toBeTruthy()
+  expect(within(nav).getAllByRole('link').map(link => link.textContent?.trim())).toEqual(labels)
+  expect(within(nav).getByRole('link', { name: 'API 目录' }).getAttribute('aria-current')).toBe('page')
+  expect(within(nav).queryByRole('link', { name: 'API Keys' })).toBeNull()
+})
