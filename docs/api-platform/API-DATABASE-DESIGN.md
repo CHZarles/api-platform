@@ -7,6 +7,8 @@
 
 [V6](../../backend/src/main/resources/db/migration/V6__create_api_draft.sql)创建 `api_draft`，[V7](../../backend/src/main/resources/db/migration/V7__add_api_draft_revision.sql)增加内部修订。Flyway 管理结构，Hibernate 在启动时校验映射。[ADR-0008](adr/0008-flyway-migrations.md) · [ADR-0011](adr/0011-spring-data-jpa.md)
 
+Issue #43 实现分支追加 [V12](../../backend/src/main/resources/db/migration/V12__add_api_working_drafts.sql)，增加下方的永久来源归属与活动槽；V1 至 V11 原文件保持不变。运行验收结果见 Issue #43 和 CHANGELOG，不代表生产迁移已经执行。
+
 | PostgreSQL 列 | 空值及约束 | Java 映射 |
 | --- | --- | --- |
 | `id uuid` | 非空，具名主键 `pk_api_draft`，无数据库默认值 | `UUID`，由创建者提供的编号，JPA `@Id`，无生成器 |
@@ -21,10 +23,11 @@
 | `request_example text` | 可空 | `String requestExample`，逐字符保存 JSON 源文 |
 | `response_example text` | 可空 | `String responseExample`，逐字符保存 JSON 源文 |
 | `revision bigint` | 非空，默认 0，`CHECK (revision >= 0 AND revision <= 9007199254740991)` | `long revision`，`insertable=false, updatable=false`。数据库默认值和条件 UPDATE 管理，不使用 `@Version`。 |
+| `owner_api_id uuid`, `base_version_number integer` | 同时为空或同时非空，工作来源永久归属和正整数基准；复合外键见[工作来源存储](#工作来源的存储提案)。旧行均为空。 | `UUID ownerApiId`、`Integer baseVersionNumber`，JPA 只读映射，工作来源由 JDBC 插入。 |
 
-数据库对方法、认证和超时使用 `CHECK`。HTTP 边界负责其余[字段格式](API-HTTP-API.md#创建字段)。所有可空列均无默认值。实体用 PostgreSQL `text` 映射长字符串，避免 `@Lob` 的大对象标识映射。本表没有调用地址、凭证、发布版本、状态转换列或名称唯一约束。来源读视图统一返回 `status=DRAFT`，是否已发布由版本表中的记录决定。
+数据库对方法、认证和超时使用 `CHECK`。HTTP 边界负责其余[字段格式](API-HTTP-API.md#创建字段)。所有可空列均无默认值。实体用 PostgreSQL `text` 映射长字符串，避免 `@Lob` 的大对象标识映射。本表没有调用地址、凭证、发布版本、状态转换列或名称唯一约束。旧初始来源读视图仍返回 `status=DRAFT`；工作来源由新入口返回 EDITABLE 或 FROZEN，冻结的唯一事实是来源版本的存在。
 
-编号是详情和分页唯一查找键。主键 B-tree 支持按编号升序向后读取。列表只投影编号与名称，按游标查询 `id > :after` 或从首项开始，最多取 51 行以判定下一页。无需读示例或添加其他索引。
+编号是详情和分页唯一查找键。主键 B-tree 支持按编号升序向后读取。旧列表先限定 owner/base 均为空，再只投影编号与名称，按游标查询 `id > :after` 或从首项开始，最多取 51 行以判定下一页。无需读示例。
 
 ## 写入与读取
 
@@ -66,7 +69,7 @@
 
 | PostgreSQL 列 | 含义及约束 |
 | --- | --- |
-| `api_id uuid`, `version_number integer` | 复合主键 `pk_api_config_version`，两列非空。服务端生成平台 API 的 UUID v4。版本号为 `1`，`CHECK (version_number = 1)`。 |
+| `api_id uuid`, `version_number integer` | 复合主键 `pk_api_config_version`，两列非空。服务端生成平台 API 的 UUID v4。首次版本为 1；V12 将 V8 的固定 1 约束替换为 `CHECK (version_number > 0)`，上限由 integer 和服务加一前检查共同保证。 |
 | `source_draft_id uuid` | 非空，外键指向 `api_draft(id)`，删除受 `ON DELETE RESTRICT` 保护。`UNIQUE (source_draft_id)` 命名为 `uq_api_config_version_source_draft`，同时支持按来源查阅。 |
 | `source_revision bigint` | 非空，0 至 9007199254740991。取自锁内读到的草稿，发布不递增修订。 |
 | `name varchar(128)`, `description varchar(4096)` | 版本保留名称、说明原值。名称非空，`CHECK (char_length(name) > 0)`；说明可空。名称允许重复。 |
@@ -76,12 +79,12 @@
 | `timeout_seconds integer`, `timeout_defaulted boolean` | 均非空。生效秒数在 1 至 120 内，`CHECK (NOT timeout_defaulted OR timeout_seconds = 30)`。原草稿超时为空时写 `(30,true)`，显式 30 写 `(30,false)`。 |
 | `request_example text`, `response_example text` | 均可空，按已保存 JSON 源文逐字符复制，SQL `NULL` 与内容为 `null` 的文本不同。 |
 
-主键和来源唯一约束自带的 B-tree 覆盖版本查询。版本表只提供首次插入与读取。草稿 PUT 只更新尚无版本的来源。V11 增加主体的当前版本指针；仍没有发布任务或名称索引。
+主键和来源唯一约束自带的 B-tree 覆盖版本查询。版本表只插入新的不可变版本并读取，原记录不覆盖或删除。草稿 PUT 只更新尚无版本的来源。V11 增加主体的当前版本指针，V12 发布新工作来源后原子推进指针；没有发布任务或名称索引。
 
 ### 事务与可见性
 
 1. 发布使用 `TransactionTemplate`，命名 `api-draft-publish`，主数据源、`READ_COMMITTED` 和 5 秒超时与修改一致。`ManagementAuthority.lockAndCheck(actor, expiresAt)` 取得已有事务咨询锁 `(348345, 1)`，在同一物理事务复核期限、角色、启用状态、待改密和认证版本。撤权先获锁则拒绝；发布先获锁并通过复核则可提交，之后另一正常管理员仍可读取。
-2. 按来源唯一键先读版本。命中即返回原快照，无须分配编号、重做校验或计算默认值。未命中再读取草稿，缺行返回未找到。按已确认 [P-Q1](PRODUCT-SCOPE.md#首次发布的并发确认) 比较来源修订，过时则返回冲突。匹配后才对已保存内容做发布检查。问题一次返回，草稿不变。
+2. 先读取来源并限定 owner/base 均为空；工作来源和缺行返回旧未找到错误。再按来源唯一键读版本，命中即返回原 V1，无须分配编号、重做校验或计算默认值。未命中按已确认 [P-Q1](PRODUCT-SCOPE.md#首次发布的并发确认) 比较来源修订，过时则返回冲突。匹配后才对已保存内容做发布检查。问题一次返回，草稿不变。
 3. 通过后在本事务分配 `api_id`，依[主体约束](#基础切片数据字典与约束)先插入主体，再插入不可变 V1，并显式检查延迟复合外键。回执取本次插入的同一组值。确认点是 `execute` 正常完成。获锁的第二次发布将读到相同快照。约束或编号冲突按持久化失败回滚，不凭异常推断发布成功；结果核对由独立 GET 读取已提交快照。
 4. 修改与发布共用该锁。PUT 先提交时，发布方按 P-Q1 处理新修订；发布先提交时，迟到的 PUT 按[修改事务](#未发布草稿修改)拒绝改写来源。首次发布不增加修订，已达修订上限的来源仍可发布。
 5. 回调内数据库异常标记 `rollbackOnly`，等待事务结束。无法开启或已证实回滚归“本次未发布”；事务结束异常且提交或回滚无法确认归“结果未知”。`flush`、回调预备的成功或拒绝、连接中断均不能单独证明最终状态。沿用创建、修改的身份拒绝传播和结束异常优先级。
@@ -91,7 +94,7 @@
 <a id="目录读取计划"></a>
 ## 目录读取
 
-目录以 [当前版本读取与可见性](#当前版本读取与可见性) 的主体和版本复合 join 作为唯一来源，不维护目录表或物化副本。旧 V10 数据由 V11 回填，无须重新发布。列表只投影编号与名称，详情只投影原 HTTP 白名单；按 API UUID 升序取 51 行判定后续页。详情按编号直接查阅，不连接草稿。基础切片版本仍为 1，不从草稿的 `status:DRAFT` 推断是否发布。
+目录以 [当前版本读取与可见性](#当前版本读取与可见性) 的主体和版本复合 join 作为唯一来源，不维护目录表或物化副本。旧 V10 数据由 V11 回填，无须重新发布。列表只投影编号与名称，详情只投影原 HTTP 白名单；按 API UUID 升序取 51 行判定后续页。详情按编号直接查阅，不连接草稿。版本值由当前引用决定，不从草稿的 `status:DRAFT` 推断是否发布。
 
 每次目录调用使用主数据源和既有事务管理器，独立只读 `TransactionTemplate` 命名为 `api-catalog-read`，隔离级别为 `READ_COMMITTED`。列表与详情各只执行一条版本查询，不获取管理咨询锁，不复查发布门槛，不重新计算默认值。鉴权与在途读取语义沿用[写入与读取](#写入与读取)。
 
@@ -115,7 +118,7 @@
 
 ## API 主实体与多版本迁移计划
 
-基础切片实现见 [V11](../../backend/src/main/resources/db/migration/V11__create_platform_api.sql) 及三处 JDBC 服务；交付及验证状态见 [开发日志](../../CHANGELOG.md) 与 Issue #37。依据 [ADR-0022](adr/0022-api-identity-and-publication-lifecycle.md) 与[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)。本次只使已有 API 具有独立身份、唯一生命周期和当前版本引用，仍只允许 V1。本页结构与查询形状对应实现；完整迁移以上述脚本为准。
+基础切片实现见 [V11](../../backend/src/main/resources/db/migration/V11__create_platform_api.sql) 及三处 JDBC 服务；交付及验证状态见 [开发日志](../../CHANGELOG.md) 与 Issue #37。依据 [ADR-0022](adr/0022-api-identity-and-publication-lifecycle.md) 与[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)。该 V11 基础切片当时只使已有 API 具有独立身份、唯一生命周期和当前版本引用，仍只允许 V1。该基础切片的完整迁移以上述 V11 脚本为准；本页后续工作来源与正整数版本结构对应追加的 V12。
 
 ### 基础切片数据字典与约束
 
@@ -176,8 +179,37 @@ LIMIT 51;
 
 首页省略游标谓词；详情改按编号等值条件并仅选择原 HTTP 白名单。管理状态查询同样按编号等值，不限制状态；调用投影仅取原受理所需的生效字段。连接键必须包含两个字段，不能靠 MAX(version_number)、版本 1 常量或无排序 LIMIT 1 选择当前版本。单条语句快照保证状态及配置一致。现有读取或解码失败仍走读取失败，不以无效数据构造默认配置。分页不承诺跨请求快照；游标指向的 API 下架后仍按 UUID 范围继续。锁及事务顺序由[配置实施](API-CONFIGURATION-IMPLEMENTATION.md#api-主体与后续发布的实施边界计划)与[调用实施](INVOCATION-IMPLEMENTATION.md#当前版本选择的演进计划)维护。
 
-### 后续多版本存储演进边界
+<a id="后续多版本存储演进边界"></a>
+### 工作来源的存储提案
 
-此处只记录候选物理方案供后续切片审查，不纳入 V11、不放宽现行版本约束、不新增接口。建议用独立活动槽 `api_working_draft` 持有 api_id（主键）、draft_id（唯一）、base_version_number，前两项分别引用主体与草稿，(api_id, base_version_number) 复合引用既有版本。槽只表示尚未发布的共享来源；冻结的来源归属由不可变版本与 source_draft_id 追溯，发布事务删除活动槽而不删除草稿。原初始来源无需迁移到槽。数据库唯一键保证每 API 最多一槽且同一草稿不会属于两个活动槽；“槽中草稿尚未形成版本”及基线等于当前选择由同一管理锁内的服务写入检查保证（跨表条件不能用普通 CHECK）。后续实施须覆盖所有来源入口，防止通过原初始发布入口绕过归属检查。若确需数据库额外防御约束，由该切片证明必要性后决定。
+以下设计已在 Issue #43 实现分支的 [V12](../../backend/src/main/resources/db/migration/V12__add_api_working_drafts.sql)落地，不属于 V11。[工作草稿契约的对外选择](API-WORKING-DRAFT-HTTP-API.md#对外选择)已获用户确认。V1 至 V11 不修改；运行验收与部署状态分别记录。
 
-多版本切片另加迁移将 V8 固定 1 的 CHECK 放宽为正整数（先从数据库目录确认实际约束名）；版本主键、来源唯一约束与主体复合指针外键保留。服务锁内使用当前版本 + 1，不用跨 API 全局序列、不覆盖历史快照；在正整数上限前检查溢出，其拒绝语义留待 HTTP 契约明确。新版本、槽移除、指针切换须原子提交。历史不删除、下架不丢引用；不支持重新上架、归档执行或回滚，亦不在基础切片存储未确定的审计字段。
+永久来源归属与活动槽分别存储。`api_draft` 的两列永久记录归属与建立基准，活动槽只保存当前可编辑来源的位置。发布冻结以 `api_config_version` 的来源记录为唯一依据，不另存发布布尔值或发布版本指针。
+
+| 表与列 | 约束和用途 |
+| --- | --- |
+| `api_draft.owner_api_id` | 可空 UUID。初始来源为空，工作来源永久属于一个既有 API。 |
+| `api_draft.base_version_number` | 可空 integer。与 owner 同时为空或同时非空；非空时为正整数，创建后不变。 |
+| 两列的复合外键 | `MATCH FULL` 引用 `api_config_version(api_id, version_number)`，禁止删除被工作来源引用的基准版本。成对 CHECK 明确两类来源。 |
+| `api_draft` 归属唯一键 | `UNIQUE(owner_api_id, id)`，供活动槽的复合外键引用。保留原 `id` 主键。 |
+| `api_working_draft.api_id` | 主键，引用 `platform_api(api_id)`。每 API 至多一个活动槽。 |
+| `api_working_draft.draft_id` | 非空 UUID 且唯一。同一来源不能属于两个槽。 |
+| 活动槽复合外键 | `(api_id, draft_id)` 引用 `api_draft(owner_api_id, id)`，只能装入本 API 的工作来源，不能装入初始来源。 |
+
+全部外键保持删除限制。工作来源的 owner 和 base 无更新入口。原始配置、修订、当前指针、API 状态与版本快照继续各自持有原有事实。来源在三种合法持久状态中取一项。
+
+| 来源 | 永久归属 | 活动槽 | 来源版本 |
+| --- | --- | --- | --- |
+| 初始来源 | 两列均为空 | 无 | 未首次发布时无，首次发布后为 V1。 |
+| 可编辑工作来源 | 两列均非空 | 唯一匹配槽 | 无。 |
+| 冻结工作来源 | 保留原归属与基准 | 不再占槽 | 唯一的下一版本。 |
+
+跨表的“活动来源尚未发布”“未发布工作来源有匹配槽”“新版本与来源属于同一 API”由同一管理锁内的条件写入及行数检查保证，普通 CHECK 不保证这些条件。发现矛盾时失败，不自动删除槽、改变归属或把工作来源当作初始草稿。HTTP 和实际回滚断言必须覆盖所有入口，见[实施提案](API-CONFIGURATION-IMPLEMENTATION.md#工作草稿与再次发布的实施提案)。
+
+新增迁移将 V8 固定 1 的 CHECK 替换为正整数约束，先从 PostgreSQL 目录核实约束名。保留 PostgreSQL integer、版本复合主键、来源唯一约束、全部配置约束和 V11 双向引用。版本上限为 2147483647，服务在加一前拒绝溢出。历史版本只插入和读取，不覆盖或删除。
+
+迁移不回填工作来源，旧草稿新增两列均为空，活动表为空。旧字段、编号、修订、V1、API 状态、当前引用、账号、会话及 Key 不变。新增列、索引、外键和版本约束调整在一个 Flyway 事务内执行，任何一步失败全部回滚。迁移失败应核对 Flyway 历史和实际结构，不修改历史脚本或忽略约束。
+
+升级前停止入口、排空受理请求及管理事务、停止全部旧实例。旧 V11 即使尚未遇到 V2，也会把工作来源误当初始来源，不能与新库混服。新应用完成迁移后以新发布开关关闭的配置验证原接口与工作来源隔离，再按[客户端启用条件](API-WORKING-DRAFT-HTTP-API.md#兼容方案与启用条件)安排开放。已有 V2 后关闭新发布开关不回退当前版本，也不允许接回旧服务端。
+
+升级失败保持入口关闭，按事务结果修正后继续升级；已产生新写入后不简单还原旧备份。生产备份、恢复演练和部署窗口另按实际授权执行。本提案不提供降级脚本、重新上架或回滚操作。

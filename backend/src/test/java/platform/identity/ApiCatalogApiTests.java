@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Testcontainers
 @Import(AccountStatusTestFaults.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "identity.session.secure-cookie=false")
+        properties = {"identity.session.secure-cookie=false", "api.publication.republish-enabled=true"})
 class ApiCatalogApiTests {
     private static final String PASSWORD = "api-catalog-test-password";
     private static final String DRAFTS_PATH = "/api/admin/api-drafts";
@@ -63,7 +63,7 @@ class ApiCatalogApiTests {
     @BeforeEach
     void resetCatalog() {
         clock.setInstant(AuthApiTests.TEST_NOW);
-        jdbc.execute("TRUNCATE platform_api, api_config_version, api_draft");
+        jdbc.execute("TRUNCATE api_working_draft, platform_api, api_config_version, api_draft");
     }
 
     // 普通用户从目录打开已发布文档，刷新后仍读取同一版本及原始示例。
@@ -285,7 +285,7 @@ class ApiCatalogApiTests {
         }
     }
 
-    // 真实发布的 51 个条目按 PostgreSQL UUID 字符串顺序分页，游标无需对应现存条目。
+    // 真实发布的 51 个条目跨 V1、V2 和下架仍按 API 编号分页，历史版本不会产生重复条目。
     @Test
     void paginatesFiftyItemsWithoutDuplicatesOrOmissions() throws Exception {
         try (var admin = new Browser(); var ordinary = new Browser()) {
@@ -317,6 +317,46 @@ class ApiCatalogApiTests {
             var absentCursor = ordinary.get("/api/catalog?after=ffffffff-ffff-4fff-bfff-ffffffffffff");
             assertJsonResponse(absentCursor, 200);
             assertThat(mapper.readTree(absentCursor.body())).isEqualTo(mapper.readTree("{\"items\":[],\"nextAfter\":null}"));
+            for (String apiId : List.of(apiIds.getFirst(), apiIds.getLast())) {
+                String workId = UUID.randomUUID().toString();
+                String collection = "/api/admin/apis/" + apiId + "/working-drafts";
+                var created = admin.write(collection, "POST", mapper.createObjectNode().put("id", workId).put("baseVersionNumber", 1).toString());
+                assertJsonResponse(created, 201);
+                var content = ((ObjectNode) mapper.readTree(created.body()).path("configuration")).deepCopy().put("name", "分页第二版");
+                var save = mapper.createObjectNode().put("revision", 0);
+                save.set("configuration", content);
+                assertJsonResponse(admin.write(collection + "/" + workId, "PUT", save.toString()), 200);
+                var published = admin.write(collection + "/" + workId + "/publication", "POST", "{\"revision\":1}");
+                assertJsonResponse(published, 200);
+                assertThat(mapper.readTree(published.body()).path("versionNumber").intValue()).isEqualTo(2);
+                var detail = ordinary.get("/api/catalog/" + apiId);
+                assertJsonResponse(detail, 200);
+                JsonNode current = mapper.readTree(detail.body());
+                assertThat(current.path("versionNumber").intValue()).isEqualTo(2);
+                assertThat(current.path("name").asText()).isEqualTo("分页第二版");
+                assertThat(current.path("invocationPath").asText()).isEqualTo("/api/invoke/" + apiId);
+            }
+            var mixedFirst = ordinary.get("/api/catalog");
+            assertJsonResponse(mixedFirst, 200);
+            JsonNode mixedPage = mapper.readTree(mixedFirst.body());
+            assertThat(mixedPage.path("items").valueStream().map(item -> item.path("apiId").asText()).toList())
+                    .containsExactlyElementsOf(apiIds.subList(0, 50));
+            assertThat(mixedPage.path("items").get(0).path("name").asText()).isEqualTo("分页第二版");
+            assertThat(mixedPage.path("nextAfter").asText()).isEqualTo(apiIds.get(49));
+            var mixedLast = ordinary.get("/api/catalog?after=" + mixedPage.path("nextAfter").asText());
+            assertJsonResponse(mixedLast, 200);
+            assertThat(mapper.readTree(mixedLast.body()).path("items")).hasSize(1);
+            assertThat(mapper.readTree(mixedLast.body()).path("items").get(0).path("apiId").asText()).isEqualTo(apiIds.getLast());
+            assertThat(mapper.readTree(mixedLast.body()).path("items").get(0).path("name").asText()).isEqualTo("分页第二版");
+            assertThat(mapper.readTree(mixedLast.body()).path("nextAfter").isNull()).isTrue();
+            assertJsonResponse(admin.write("/api/admin/apis/" + apiIds.getLast() + "/unpublish", "POST", ""), 200);
+            var afterDown = ordinary.get("/api/catalog");
+            assertJsonResponse(afterDown, 200);
+            assertThat(mapper.readTree(afterDown.body()).path("items")).hasSize(50);
+            assertThat(mapper.readTree(afterDown.body()).path("nextAfter").isNull()).isTrue();
+            assertProblem(ordinary.get("/api/catalog/" + apiIds.getLast()), 404, "CATALOG_API_NOT_FOUND");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(51L);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(53L);
         }
     }
 

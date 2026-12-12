@@ -47,7 +47,7 @@ class ApiUnpublicationApiTests {
     @BeforeEach
     void clearApiFixtures() {
         jdbc.update("DELETE FROM api_key");
-        jdbc.execute("TRUNCATE platform_api, api_config_version, api_draft");
+        jdbc.execute("TRUNCATE api_working_draft, platform_api, api_config_version, api_draft");
     }
 
     // 仅使用隔离库和该库的初始化管理员。

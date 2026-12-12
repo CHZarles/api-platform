@@ -20,3 +20,7 @@ bootstrap:
 identity:
   session:
     secure-cookie: ${SESSION_COOKIE_SECURE:false}
+
+api:
+  publication:
+    republish-enabled: ${API_REPUBLICATION_ENABLED:false}
