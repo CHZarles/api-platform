@@ -240,7 +240,6 @@ export function UserManagement({ currentUserId, csrf, recoverSession, refreshTok
   const keyword = query.trim().toLowerCase()
   const visible = keyword ? users.filter(account => account.username.toLowerCase().includes(keyword)) : users
 
-  // 行内按钮在受控弹窗外；原按钮已被替换或禁用时，返回仍可用的搜索框。
   function restoreDialogFocus(event: Event, trigger: HTMLButtonElement | null) {
     event.preventDefault()
     const target = trigger?.isConnected && !trigger.disabled ? trigger : searchInput.current
