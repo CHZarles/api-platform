@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 async function textContrast(button: Locator) {
   return button.evaluate(async element => {
     const ancestors = []
-    for (let node: HTMLElement | null = element; node; node = node.parentElement) ancestors.unshift(node)
+    for (let node: Element | null = element; node; node = node.parentElement) ancestors.unshift(node)
     await Promise.all(ancestors.flatMap(node => node.getAnimations()).map(animation => animation.finished))
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
@@ -106,6 +106,7 @@ for (const width of [1440, 390, 320]) {
       try {
         await visit('/')
         await check('login', page.getByRole('button', { name: '登录', exact: true }))
+        await testInfo.attach('login.png', { body: await page.screenshot(), contentType: 'image/png' })
         identity = 'admin'
         await visit('/#/users')
         const create = page.getByRole('button', { name: '创建用户', exact: true })
@@ -115,6 +116,7 @@ for (const width of [1440, 390, 320]) {
         await page.keyboard.press('Escape')
         await page.getByRole('button', { name: '授予管理员', exact: true }).click()
         await check('confirm role', page.getByRole('button', { name: '确认修改角色', exact: true }))
+        await testInfo.attach('role-confirmation.png', { body: await page.screenshot(), contentType: 'image/png' })
         await page.keyboard.press('Escape')
         await visit('/#/drafts/new')
         await check('save draft', page.getByRole('button', { name: '保存草稿', exact: true }))
