@@ -69,6 +69,7 @@ for (const width of [1440, 390, 320]) {
         throw new Error(`Unexpected UI fixture request: ${path}`)
       })
       async function visit(path: string) {
+        await page.goto('about:blank')
         await page.goto(path)
         await page.evaluate(darkMode => {
           document.documentElement.dataset.theme = 'claude'
