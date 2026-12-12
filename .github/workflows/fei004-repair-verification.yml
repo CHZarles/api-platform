@@ -14,14 +14,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a1bb94d7e9c0861513720c8f4af379334673050e
+          ref: db6d38f328116547280871690bc58d8697335247
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version-file: frontend/.nvmrc
       - name: Pin unchanged product and install
         run: |
-          test "$(git rev-parse HEAD)" = "a1bb94d7e9c0861513720c8f4af379334673050e"
+          test "$(git rev-parse HEAD)" = "db6d38f328116547280871690bc58d8697335247"
           node --version
           npm --version
           git diff --exit-code 72381bc0706d4b38cfd13ec38f5bc030475b0418 -- src package.json package-lock.json
