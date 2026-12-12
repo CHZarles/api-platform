@@ -4,7 +4,7 @@ export type CatalogSummary = { apiId: string; name: string }
 export type CatalogPage = { items: CatalogSummary[]; nextAfter: string | null }
 export type CatalogInputField = { location: 'QUERY'; name: string; type: 'STRING' | 'NUMBER' | 'BOOLEAN' | 'ARRAY' | 'OBJECT'; required: boolean }
 export type CatalogDetail = CatalogSummary & {
-  versionNumber: 1
+  versionNumber: number
   method: 'GET'
   invocationPath: string
   description?: string
@@ -56,7 +56,8 @@ export async function getCatalogApi(apiId: string): Promise<CatalogDetail> {
   const value = await apiRequest<unknown>(`/api/catalog/${apiId}`, undefined, 200)
   if (!record(value, ['apiId', 'versionNumber', 'invocationPath', 'name', 'method', 'inputFields'], ['description', 'requestExample', 'responseExample'])
     || value.invocationPath !== `/api/invoke/${apiId}`
-    || value.apiId !== apiId || value.versionNumber !== 1 || typeof value.name !== 'string' || value.method !== 'GET'
+    || value.apiId !== apiId || typeof value.versionNumber !== 'number' || !Number.isInteger(value.versionNumber)
+    || value.versionNumber < 1 || value.versionNumber > 2147483647 || typeof value.name !== 'string' || value.method !== 'GET'
     || !['description', 'requestExample', 'responseExample'].every(key => !Object.hasOwn(value, key) || typeof value[key] === 'string')
     || !Array.isArray(value.inputFields) || !value.inputFields.every(field => record(field, ['location', 'name', 'type', 'required'])
       && field.location === 'QUERY' && typeof field.name === 'string' && typeof field.type === 'string' && ['STRING', 'NUMBER', 'BOOLEAN', 'ARRAY', 'OBJECT'].includes(field.type)
