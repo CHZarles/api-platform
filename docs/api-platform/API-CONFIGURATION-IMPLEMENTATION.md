@@ -397,7 +397,7 @@ sequenceDiagram
 | D-A7 · `oldOrRestrictedAdministratorIdentitiesCannotUnpublish` 及主流程、故障用例 | 覆盖匿名、普通用户、撤权及禁用旧会话、待改密管理员、缺失或错误形式 CSRF、非法请求和无目标编号。仅有草稿的编号仍未发布。 |
 | D-A8 · `rollbackAndUnknownCommitRequireReadingCurrentState`、`readsCommittedStateAfterLosingTheHttpReceipt` | 真实 UPDATE 后故障回滚保留原状态。提交确认异常和客户端丢失回执后只 GET 核对；管理读取故障返回读取失败，不推断状态。 |
 
-升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行后续迁移（当前包括 V10 和 V11）。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
+升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行后续迁移（当前实现分支为 V10 至 V12）。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
 
 [ApiUnpublicationTestFaults](../../backend/src/test/java/platform/identity/ApiUnpublicationTestFaults.java) 按单请求标记在真实状态 UPDATE 后、提交后确认及受理提交前暂停或抛错。`Gate` 保存持锁连接的 PostgreSQL PID，测试用 `pg_locks` 和 `pg_blocking_pids` 确认本用例的阻塞关系。等待有超时，夹具仅在测试类路径。丢失回执用例在真实提交后关闭客户端套接字，再 GET 状态，不重发 POST。
 
@@ -510,7 +510,7 @@ sequenceDiagram
 
 现有测试有三个需要随模型变化同步调整的前提，不能删除相应行为断言。
 
-- `LegacySessionCompatibilityTests.verifyIdentityConstraints` 当前要求 V2 被 CHECK 拒绝。新迁移后的结构测试应拒绝非正版本，并证明合法 V2、来源唯一、owner、活动槽和当前引用的约束。真实旧 JAR 仍须证明原 V1 行为。
+- `LegacySessionCompatibilityTests.verifyIdentityConstraints` 已将旧版禁止 V2 的断言改为拒绝非正版本，保留其余身份约束；`ApiWorkingDraftPackagedIT` 验证合法 V2、来源唯一、owner、活动槽和当前引用。真实旧 JAR 继续验证原 V1 行为。
 - 旧数据指纹使用 `row_to_json` 全行。新增来源列后，对新旧库比较显式的旧列投影，并另断言旧来源新增两列均为空、活动表为空。不得通过丢弃其他旧字段规避数据保留检查。
 - `ApiDraftApiTests`、`ApiCatalogApiTests`、`ApiUnpublicationApiTests` 的显式 TRUNCATE 集合须包含新增引用表。故障夹具须识别新事务名和实际 SQL，记录注入点确实触发；未触发故障不算通过。
 

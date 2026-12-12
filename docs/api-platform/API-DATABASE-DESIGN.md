@@ -118,7 +118,7 @@ Issue #43 实现分支追加 [V12](../../backend/src/main/resources/db/migration
 
 ## API 主实体与多版本迁移计划
 
-基础切片实现见 [V11](../../backend/src/main/resources/db/migration/V11__create_platform_api.sql) 及三处 JDBC 服务；交付及验证状态见 [开发日志](../../CHANGELOG.md) 与 Issue #37。依据 [ADR-0022](adr/0022-api-identity-and-publication-lifecycle.md) 与[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)。本次只使已有 API 具有独立身份、唯一生命周期和当前版本引用，仍只允许 V1。本页结构与查询形状对应实现；完整迁移以上述脚本为准。
+基础切片实现见 [V11](../../backend/src/main/resources/db/migration/V11__create_platform_api.sql) 及三处 JDBC 服务；交付及验证状态见 [开发日志](../../CHANGELOG.md) 与 Issue #37。依据 [ADR-0022](adr/0022-api-identity-and-publication-lifecycle.md) 与[领域模型](API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现)。该 V11 基础切片当时只使已有 API 具有独立身份、唯一生命周期和当前版本引用，仍只允许 V1。该基础切片的完整迁移以上述 V11 脚本为准；本页后续工作来源与正整数版本结构对应追加的 V12。
 
 ### 基础切片数据字典与约束
 
