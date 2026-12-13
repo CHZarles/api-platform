@@ -581,7 +581,7 @@ test('完整配置手动发布、同名来源分别发布、重复请求稳定�
     versions.push(version)
     expect(version).toMatchObject({ sourceDraftId: id, sourceRevision: 0, versionNumber: 1, configuration: { name, timeoutSeconds: 30, timeoutDefaulted: !explicit, inputFields: [] } })
     await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
-    await expect(page.getByRole('heading', { name: '发布回执', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '发布结果', exact: true })).toBeVisible()
     await expect(page.getByText('发布版本已确认', { exact: true })).toBeVisible()
     await expect(page.getByText('已确认版本存在，不代表 API 当前仍可调用。', { exact: true })).toBeVisible()
     await expect(page.getByRole('link', { name: '新建 API 草稿', exact: true })).toHaveCount(0)
