@@ -524,7 +524,7 @@ sequenceDiagram
 
 ## 管理员归档
 
-V13 和归档后端已实现，本地验收通过，尚未提交评审或部署。归档只改变主体状态，保留工作来源、发布回执及原调用地址。
+V13 和归档后端已实现，本地验收通过，待评审合并，尚未部署。归档只改变主体状态，保留工作来源、发布回执及原调用地址。
 
 依据 [A-Q1、A-Q2](API-DOMAIN-MODEL.md#归档规则) 和 [A1 至 A8](PRODUCT-SCOPE.md#api-归档)。[状态转换与错误](API-HTTP-API.md#api-归档契约)、[只读来源](API-WORKING-DRAFT-HTTP-API.md#归档后的工作来源)和 [V13 数据约束](API-DATABASE-DESIGN.md#v13-归档设计)分别由对应文档维护。
 
@@ -542,7 +542,7 @@ V13 和归档后端已实现，本地验收通过，尚未提交评审或部署�
 | `ApiUnpublicationApiTests.unpublishCompletesWhileAnAdmittedUpstreamResponseIsPaused` | 暂停 V2 上游响应，下架与归档均在放行前完成；原请求保留上游状态码、JSON、版本头和路径，上游只收到一次请求。 |
 | `ApiArchivePackagedIT.archiveAfterV12UpgradeSurvivesRestart` | 从 `2a46ced` 构建 V12 JAR，经 HTTP 建立账号、Key、V1/V2 和未发布修订。停旧后同库迁移，首次 V13 HTTP 请求前核对原业务行、Flyway 历史和 V1 至 V12 迁移原文。归档及重启后核对只读草稿、原回执、目录隐藏、调用拒绝和在线对照，发布开关保持关闭。 |
 
-实际被测 JAR 的 SHA-256 为 `8be493065f2e634d7030f2ab215643d496cf99c6df41ab3b4eaa32f0acd0d25d`。本地 `backend/target/archive-package-fixture/verification.txt` 记录基线和产物摘要，`working-draft-package-fixture` 保留原 V11 升级验收。上述证据属于未提交工作区构建，不能用当前 HEAD 代替产物身份。Issue #5 的远程状态仍待交付时同步。
+同步远程主分支后的后端提交 `dd142c6` 再次通过上述完整构建。实际被测 JAR 的 SHA-256 为 `35af5355c07d8f755179088ddfe0744e06081143baf1ea96663f228d19328ca5`。本地 `backend/target/archive-package-fixture/verification.txt` 记录基线和产物摘要，`working-draft-package-fixture` 保留原 V11 升级验收。后续交付状态更新仅修改 Markdown，不改变被测后端。Issue #5 保持打开，待评审合并。
 
 ### 组件职责
 

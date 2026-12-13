@@ -17,7 +17,7 @@
 | 个人 API Key | 普通用户通过 HTTP 创建、读取本人元数据和永久撤销。完整值仅随创建成功返回。见[Key 规则](API-KEY-DOMAIN-MODEL.md)。 |
 | GET 调用 | 持有效 Key 调用已发布固定路径、无上游认证 API，校验查询输入并返回上游状态码与 JSON。见[调用接口](INVOCATION-HTTP-API.md)。 |
 
-工作草稿和再次发布已随 #44 合入。再次发布默认关闭，详见[工作草稿契约](API-WORKING-DRAFT-HTTP-API.md)。其他 HTTP 方法、上游 Bearer Token、路径参数、重新上架和版本回滚仍未提供。[归档](#api-归档)已通过本地后端验收，待提交评审。
+工作草稿和再次发布已随 #44 合入。再次发布默认关闭，详见[工作草稿契约](API-WORKING-DRAFT-HTTP-API.md)。其他 HTTP 方法、上游 Bearer Token、路径参数、重新上架和版本回滚仍未提供。[归档](#api-归档)已通过本地后端验收，待评审合并。
 
 以下涉及布局、组件、路由和精确操作顺序的页面设计仅用于[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)。身份、CSRF、秘密保护、结果未知及重试语义仍是共享约束，包含[完整 Key 的客户端生命周期](API-KEY-HTTP-API.md#完整-key-的客户端生命周期)。正式前端通过 [API 契约](API-CONTRACTS.md)独立设计和验收。
 
@@ -306,7 +306,7 @@ Key 是调用凭证，调用不依赖网页登录；网页登录和 Key 管理�
 
 ## API 归档
 
-[Issue #5](https://github.com/CHZarles/api-platform/issues/5) 已通过本地后端验收，待提交评审，尚未部署。下架期间管理员仍可编辑工作草稿。归档结束维护，保留历史。见[归档规则](API-DOMAIN-MODEL.md#归档规则)、[归档契约](API-HTTP-API.md#api-归档契约)和[实施及验收设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员归档)。
+[Issue #5](https://github.com/CHZarles/api-platform/issues/5) 已通过本地后端验收，待评审合并，尚未部署。下架期间管理员仍可编辑工作草稿。归档结束维护，保留历史。见[归档规则](API-DOMAIN-MODEL.md#归档规则)、[归档契约](API-HTTP-API.md#api-归档契约)和[实施及验收设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员归档)。
 
 例如，“库存查询”下架时最后发布的是 V2，还有一份未发布的工作草稿。管理员归档后，再次查看能看到已归档状态、V1 和 V2 的发布回执及只读草稿。普通用户仍无法浏览或调用该 API。
 
