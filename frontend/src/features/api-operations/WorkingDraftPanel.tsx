@@ -350,7 +350,7 @@ export function WorkingDraftPanel({
           <div className="min-w-0"><dt className="text-muted-foreground">所属 API</dt><dd className="break-all font-mono text-foreground">{draft.apiId}</dd></div>
         </dl>
         {notice && <Callout variant="neutral" role="status" title={notice} />}
-        {error && <Callout variant="error" role="alert" title={error} />
+        {error && <Callout variant="error" role="alert" title={error} />}
         {pendingCreate && <Callout variant="warning" role="status" title="原建立请求仍待核对。">当前显示的是另一个管理员的共享来源。此来源暂时只读展示；继续核对原编号前，不会允许修改或重复建立。</Callout>}
       </Card>
 
