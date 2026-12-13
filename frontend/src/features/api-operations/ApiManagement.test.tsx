@@ -111,7 +111,7 @@ test.each([false, true])('late old-target result or identity rejection cannot re
   await act(async () => { old.resolve(staleError ? rejection(401, 'SESSION_EXPIRED') : response(current)) })
   expect(screen.getByText('V3', { exact: true })).toBeTruthy()
   expect(screen.queryByText('V2', { exact: true })).toBeNull()
-  expect(screen.queryByRole('heading', { name: '登录', exact: true })).toBeNull()
+  expect(screen.queryByRole('heading', { name: '登录' })).toBeNull()
   expect(fetchMock.mock.calls.filter(([url]) => url === '/api/auth/me')).toHaveLength(1)
 })
 
@@ -120,7 +120,7 @@ test('expired current management read returns to login without preserving manage
   await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === path)).toBe(true))
   await screen.findByText('登录已过期，请重新登录', { exact: true })
   await waitFor(() => {
-    expect(screen.getByRole('heading', { name: '登录', exact: true })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '登录' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: 'API 管理详情' })).toBeNull()
   })
 })
