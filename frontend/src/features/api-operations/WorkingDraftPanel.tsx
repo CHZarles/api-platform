@@ -179,9 +179,9 @@ export function WorkingDraftPanel({
   }
 
   async function create() {
-    if (busy || state !== 'empty' || apiStatus === 'ARCHIVED' || !csrf || !window.crypto?.randomUUID
+    if (busy || state !== 'empty' || apiStatus === 'ARCHIVED' || !csrf || (!pendingCreate && !window.crypto?.randomUUID)
       || !isCurrentIdentity() || window.location.hash !== address) return
-    const pending = { id: crypto.randomUUID(), baseVersionNumber: versionNumber }
+    const pending = pendingCreate ?? { id: crypto.randomUUID(), baseVersionNumber: versionNumber }
     const started = ++sequence.current
     setPendingCreate(pending)
     setBusy(true)
@@ -208,6 +208,7 @@ export function WorkingDraftPanel({
       } else if (isWorkingDraftRejection(failure, 409, 'API_ARCHIVED')) {
         await readLatest(started, 'API 已归档；只读核对现有工作来源。')
       } else if (isWorkingDraftRejection(failure, 409, 'DRAFT_ID_EXISTS', 'WORKING_DRAFT_ID_CONFLICT')) {
+        setPendingCreate(null)
         setState('empty')
         setError('本次建立请求与已有来源编号冲突。没有覆盖或自动换号；请重新读取当前工作草稿。')
       } else if (isWorkingDraftRejection(failure, 503, 'WORKING_DRAFT_CREATE_FAILED')) {
@@ -312,7 +313,7 @@ export function WorkingDraftPanel({
             else void readLatest()
           }}>{state.startsWith('unknown') ? '继续核对结果' : '重新读取'}</Button>}
         {state === 'empty' && apiStatus !== 'ARCHIVED' &&
-          <Button type="button" size="sm" disabled={busy || !csrfReady} onClick={() => void create()}>建立工作草稿</Button>}
+          <Button type="button" size="sm" disabled={busy || !csrfReady} onClick={() => void create()}>{pendingCreate ? '使用原编号重试建立' : '建立工作草稿'}</Button>}
       </div>
     </div>
 
@@ -327,7 +328,6 @@ export function WorkingDraftPanel({
         : '可以从当前发布版本建立一个共享工作草稿。建立和保存均不会改变线上配置。'}</p>
       {error && <Callout variant="warning" role="status" title={error} />}
       {notice && <Callout variant="neutral" role="status" title={notice} />}
-      {!csrfReady && apiStatus !== 'ARCHIVED' && <Button type="button" variant="secondary" size="sm" onClick={() => void refreshToken()}>重新获取验证信息</Button>}
     </Card>}
     {(state === 'unknown-create' || state === 'unknown-save') && <Callout variant="warning" role="status"
       title={state === 'unknown-create' ? '工作草稿建立结果未知' : '工作草稿保存结果未知'}>

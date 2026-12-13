@@ -164,6 +164,7 @@ const createRejections: readonly (readonly [number, string, string])[] = [
   [409, 'WORKING_DRAFT_ID_CONFLICT', '此编号已用于其他建立操作，请读取原工作草稿。'],
   [409, 'WORKING_DRAFT_BASE_CONFLICT', 'API 当前版本已变化，请重新读取后确认。'],
   [409, 'API_ARCHIVED', 'API 已归档，不能建立新的工作草稿。'],
+  [503, 'DRAFT_READ_FAILED', '暂时无法读取工作草稿，请重试。'],
   [503, 'WORKING_DRAFT_CREATE_FAILED', '本次工作草稿未建立，请稍后重试。'],
   [503, 'WORKING_DRAFT_CREATE_OUTCOME_UNKNOWN', '暂时无法确认建立结果，请按原编号核对。'],
 ]
@@ -175,6 +176,7 @@ const updateRejections: readonly (readonly [number, string, string])[] = [
   [409, 'DRAFT_REVISION_CONFLICT', '草稿已被修改，请重新读取后再提交。'],
   [409, 'DRAFT_REVISION_LIMIT', '草稿修订已达上限，无法继续修改。'],
   [409, 'API_ARCHIVED', 'API 已归档，工作草稿只能读取。'],
+  [503, 'DRAFT_READ_FAILED', '暂时无法读取工作草稿，请重试。'],
   [503, 'DRAFT_UPDATE_FAILED', '本次修改未保存，请稍后重试。'],
   [503, 'DRAFT_UPDATE_OUTCOME_UNKNOWN', '暂时无法确认此次修改，请按编号核对当前内容。'],
 ]

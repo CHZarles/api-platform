@@ -31,7 +31,7 @@ const source: WorkingDraft = {
   id: draftId, apiId, baseVersionNumber: 1, revision: 0, state: 'EDITABLE', configuration: baseConfig,
 }
 const props = {
-  address, apiId, apiStatus: 'PUBLISHED' as const, versionNumber: 1, sourceDraftId: draftId, csrf,
+  address, apiId, apiStatus: 'PUBLISHED' as 'PUBLISHED' | 'UNPUBLISHED' | 'ARCHIVED', versionNumber: 1, sourceDraftId: draftId, csrf,
   isCurrentIdentity: () => true, recoverSession: vi.fn(async () => true),
   reloadIdentity: vi.fn(async () => {}), refreshToken: vi.fn(async () => {}), clearNotice: vi.fn(),
 }
