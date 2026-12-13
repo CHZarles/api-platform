@@ -25,19 +25,19 @@ type NavItem = { section: Props['activeSection']; label: string; href: string; i
 function navItems(identity: Identity): NavItem[] {
   if (identity.user.role !== 'ADMIN') return [{ section: 'catalog', label: 'API 目录', href: '#/catalog', icon: RiBookShelfLine }]
   return [
-    { section: 'users', label: '用户管理', href: '#/users', icon: RiTeamLine },
     { section: 'drafts', label: 'API 草稿管理', href: '#/drafts', icon: RiFileCodeLine },
+    { section: 'users', label: '用户管理', href: '#/users', icon: RiTeamLine },
     { section: 'catalog', label: 'API 目录', href: '#/catalog', icon: RiBookShelfLine },
   ]
 }
 
 // 品牌标识：元企科技图形标 + 产品名，桌面侧栏与移动抽屉共用。
-function Brand() {
+function Brand({ role }: { role: Identity['user']['role'] }) {
   return (
     <div className="flex items-center gap-2.5">
       <span aria-hidden="true" className="brand-mark size-7 shrink-0" />
       <div className="leading-tight">
-        <p className="text-sm font-semibold text-sidebar-foreground">开发者中心</p>
+        <p className="text-sm font-semibold text-sidebar-foreground">{role === 'ADMIN' ? '运营管理中心' : '开发者中心'}</p>
         <p className="text-xs text-muted-foreground">元企科技</p>
       </div>
     </div>
@@ -78,15 +78,18 @@ function AccountBlock({ identity, logoutDisabled, onLogout }: Pick<Props, 'ident
 // 导航链接：当前分节用 sidebar-accent 底色与主色图标标记，点击后关闭移动抽屉。
 function NavLinks({
   items,
+  groupLabel,
   activeSection,
   onNavigate,
 }: {
   items: NavItem[]
+  groupLabel: string
   activeSection: Props['activeSection']
   onNavigate?: () => void
 }) {
   return (
     <nav aria-label="主导航" className="flex flex-col gap-0.5">
+      <p className="px-2.5 pb-1.5 pt-3 text-xs font-medium text-sidebar-foreground/80">{groupLabel}</p>
       {items.map(item => {
         const active = item.section === activeSection
         const Icon = item.icon
@@ -119,15 +122,16 @@ function NavLinks({
 export function AppShell({ identity, activeSection, logoutDisabled, onLogout, children }: Props) {
   const [navOpen, setNavOpen] = useState(false)
   const items = navItems(identity)
+  const groupLabel = identity.user.role === 'ADMIN' ? '平台管理' : '开发者服务'
   const activeLabel = items.find(item => item.section === activeSection)?.label ?? ''
   return (
     <div className="flex min-h-svh w-full bg-background">
       <aside className="sticky top-0 hidden h-svh w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:flex">
         <div className="flex h-(--header-height) shrink-0 items-center px-3">
-          <Brand />
+          <Brand role={identity.user.role} />
         </div>
         <div className="flex-1 overflow-y-auto px-2 pb-2">
-          <NavLinks items={items} activeSection={activeSection} />
+          <NavLinks items={items} groupLabel={groupLabel} activeSection={activeSection} />
         </div>
         <div className="border-t border-sidebar-border p-2">
           <AccountBlock identity={identity} logoutDisabled={logoutDisabled} onLogout={onLogout} />
@@ -144,11 +148,13 @@ export function AppShell({ identity, activeSection, logoutDisabled, onLogout, ch
             </SheetTrigger>
             <SheetContent>
               <SheetTitle className="sr-only">主导航</SheetTitle>
-              <SheetDescription className="sr-only">在用户管理、API 草稿与 API 目录之间切换。</SheetDescription>
-              <div className="flex h-10 items-center px-1">
-                <Brand />
+              <SheetDescription className="sr-only">{identity.user.role === 'ADMIN' ? '在 API 草稿、用户管理与 API 目录之间切换。' : '访问开发者服务与账户。'}</SheetDescription>
+              <div className="flex h-10 shrink-0 items-center px-1 pr-8">
+                <Brand role={identity.user.role} />
               </div>
-              <NavLinks items={items} activeSection={activeSection} onNavigate={() => setNavOpen(false)} />
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <NavLinks items={items} groupLabel={groupLabel} activeSection={activeSection} onNavigate={() => setNavOpen(false)} />
+              </div>
               <div className="mt-auto border-t border-sidebar-border pt-2">
                 <AccountBlock identity={identity} logoutDisabled={logoutDisabled} onLogout={onLogout} />
               </div>

@@ -123,23 +123,62 @@ function Detail({ draft, version = false, omitName = false }: { draft: DraftDeta
   </div>
 }
 
-// 只展示服务端确认的版本及超时来源，不推测是哪次点击形成了版本。
-function Publication({ version }: { version: PublishedVersion }) {
-  const meta: [string, string][] = [
-    ['来源编号', version.sourceDraftId], ['来源修订', String(version.sourceRevision)],
-    ['API 编号', version.apiId], ['版本号', String(version.versionNumber)],
+// 只展示服务端确认的历史版本，不推测是哪次点击形成，也不推测当前在线。
+function PublicationSummary({ version }: { version: PublishedVersion }) {
+  const fields: [string, string][] = [
+    ['发布版本', `V${version.versionNumber}`],
+    ['HTTP 方法', version.configuration.method],
     ['生效超时', `${version.configuration.timeoutSeconds} 秒（${version.configuration.timeoutDefaulted ? '默认值' : '显式配置'}）`],
   ]
   return <>
-    <p role="status" className="text-sm text-muted-foreground">此来源已有配置版本 1</p>
-    <dl className="overflow-hidden rounded-lg border border-border/70 bg-muted/20">
-      {meta.map(([label, value]) => <div key={label} className="grid gap-0.5 border-b border-border/60 px-3.5 py-2 last:border-0 sm:grid-cols-[7rem_minmax(0,1fr)] sm:items-baseline sm:gap-4">
-        <dt className="text-xs text-muted-foreground">{label}</dt>
-        <dd className="min-w-0 break-all text-sm font-medium text-foreground">{value}</dd>
-      </div>)}
-    </dl>
-    <Detail draft={{ ...version.configuration, id: version.sourceDraftId, status: 'DRAFT' }} version />
+    <Callout variant="success" role="status" title="发布版本已确认" className="gap-2 p-4">
+      <p className="font-medium">此来源已有配置版本 1</p>
+      <p className="mt-1">已确认版本存在，不代表 API 当前仍可调用。</p>
+    </Callout>
+    <Card className="overflow-hidden p-0">
+      <dl className="grid divide-y divide-border/60 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+        {fields.map(([label, value]) => <div key={label} className="min-w-0 space-y-1 px-4 py-3.5">
+          <dt className="text-xs text-muted-foreground">{label}</dt>
+          <dd className="break-words text-base font-semibold text-card-foreground">{value}</dd>
+        </div>)}
+      </dl>
+    </Card>
   </>
+}
+
+function ReceiptLink({ id }: { id: string }) {
+  return <a className="block break-all font-mono text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" href={`#/drafts/${id}/publication`}>发布结果核对链接 · {id}</a>
+}
+
+// 原始配置与技术编号仍可查阅，默认收起；展开不发起网络请求。
+function PublicationDetails({ version }: { version: PublishedVersion }) {
+  const meta: [string, string][] = [
+    ['来源编号', version.sourceDraftId],
+    ['来源修订', String(version.sourceRevision)],
+    ['API 编号', version.apiId],
+  ]
+  const summaryClass = 'cursor-pointer rounded-lg px-4 py-3 text-sm font-medium text-card-foreground hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring'
+  return <div className="space-y-3">
+    <h3 className="text-sm font-semibold text-foreground">发布详情</h3>
+    <details className="rounded-lg border border-border bg-card">
+      <summary className={summaryClass}>完整配置快照</summary>
+      <div className="border-t border-border p-4">
+        <Detail draft={{ ...version.configuration, id: version.sourceDraftId, status: 'DRAFT' }} version omitName />
+      </div>
+    </details>
+    <details className="rounded-lg border border-border bg-card">
+      <summary className={summaryClass}>来源与修订信息</summary>
+      <div className="space-y-4 border-t border-border p-4">
+        <dl className="divide-y divide-border/60">
+          {meta.map(([label, value]) => <div key={label} className="grid gap-1 py-2 sm:grid-cols-[7rem_minmax(0,1fr)]">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="min-w-0 break-all font-mono text-sm text-card-foreground">{value}</dd>
+          </div>)}
+        </dl>
+        <ReceiptLink id={version.sourceDraftId} />
+      </div>
+    </details>
+  </div>
 }
 
 // 新发布流程严格匹配 HTTP 状态与错误码，未知组合不能解除写入限制。
@@ -425,20 +464,22 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
     : page.kind === 'detail' ? '草稿详情'
     : page.kind === 'check' ? '核对草稿'
     : page.kind === 'publish' ? '首次发布检查'
-    : page.kind === 'publication' ? '配置版本'
+    : page.kind === 'publication' ? '发布回执'
     : 'API 草稿'
   // 读到内容后，页头用草稿名称做主标题，步骤名退为上方的小标签。
   const pageName = (page.kind === 'detail' || page.kind === 'edit-load') && page.result.kind === 'ready'
     ? (page.kind === 'detail' ? page.result.value.name : page.result.value.draft.name)
-    : undefined
+    : page.kind === 'publication' && page.result.kind === 'ready'
+      ? page.result.value.configuration.name
+      : undefined
 
-  return <section aria-label="API 草稿" className="animate-slide-up-and-fade space-y-5">
+  return <section aria-label="API 草稿" className={`animate-slide-up-and-fade space-y-5 ${page.kind === 'publication' ? 'mx-auto max-w-4xl' : ''}`}>
     {page.kind !== 'invalid' && page.kind !== 'revoked' && <PageHeader
       label={pageTitle}
       title={pageName}
       titleId="drafts-title"
-      description={page.kind === 'list' ? '已保存但尚未发布的 API 草稿。' : undefined}
-      actions={<>
+      description={page.kind === 'list' ? '管理 API 的初始配置与发布来源。' : page.kind === 'publication' ? '查看服务端确认的发布版本与配置记录。' : undefined}
+      actions={page.kind === 'publication' ? undefined : <>
         {page.kind === 'edit' && <Button asChild variant="ghost" size="sm"><a href={`#/drafts/${page.form.id}`}>取消修改</a></Button>}
         {(page.kind === 'detail' || page.kind === 'check' || page.kind === 'edit-load') && <Button type="button" variant="ghost" size="sm" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>{page.kind === 'check' ? '重新核对' : '重新读取草稿'}</Button>}
         {page.kind !== 'list' && <Button asChild variant="secondary" size="sm"><a href="#/drafts">草稿列表</a></Button>}
@@ -678,16 +719,21 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
     </div>}
     {page.kind === 'publication' && <div className="space-y-5">
       {page.notice && <Callout variant="neutral" role="status" title={page.notice} />}
-      <a className="font-mono text-xs break-all text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" href={`#/drafts/${page.id}/publication`}>发布结果核对链接 · {page.id}</a>
-      {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取发布结果…</p>}
-      {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取发布结果，请重试。</p>}
-      {page.result.kind === 'missing' && <p role="status" className="text-sm text-muted-foreground">未找到此编号的来源草稿。</p>}
-      {page.result.kind === 'unpublished' && <p role="status" className="text-sm text-muted-foreground">本次尚未查到配置版本，请稍后重新核对。</p>}
-      {page.result.kind === 'ready' && <Publication version={page.result.value} />}
-      <div className="flex flex-wrap gap-2 border-t border-border/60 pt-3">
-        <Button type="button" variant="ghost" size="sm" className="-ml-2" disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对发布结果</Button>
-        <Button asChild variant="ghost" size="sm"><a href={`#/drafts/${page.id}/publish`}>重新查看发布检查</a></Button>
+      {page.result.kind === 'loading' && <p role="status" className="text-sm text-muted-foreground">正在读取发布结果…</p>}
+      {page.result.kind === 'failed' && <Callout variant="error" role="alert" title="暂时无法读取发布结果，请重试。" />}
+      {page.result.kind === 'missing' && <Callout variant="neutral" role="status" title="未找到此编号的来源草稿。" />}
+      {page.result.kind === 'unpublished' && <Callout variant="warning" role="status" title="本次尚未查到配置版本，请稍后重新核对。">
+        尚未查到不等于确认失败，请先核对原来源，不要重复提交。
+      </Callout>}
+      {page.result.kind === 'ready' && <PublicationSummary version={page.result.value} />}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button asChild variant={page.result.kind === 'ready' ? 'primary' : 'secondary'}><a href="#/drafts">返回草稿列表</a></Button>
+        <Button type="button" variant={page.result.kind === 'ready' ? 'secondary' : 'primary'} disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对发布结果</Button>
+        <Button asChild variant="ghost"><a href={`#/drafts/${page.id}/publish`}>重新查看发布检查</a></Button>
       </div>
+      {page.result.kind === 'ready'
+        ? <PublicationDetails key={page.id} version={page.result.value} />
+        : <ReceiptLink id={page.id} />}
     </div>}
   </section>
 }

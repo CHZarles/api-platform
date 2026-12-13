@@ -548,6 +548,16 @@ async function publicationCheck(page: Page, id: string) {
   await expect(page.getByRole('button', { name: '首次发布', exact: true })).toBeEnabled()
 }
 
+// 回执的技术信息默认收起；显式展开后保留全部原始数据断言。
+async function expandReceipt(page: Page, label: '完整配置快照' | '来源与修订信息') {
+  const summary = page.locator('summary').filter({ hasText: label })
+  await expect(summary).toBeVisible()
+  if (!await summary.evaluate(element => element.parentElement instanceof HTMLDetailsElement && element.parentElement.open)) {
+    await summary.click()
+  }
+  await expect(summary.locator('..')).toHaveAttribute('open', '')
+}
+
 test('完整配置手动发布、同名来源分别发布、重复请求稳定且结果刷新只 GET', async ({ page }) => {
   await login(page)
   const name = `首次发布-${randomUUID()}`
@@ -571,12 +581,21 @@ test('完整配置手动发布、同名来源分别发布、重复请求稳定�
     versions.push(version)
     expect(version).toMatchObject({ sourceDraftId: id, sourceRevision: 0, versionNumber: 1, configuration: { name, timeoutSeconds: 30, timeoutDefaulted: !explicit, inputFields: [] } })
     await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: '发布回执', exact: true })).toBeVisible()
+    await expect(page.getByText('发布版本已确认', { exact: true })).toBeVisible()
+    await expect(page.getByText('已确认版本存在，不代表 API 当前仍可调用。', { exact: true })).toBeVisible()
+    await expect(page.getByRole('link', { name: '新建 API 草稿', exact: true })).toHaveCount(0)
+    await expect(page.getByText(version.apiId, { exact: true })).toBeHidden()
+    await expandReceipt(page, '完整配置快照')
+    await expandReceipt(page, '来源与修订信息')
     for (const value of [id, version.apiId, name, '发布保留的说明', 'null', '{"count":9007199254740993}', explicit ? '30 秒（显式配置）' : '30 秒（默认值）']) await expect(page.getByText(value, { exact: true })).toBeVisible()
     expect(posts).toBe(1)
     expect(new URL(page.url()).hash).toBe(`#/drafts/${id}/publication`)
     await page.reload()
+    await expandReceipt(page, '来源与修订信息')
     await expect(page.getByText(version.apiId, { exact: true })).toBeVisible()
     await page.getByRole('button', { name: '重新核对发布结果', exact: true }).click()
+    await expandReceipt(page, '来源与修订信息')
     await expect(page.getByText(version.apiId, { exact: true })).toBeVisible()
     expect(posts).toBe(1)
     const csrf = await (await page.request.get('/api/auth/csrf')).json()
@@ -653,6 +672,7 @@ test('旧发布修订须重读主动确认，发布先完成时旧编辑 PUT 冻
     await expect(editor.getByText('此来源已形成配置版本，不能继续修改。', { exact: true })).toBeVisible()
     await expect(editor.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled()
     await editor.getByRole('link', { name: '查看配置版本', exact: true }).click()
+    await expandReceipt(editor, '完整配置快照')
     await expect(editor.getByText('先保存的新修订', { exact: true })).toBeVisible()
     await expect(editor.getByText('冻结后不得写入', { exact: true })).toHaveCount(0)
     expect(await (await page.request.get(`${endpoint}/edit`)).json()).toMatchObject({ revision: 1, draft: { description: '先保存的新修订' } })
@@ -679,10 +699,13 @@ test('真实发布 200 回执丢失后只 GET 原来源版本，刷新不重发'
   await page.getByRole('button', { name: '首次发布', exact: true }).click()
   await expect(page.getByText('此来源已有配置版本 1', { exact: true })).toBeVisible()
   await expect(page.getByText(/暂时无法确认此次发布/)).toBeVisible()
+  await expandReceipt(page, '来源与修订信息')
   await expect(page.getByText(apiId, { exact: true })).toBeVisible()
   await page.reload()
+  await expandReceipt(page, '来源与修订信息')
   await expect(page.getByText(apiId, { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '重新核对发布结果', exact: true }).click()
+  await expandReceipt(page, '来源与修订信息')
   await expect(page.getByText(apiId, { exact: true })).toBeVisible()
   expect(posts).toBe(1)
 })

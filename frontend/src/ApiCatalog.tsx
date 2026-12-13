@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { RiArrowRightSLine } from '@remixicon/react'
+import { RiArrowRightSLine, RiFileCodeLine } from '@remixicon/react'
 import { getCatalogApi, isCatalogId, isCatalogRejection, listCatalog, type CatalogDetail, type CatalogPage } from './apiCatalogs'
 import { PageHeader } from './components/PageHeader'
 import { Badge, Button, Callout, Card, Table, TableBody, TableCell, TableHead, TableHeaderCell, TableRoot, TableRow } from './components/ui'
@@ -23,8 +23,7 @@ function route(): CatalogView {
   return { kind: 'invalid' }
 }
 
-// 文档页按“概览、字段、示例”的阅读顺序排布：宽屏把编号与版本固定在左栏，
-// 读长示例时仍能对照；示例保持原文，交给浏览器滚动，不重新格式化。
+// 文档页先提供精确调用路径，再展示参数与原始示例；技术编号放到次级区域。
 function Documentation({ detail }: { detail: CatalogDetail }) {
   const [copyState, setCopyState] = useState<'idle' | 'pending' | 'success' | 'failed'>('idle')
   const copyGeneration = useRef(0)
@@ -49,29 +48,22 @@ function Documentation({ detail }: { detail: CatalogDetail }) {
     if (window.location.hash === address) setCopyState(result)
   }
 
-  const spec: [string, string][] = [['API 编号', detail.apiId], ['HTTP 方法', detail.method], ['版本号', String(detail.versionNumber)]]
+  const spec: [string, string][] = [['API 编号', detail.apiId], ['版本号', String(detail.versionNumber)]]
   const examples: [string, string | undefined][] = [['请求示例', detail.requestExample], ['响应示例', detail.responseExample]]
-  return <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
-    <aside className="space-y-3 lg:sticky lg:top-[calc(var(--header-height)+1.5rem)]">
-      <Card className="p-0">
-        <dl className="divide-y divide-border/60">
-          {spec.map(([label, value]) => <div key={label} className="px-3.5 py-2.5">
-            <dt className="text-[0.6875rem] text-muted-foreground">{label}</dt>
-            <dd className="mt-0.5 font-mono text-[0.8125rem] break-all text-foreground">{value}</dd>
-          </div>)}
-        </dl>
-      </Card>
-      <Card className="min-w-0 space-y-2 p-3.5">
-        <h3 className="text-sm font-semibold text-foreground">调用路径</h3>
-        <code className="block break-all font-mono text-xs leading-relaxed text-foreground">{detail.invocationPath}</code>
-        <Button type="button" variant="secondary" className="w-full" aria-disabled={copyState === 'pending'} onClick={() => void copyPath()}>复制路径</Button>
-        <p role="status" className="text-xs leading-5 text-muted-foreground">{copyState === 'pending' ? '正在复制…'
-          : copyState === 'success' ? '路径已复制。'
-          : copyState === 'failed' ? '复制失败，请手动选择路径复制。' : ''}</p>
-      </Card>
-      <p className="rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">当前仅供查阅，本页面不直接发起 API 调用。</p>
-    </aside>
-    <div className="min-w-0 space-y-6">
+  return <div className="space-y-6">
+    <Card className="min-w-0 space-y-3">
+      <h3 className="text-sm font-semibold text-foreground">调用路径</h3>
+      <div className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:flex-row sm:items-center">
+        <Badge variant="outline" className="font-mono">{detail.method}</Badge>
+        <code className="block min-w-0 flex-1 break-all font-mono text-xs leading-relaxed text-foreground">{detail.invocationPath}</code>
+        <Button type="button" variant="secondary" className="w-full sm:w-auto" aria-disabled={copyState === 'pending'} onClick={() => void copyPath()}>复制路径</Button>
+      </div>
+      <p role="status" className="text-xs leading-5 text-muted-foreground">{copyState === 'pending' ? '正在复制…'
+        : copyState === 'success' ? '路径已复制。'
+        : copyState === 'failed' ? '复制失败，请手动选择路径复制。' : ''}</p>
+    </Card>
+    <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start">
+      <div className="min-w-0 space-y-6">
       {detail.description !== undefined && <section className="space-y-1.5">
         <h3 className="text-sm font-semibold text-foreground">说明</h3>
         <p className="text-sm leading-6 break-all text-pretty text-foreground">{detail.description}</p>
@@ -112,6 +104,19 @@ function Documentation({ detail }: { detail: CatalogDetail }) {
         <h3 className="text-sm font-semibold text-foreground">{label}</h3>
         <pre className="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{value}</pre>
       </section>)}
+      </div>
+      <aside className="min-w-0 space-y-3">
+        <Card className="p-0">
+          <h3 className="border-b border-border/60 px-3.5 py-3 text-sm font-semibold">接口信息</h3>
+          <dl className="divide-y divide-border/60">
+            {spec.map(([label, value]) => <div key={label} className="px-3.5 py-2.5">
+              <dt className="text-xs text-muted-foreground">{label}</dt>
+              <dd className="mt-0.5 break-all font-mono text-[0.8125rem] text-foreground">{value}</dd>
+            </div>)}
+          </dl>
+        </Card>
+        <p className="rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">当前仅供查阅，本页面不直接发起 API 调用。</p>
+      </aside>
     </div>
   </div>
 }
@@ -168,12 +173,11 @@ export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
     return () => { generation.current += 1; window.removeEventListener('hashchange', changed) }
   }, [])
 
-  return <section aria-label="API 目录" className="animate-slide-up-and-fade space-y-5">
+  return <section aria-label="API 目录" className={`animate-slide-up-and-fade space-y-5 ${view.kind === 'detail' ? 'mx-auto max-w-5xl' : ''}`}>
     <PageHeader
       label={view.kind === 'detail' ? 'API 文档' : 'API 目录'}
       title={detail?.name}
-      meta={detail && <Badge variant="outline" className="font-mono">{detail.method}</Badge>}
-      description={view.kind === 'list' ? '已发布的 API 文档，按编号排列，仅供查阅。' : undefined}
+      description={view.kind === 'list' ? '发现平台提供的 API，查看调用路径、参数与接入文档。' : undefined}
       actions={<>
         {(view.kind === 'list' || view.kind === 'detail') && <Button type="button" variant="secondary" size="sm" onClick={() => void read()}>{view.kind === 'detail' ? '重新读取 API 文档' : '重新读取目录'}</Button>}
         {view.kind !== 'list' && <Button asChild variant="ghost" size="sm"><a href="#/catalog">返回目录</a></Button>}
@@ -191,17 +195,21 @@ export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
         {view.result.kind === 'failed' && <Callout variant="error" role="alert" title="暂时无法读取 API 目录，请重试。" />}
         {view.kind === 'list' && view.result.kind === 'ready' && (view.result.value.items.length === 0
           ? <Card className="px-6 py-14 text-center">
-            <p className="text-sm font-medium text-foreground">暂无已发布 API</p>
-            <p className="mt-1 text-sm text-muted-foreground">管理员发布配置版本后，文档会出现在这里。</p>
+            <p className="text-sm font-medium text-foreground">{view.after ? '本页没有可用 API' : '暂无已发布 API'}</p>
+            <p className="mt-1 text-sm text-muted-foreground">{view.after ? '目录可能已经更新，请返回第一页继续浏览。' : '管理员发布配置版本后，文档会出现在这里。'}</p>
+            {view.after && <Button asChild variant="secondary" size="sm" className="mx-auto mt-4"><a href="#/catalog">回到第一页</a></Button>}
           </Card>
           : <Card className="overflow-hidden p-0">
             {/* 整行进入详情，链接可访问名称保持“名称 · 编号”；编号在窄屏仍留在同一行内换行。 */}
             <ul className="divide-y divide-border/60">{view.result.value.items.map(item => <li key={item.apiId}>
               <a href={`#/catalog/${item.apiId}`} aria-label={`${item.name} · ${item.apiId}`}
-                className="group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none">
+                className="group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none">
+                <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
+                  <RiFileCodeLine aria-hidden="true" className="size-5" />
+                </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium text-foreground">{item.name}</span>
-                  <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground">{item.apiId}</span>
+                  <span className="block break-words text-sm font-medium text-foreground">{item.name}</span>
+                  <span className="mt-1 block break-all font-mono text-xs text-muted-foreground">{item.apiId}</span>
                 </span>
                 <RiArrowRightSLine aria-hidden="true" className="size-4 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5" />
               </a>
