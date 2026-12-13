@@ -1,4 +1,5 @@
 import { AuthError, type Token } from '../../auth'
+import { fetchOnce, readJson } from '../../lib/httpClient'
 
 export type KeyMetadata = { id: string; createdAt: string; revokedAt: string | null }
 export type KeyPage = { items: KeyMetadata[]; nextAfter: string | null }
@@ -129,12 +130,12 @@ async function request(path: string, operation: Operation, status: number, init:
   let response: Response
   let body: unknown
   try {
-    response = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+    response = await fetchOnce(path, { ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
     const contentType = response.headers.get('Content-Type')?.trim() ?? ''
     const noStore = response.headers.get('Cache-Control')?.split(',').some(directive => directive.trim().toLowerCase() === 'no-store')
     if (response.redirected || !noStore || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentType)) return unverified()
     if (response.ok && (response.status !== status || (expectedLocation !== undefined && response.headers.get('Location') !== expectedLocation))) return unverified()
-    body = await response.json()
+    body = await readJson(response)
   } catch { return unverified() }
   if (!response.ok) return rejection(operation, response.status, body)
   return body

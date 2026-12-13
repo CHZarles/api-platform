@@ -1,4 +1,4 @@
-import { apiRequest, type Token } from './auth'
+import { apiRequest, type RejectionPair, type Token } from './auth'
 
 export type InputField = {
   location?: 'PATH' | 'QUERY' | 'BODY'
@@ -70,18 +70,40 @@ function detail(value: unknown, id: string): DraftDetail {
   return value
 }
 
+// The draft contract owns its rejection policy, not the shared transport.
+const draftReadRejections: readonly RejectionPair[] = [
+  [400, 'INVALID_REQUEST'], [401, 'AUTHENTICATION_REQUIRED'], [401, 'SESSION_EXPIRED'],
+  [403, 'ADMIN_REQUIRED'], [403, 'PASSWORD_CHANGE_REQUIRED'], [503, 'SESSION_READ_FAILED'],
+  [503, 'ACCOUNT_STATUS_READ_FAILED'], [503, 'DRAFT_READ_FAILED'],
+]
+const draftDetailRejections: readonly RejectionPair[] = [...draftReadRejections, [404, 'DRAFT_NOT_FOUND']]
+const draftWriteRejections: readonly RejectionPair[] = [
+  [400, 'INVALID_REQUEST'], [400, 'VALIDATION_FAILED'], [401, 'AUTHENTICATION_REQUIRED'],
+  [401, 'SESSION_EXPIRED'], [403, 'ADMIN_REQUIRED'], [403, 'PASSWORD_CHANGE_REQUIRED'],
+  [403, 'CSRF_TOKEN_INVALID'], [413, 'DRAFT_BODY_TOO_LARGE'], [415, 'UNSUPPORTED_MEDIA_TYPE'],
+  [503, 'SESSION_READ_FAILED'], [503, 'ACCOUNT_STATUS_READ_FAILED'],
+]
+const createRejections: readonly RejectionPair[] = [
+  ...draftWriteRejections, [409, 'DRAFT_ID_EXISTS'], [503, 'DRAFT_CREATE_FAILED'], [503, 'DRAFT_CREATE_OUTCOME_UNKNOWN'],
+]
+const updateRejections: readonly RejectionPair[] = [
+  ...draftWriteRejections, [404, 'DRAFT_NOT_FOUND'], [409, 'DRAFT_ALREADY_PUBLISHED'],
+  [409, 'DRAFT_REVISION_CONFLICT'], [409, 'DRAFT_REVISION_LIMIT'],
+  [503, 'DRAFT_UPDATE_FAILED'], [503, 'DRAFT_UPDATE_OUTCOME_UNKNOWN'],
+]
+
 // 首次创建草稿，只接受状态、编号和完整形状均有效的成功回执。
 export async function createDraft(payload: CreateDraft, csrf: Token): Promise<DraftDetail> {
   return detail(await apiRequest<unknown>('/api/admin/api-drafts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify(payload),
-  }, 201), payload.id)
+  }, 201, createRejections), payload.id)
 }
 
 // 按稳定编号读取已保存内容，供详情刷新和未知结果核对。
 export async function getDraft(id: string): Promise<DraftDetail> {
-  return detail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}`, undefined, 200), id)
+  return detail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}`, undefined, 200, draftDetailRejections), id)
 }
 
 // 编辑与核对只接受独立端点的完整基线，不从旧详情推测修订。
@@ -93,7 +115,7 @@ function editableDetail(value: unknown, id: string): EditableDraftDetail {
 
 // 读取已保存配置与修订，读取不依赖 CSRF 令牌。
 export async function getEditableDraft(id: string): Promise<EditableDraftDetail> {
-  return editableDetail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}/edit`, undefined, 200), id)
+  return editableDetail(await apiRequest<unknown>(`/api/admin/api-drafts/${id}/edit`, undefined, 200, draftDetailRejections), id)
 }
 
 // 比较配置时忽略对象成员顺序及未填写成员，保留数组顺序和示例原文。
@@ -113,7 +135,7 @@ export async function updateDraft(id: string, payload: UpdateDraft, csrf: Token)
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify(payload),
-  }, 200), id)
+  }, 200, updateRejections), id)
   const { revision, ...content } = payload
   const { id: savedId, status, ...saved } = value.draft
   const expected = Object.fromEntries(Object.entries(content).filter(([key, item]) => item !== null && !(key === 'description' && item === '')))
@@ -123,7 +145,7 @@ export async function updateDraft(id: string, payload: UpdateDraft, csrf: Token)
 
 // 按服务端游标读取最多五十项草稿，不把读取失败解释为空列表。
 export async function listDrafts(after?: string): Promise<DraftPage> {
-  const value = await apiRequest<unknown>(`/api/admin/api-drafts${after ? `?after=${after}` : ''}`, undefined, 200)
+  const value = await apiRequest<unknown>(`/api/admin/api-drafts${after ? `?after=${after}` : ''}`, undefined, 200, draftReadRejections)
   if (!isObject(value) || !Array.isArray(value.items) || value.items.length > 50 || !value.items.every(isSummary)
     || !(value.nextAfter === null || isDraftId(value.nextAfter))) throw new Error('Invalid draft page')
   return { items: value.items, nextAfter: value.nextAfter }

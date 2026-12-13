@@ -2,6 +2,8 @@
 
 ## 2026-12-13
 
+- Harden FE-007 identity and draft request adapters: require contract success statuses and JSON media, match recognized rejection status/code to the operation, reject malformed problem shapes and mismatching request IDs without retaining the unverified response. Preserve one-attempt writes and Key-specific policy.
+- Start FE-007 shared native Fetch transport extraction (Issue #56): characterize existing identity requests, normalize transport and JSON failures without retaining native causes, preserve explicit request options, legacy AuthError compatibility, and the separate strict Key policy. No automatic write replay or new dependency.
 - Correct the Claude destructive semantic color pair after all six Key metadata layout cases measured insufficient revoke-action text contrast (Issue #57). Keep the shared destructive button variant and confirmation behavior; choose a darker light-mode and lighter dark-mode red with a readable dark-mode solid foreground. The actual real-browser recheck, including revoke confirmation and interaction states, is required before acceptance; no threshold or business contract change.
 
 - Implement the personal API Keys list, detail, confirmation, one-time secret result and revoke/reconciliation workflow (Issue #57) on the combined frontend candidate. Add the real USER navigation and documentation entry, retain public recovery routes, isolate request generations and clear secrets on navigation, pagehide and logout initiation. Add UI regression tests; real service and external invocation acceptance pending. No backend, production setting or dependency changes.
