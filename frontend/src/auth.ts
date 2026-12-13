@@ -1,3 +1,5 @@
+import { fetchOnce, readJson, requireExpectedStatus } from './lib/httpClient'
+
 export type Identity = {
   user: { id: string; username: string; role: 'ADMIN' | 'USER' }
   expiresAt: string
@@ -14,11 +16,34 @@ export class AuthError extends Error {
   }
 }
 
+// Compatibility adapter: keep existing AuthError and call signatures. The shared
+// transport never interprets a problem, retries or controls session recovery.
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isProblem(value: unknown): value is Problem {
+  return record(value) && Object.keys(value).every(key => ['code', 'message', 'request_id', 'errors'].includes(key))
+    && typeof value.code === 'string' && typeof value.message === 'string'
+    && (value.request_id === undefined || typeof value.request_id === 'string')
+    && (value.errors === undefined || (Array.isArray(value.errors) && value.errors.every(item => record(item)
+      && Object.keys(item).every(key => ['field', 'code', 'message'].includes(key))
+      && typeof item.field === 'string' && typeof item.message === 'string'
+      && (item.code === undefined || typeof item.code === 'string'))))
+}
+
 export async function apiRequest<T>(path: string, options?: RequestInit, expectedStatus?: number): Promise<T> {
-  const response = await fetch(path, options)
-  if (!response.ok) throw new AuthError(await response.json(), response.status)
-  if (expectedStatus !== undefined && response.status !== expectedStatus) throw new Error('Unexpected response status')
-  return response.status === 204 ? undefined as T : await response.json()
+  const response = await fetchOnce(path, options)
+  if (!response.ok) {
+    const problem = await readJson(response)
+    if (!isProblem(problem)) throw new Error('Invalid HTTP problem')
+    // Domain callers continue to decide which status/code combinations are known.
+    throw new AuthError(problem, response.status)
+  }
+  requireExpectedStatus(response, expectedStatus)
+  // Historical callers retain their signatures; domain-specific validators are
+  // responsible for the shape of successful data.
+  return response.status === 204 ? undefined as T : await readJson(response) as T
 }
 
 // 身份成功响应先在网络边界验证，缺失改密状态不能获得目录资格。
