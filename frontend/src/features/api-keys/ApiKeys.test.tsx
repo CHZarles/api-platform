@@ -37,16 +37,16 @@ async function navigate(hash:string) {
   await act(async()=>{window.location.hash=hash;window.dispatchEvent(new HashChangeEvent('hashchange'))})
 }
 async function create(user:ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button',{name:'创建 API Key',exact:true}))
-  await user.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认创建',exact:true}))
+  await user.click(await screen.findByRole('button',{name:/^创建 API Key$/}))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button',{name:/^确认创建$/}))
 }
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();window.history.replaceState(null,'','/')})
 
 test('normal USER has actual second navigation entry and reads own paginated metadata only',async()=>{
   const {user,fetchMock,writes}=setup(path=>path==='/api/keys'?json({items:[key],nextAfter:id}):path==='/api/keys?after='+id?json({items:[{...revoked,id:otherId}],nextAfter:null}):empty(),'#/catalog')
-  expect(await screen.findByRole('link',{name:'API Keys',exact:true})).toBeTruthy()
+  expect(await screen.findByRole('link',{name:/^API Keys$/})).toBeTruthy()
   expect(fetchMock.mock.calls.some(([p])=>p.startsWith('/api/keys'))).toBe(false)
-  await user.click(screen.getByRole('link',{name:'API Keys',exact:true}))
+  await user.click(screen.getByRole('link',{name:/^API Keys$/}))
   await screen.findByText(id,{exact:true})
   expect(screen.getByText('有效',{exact:true})).toBeTruthy()
   await user.click(screen.getByRole('link',{name:'下一页'}))
@@ -58,7 +58,7 @@ test('normal USER has actual second navigation entry and reads own paginated met
 test('ADMIN deep link rejects without reading any Key or mounting user navigation',async()=>{
   const {fetchMock}=setup(()=>empty(),'#/keys/'+id,{...identity,user:{id:'1',username:'admin',role:'ADMIN'}})
   await screen.findByText('当前账号不能管理个人 API Key。')
-  expect(screen.queryByRole('link',{name:'API Keys',exact:true})).toBeNull()
+  expect(screen.queryByRole('link',{name:/^API Keys$/})).toBeNull()
   expect(fetchMock.mock.calls.some(([p])=>p.startsWith('/api/keys'))).toBe(false)
 })
 test('restricted identity does not mount Key or read metadata',async()=>{
@@ -68,7 +68,7 @@ test('restricted identity does not mount Key or read metadata',async()=>{
 })
 test('catalog document links to real Key management for USER, without eager Key request',async()=>{
   const {user,fetchMock}=setup(()=>empty(),'#/catalog/'+id)
-  const link=await screen.findByRole('link',{name:'管理 API Keys',exact:true})
+  const link=await screen.findByRole('link',{name:/^管理 API Keys$/})
   expect(fetchMock.mock.calls.some(([p])=>p.startsWith('/api/keys'))).toBe(false)
   await user.click(link)
   await screen.findByText('暂无 API Key')
@@ -126,10 +126,10 @@ test('confirmed revoke updates server metadata and never displays secret',async(
   let removed=false
   const {user,writes}=setup((path,init)=>{if(init?.method==='POST'){removed=true;return json(revoked)}return json(removed?revoked:key)},'#/keys/'+id)
   await screen.findByText('有效',{exact:true})
-  await user.click(screen.getByRole('button',{name:'撤销 Key',exact:true}))
+  await user.click(screen.getByRole('button',{name:/^撤销 Key$/}))
   await user.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认撤销'}))
   await screen.findByText('已撤销',{exact:true})
-  expect(screen.queryByRole('button',{name:'撤销 Key',exact:true})).toBeNull()
+  expect(screen.queryByRole('button',{name:/^撤销 Key$/})).toBeNull()
   expect(writes()).toHaveLength(1)
   expect(writes()[0][0]).toBe('/api/keys/'+id+'/revoke')
   expect(writes()[0][1]?.body).toBeUndefined()
@@ -137,7 +137,7 @@ test('confirmed revoke updates server metadata and never displays secret',async(
 test('unknown revoke re-reads only original ID and requires explicit action for another attempt',async()=>{
   const {user,writes}=setup((path,init)=>init?.method==='POST'?problem(503,'KEY_REVOKE_OUTCOME_UNKNOWN'):json(key),'#/keys/'+id)
   await screen.findByText('有效',{exact:true})
-  await user.click(screen.getByRole('button',{name:'撤销 Key',exact:true}))
+  await user.click(screen.getByRole('button',{name:/^撤销 Key$/}))
   await user.click(within(await screen.findByRole('dialog')).getByRole('button',{name:'确认撤销'}))
   await screen.findByText('暂时无法确认此次撤销，请按原编号核对。')
   await screen.findByText('有效',{exact:true})
