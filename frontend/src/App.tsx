@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { AuthError, changePassword, createAccount, csrfToken, currentIdentity, signIn, signOut, type Identity, type Token } from './auth'
+import { useEffect, useState, type FormEvent } from 'react'
+import { AuthError, changePassword, createAccount, currentIdentity, signIn, signOut } from './auth'
 import { UserManagement } from './UserManagement'
 import { ApiDraftManagement } from './ApiDraftManagement'
 import { ApiCatalog } from './ApiCatalog'
 import { ApiKeys, isKeyAddress } from './features/api-keys/ApiKeys'
-import { isCatalogRejection } from './apiCatalogs'
+import { SessionProvider, useSession } from './app/SessionProvider'
 import { AppShell } from './components/AppShell'
 import { AuthLayout } from './components/AuthLayout'
 import { Button, Callout, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, Input, Label } from './components/ui'
@@ -18,14 +18,13 @@ function errorMessage(error: unknown, fallback: string) {
 }
 
 export default function App() {
-  const generation = useRef(0)
-  const keyScope = useRef(0)
+  return <SessionProvider><AppContent /></SessionProvider>
+}
+
+function AppContent() {
+  const session = useSession()
+  const { identity, checking, checkFailed, csrf, needsResubmit, captureGeneration, isCurrentGeneration } = session
   const [hash, setHash] = useState(() => window.location.hash)
-  const [identity, setIdentity] = useState<Identity | null>(null)
-  const [checking, setChecking] = useState(true)
-  const [checkFailed, setCheckFailed] = useState(false)
-  const [csrf, setCsrf] = useState<Token | null>(null)
-  const [needsResubmit, setNeedsResubmit] = useState(false)
   const [busy, setBusy] = useState(false)
   const [managementBlocked, setManagementBlocked] = useState(false)
   const [accountDialogOpen, setAccountDialogOpen] = useState(false)
@@ -45,58 +44,22 @@ export default function App() {
   const keysOpen = identity?.user.role === 'USER' && !restricted && keyAddress
   const catalogOpen = identity !== null && !restricted && !keyAddress && (!admin || hash.startsWith('#/catalog'))
   const usersOpen = admin && !keyAddress && !hash.startsWith('#/drafts') && !hash.startsWith('#/catalog')
-  const renderedGeneration = generation.current
-  const renderedKeyScope = keyScope.current
+  const renderedGeneration = captureGeneration()
+  const renderedKeyScope = session.captureKeyScope()
 
-  async function loadToken(signedIn: boolean, afterRefresh = false, startedGeneration = generation.current) {
-    if (generation.current !== startedGeneration) return
-    setCsrf(null)
-    setNeedsResubmit(afterRefresh)
-    try {
-      const token = await csrfToken()
-      if (generation.current !== startedGeneration) return
-      setCsrf(token)
-      if (afterRefresh) setNotice('页面验证信息已更新，请重新提交')
-    } catch (failure) {
-      if (generation.current !== startedGeneration) return
-      setError(errorMessage(failure, '未能获取页面验证信息，请检查连接后重试'))
-      if (signedIn) setNotice('已登录，暂时无法提交操作，请重试获取验证信息。')
-    }
+  const sessionFeedback = { error: setError, notice: setNotice }
+
+  function loadToken(signedIn: boolean, afterRefresh = false, startedGeneration = captureGeneration()) {
+    return session.loadToken(sessionFeedback, signedIn, afterRefresh, startedGeneration)
   }
 
-  async function restoreIdentity() {
-    const startedGeneration = ++generation.current
-    setIdentity(null)
-    setCsrf(null)
+  function restoreIdentity() {
     setBusy(false)
-    setChecking(true)
-    setCheckFailed(false)
-    setError('')
-    setNotice('')
-    try {
-      const restored = await currentIdentity()
-      if (generation.current !== startedGeneration) return
-      setIdentity(restored)
-      setChecking(false)
-      void loadToken(true, false, startedGeneration)
-    } catch (failure) {
-      if (generation.current !== startedGeneration) return
-      if (isCatalogRejection(failure, 401, 'AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED')) {
-        setIdentity(null)
-        if (errorCode(failure) === 'SESSION_EXPIRED') setNotice('登录已过期，请重新登录')
-        void loadToken(false, false, startedGeneration)
-      } else {
-        setCheckFailed(true)
-        setError(errorMessage(failure, '未能读取登录状态，请检查连接后重试。'))
-      }
-    } finally {
-      if (generation.current === startedGeneration) setChecking(false)
-    }
+    return session.restoreIdentity(sessionFeedback)
   }
 
   useEffect(() => {
     void restoreIdentity()
-    return () => { generation.current += 1 }
   }, [])
 
   useEffect(() => {
@@ -108,7 +71,7 @@ export default function App() {
   async function submitCredentials(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!csrf || busy || (admin && managementBlocked)) return
-    const startedGeneration = generation.current
+    const startedGeneration = captureGeneration()
     setBusy(true)
     setError('')
     setNotice('')
@@ -116,7 +79,7 @@ export default function App() {
     try {
       if (admin) {
         const account = await createAccount(username, password, csrf)
-        if (generation.current !== startedGeneration) return
+        if (!isCurrentGeneration(startedGeneration)) return
         setUncertainUsernames(names => names.filter(name => name !== username))
         setNotice(`已创建普通用户 ${account.username}。`)
         setUsername('')
@@ -125,16 +88,14 @@ export default function App() {
         setAccountsRevision(value => value + 1)
       } else {
         const signedIn = await signIn(username, password, csrf)
-        if (generation.current !== startedGeneration) return
-        generation.current += 1
+        if (!session.replaceIdentity(signedIn, startedGeneration)) return
         setUsername('')
         setPassword('')
-        setIdentity(signedIn)
         setBusy(false)
         await loadToken(true)
       }
     } catch (failure) {
-      if (generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration)) return
       if (errorCode(failure) === 'CSRF_TOKEN_INVALID') {
         await loadToken(admin, true, startedGeneration)
       } else if (!admin && errorCode(failure) === 'PASSWORD_CHANGE_REQUIRED') {
@@ -143,7 +104,7 @@ export default function App() {
         await restoreIdentity()
       } else if (await recoverSession(failure, startedGeneration)) {
         return
-      } else if (generation.current !== startedGeneration) {
+      } else if (!isCurrentGeneration(startedGeneration)) {
         return
       } else if (admin && (!(failure instanceof AuthError) || failure.problem.code === 'ACCOUNT_CREATE_OUTCOME_UNKNOWN')) {
         setUncertainUsernames(names => names.includes(username) ? names : [...names, username])
@@ -161,13 +122,12 @@ export default function App() {
         }
       }
     } finally {
-      if (generation.current === startedGeneration) setBusy(false)
+      if (isCurrentGeneration(startedGeneration)) setBusy(false)
     }
   }
 
   async function returnToLogin(message = '') {
-    generation.current += 1
-    setIdentity(null)
+    session.replaceIdentity(null, captureGeneration())
     setUsername('')
     setPassword('')
     setNewPassword('')
@@ -181,8 +141,8 @@ export default function App() {
     await loadToken(false)
   }
 
-  async function recoverSession(failure: unknown, startedGeneration = generation.current) {
-    if (generation.current !== startedGeneration) return true
+  async function recoverSession(failure: unknown, startedGeneration = captureGeneration()) {
+    if (!isCurrentGeneration(startedGeneration)) return true
     switch (errorCode(failure)) {
       case 'SESSION_EXPIRED': await returnToLogin('登录已过期，请重新登录'); return true
       case 'AUTHENTICATION_REQUIRED': await returnToLogin('登录已失效，请重新登录'); return true
@@ -192,28 +152,28 @@ export default function App() {
 
   // 结果未知时只读身份核对，单独一次 401 不能证明改密成功。
   async function checkPasswordOutcome() {
-    const startedGeneration = generation.current
+    const startedGeneration = captureGeneration()
     setBusy(true)
     setError('')
     try {
       const current = await currentIdentity()
-      if (generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration)) return
       if (current.mustChangePassword) {
-        setIdentity(current)
+        if (!session.updateIdentity(current, startedGeneration)) return
         setPasswordNeedsCheck(false)
         setNotice('暂时无法确认上次改密结果。当前仍需设置新密码，可手动重新提交。')
       } else {
         await returnToLogin('改密结果尚未确认，请用预期新密码登录核对。')
       }
     } catch (failure) {
-      if (generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration)) return
       if (errorCode(failure) === 'AUTHENTICATION_REQUIRED' || errorCode(failure) === 'SESSION_EXPIRED') {
         await returnToLogin('改密结果尚未确认，请用预期新密码登录核对。')
       } else {
         setError(errorMessage(failure, '暂时无法核对改密结果，请重试读取。'))
       }
     } finally {
-      if (generation.current === startedGeneration) setBusy(false)
+      if (isCurrentGeneration(startedGeneration)) setBusy(false)
     }
   }
 
@@ -221,17 +181,17 @@ export default function App() {
   async function submitNewPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!csrf || busy || passwordNeedsCheck) return
-    const startedGeneration = generation.current
+    const startedGeneration = captureGeneration()
     setBusy(true)
     setError('')
     setNotice('')
     setFieldErrors({})
     try {
       await changePassword(newPassword, csrf)
-      if (generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration)) return
       await returnToLogin('密码已更新，请用新密码重新登录。')
     } catch (failure) {
-      if (generation.current !== startedGeneration || await recoverSession(failure, startedGeneration) || generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration) || await recoverSession(failure, startedGeneration) || !isCurrentGeneration(startedGeneration)) return
       if (errorCode(failure) === 'CSRF_TOKEN_INVALID') {
         await loadToken(true, true, startedGeneration)
       } else if (!(failure instanceof AuthError) || errorCode(failure) === 'PASSWORD_CHANGE_OUTCOME_UNKNOWN') {
@@ -246,43 +206,43 @@ export default function App() {
         }
       }
     } finally {
-      if (generation.current === startedGeneration) setBusy(false)
+      if (isCurrentGeneration(startedGeneration)) setBusy(false)
     }
   }
 
   async function logout() {
     if (!csrf || busy) return
     // Invalidate Key callbacks at logout initiation, even when the server outcome is unknown.
-    keyScope.current += 1
-    const startedGeneration = generation.current
+    session.invalidateKeyScope()
+    const startedGeneration = captureGeneration()
     setBusy(true)
     setError('')
     setNotice('')
     try {
       await signOut(csrf)
-      if (generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration)) return
       await returnToLogin()
     } catch (failure) {
-      if (generation.current !== startedGeneration || await recoverSession(failure, startedGeneration) || generation.current !== startedGeneration) return
+      if (!isCurrentGeneration(startedGeneration) || await recoverSession(failure, startedGeneration) || !isCurrentGeneration(startedGeneration)) return
       switch (errorCode(failure)) {
         case 'CSRF_TOKEN_INVALID': await loadToken(true, true, startedGeneration); break
         case 'SESSION_READ_FAILED': setError('本次操作尚未执行，请重试。'); break
         default: setError(errorMessage(failure, '暂时无法确认已退出，请重试。'))
       }
     } finally {
-      if (generation.current === startedGeneration) setBusy(false)
+      if (isCurrentGeneration(startedGeneration)) setBusy(false)
     }
   }
 
   async function retryToken() {
-    const startedGeneration = generation.current
+    const startedGeneration = captureGeneration()
     setBusy(true)
     setError('')
     setNotice('')
     try {
       await loadToken(identity !== null, needsResubmit)
     } finally {
-      if (generation.current === startedGeneration) setBusy(false)
+      if (isCurrentGeneration(startedGeneration)) setBusy(false)
     }
   }
 
@@ -359,19 +319,19 @@ export default function App() {
         headerAction={createAccountDialog} />}
       {catalogOpen && <ApiCatalog key={`catalog-${renderedGeneration}-${identity.user.id}`} canManageKeys={identity.user.role === 'USER'}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
-        reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }} />}
+        reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }} />}
       {admin && keyAddress && <Callout title="当前账号不能管理个人 API Key。" role="alert" variant="error">
         <a className="underline" href="#/catalog">返回 API 目录</a>
       </Callout>}
       {keysOpen && busy && <p role="status" className="text-sm text-muted-foreground">正在处理账户操作…</p>}
       {keysOpen && !busy && <ApiKeys key={`keys-${renderedGeneration}-${identity.user.id}-${renderedKeyScope}`} csrf={csrf}
-        isCurrentIdentity={() => generation.current === renderedGeneration && keyScope.current === renderedKeyScope}
+        isCurrentIdentity={() => session.isCurrentKeyScope(renderedGeneration, renderedKeyScope)}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
-        reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}
+        reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }}
         refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
       {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
-        reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}
+        reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }}
         refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
     </div>
   </AppShell>
