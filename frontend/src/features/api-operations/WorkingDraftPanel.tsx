@@ -57,6 +57,8 @@ export function WorkingDraftPanel({
   const sequence = useRef(0)
   const active = useRef<AbortController | null>(null)
 
+  function apiAllowsCreate() { return apiStatus !== 'ARCHIVED' }
+
   function current(started: number) {
     return sequence.current === started && window.location.hash === address && isCurrentIdentity()
   }
@@ -202,8 +204,8 @@ export function WorkingDraftPanel({
       if (!current(started)) return
       if (failure instanceof WorkingDraftCsrfError
         || isWorkingDraftRejection(failure, 403, 'CSRF_TOKEN_INVALID')) {
-        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
-        setCanCreate(apiStatus !== 'ARCHIVED')
+        setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
+        setCanCreate(apiAllowsCreate())
         setError('验证信息已过期。本次没有自动重提；请重新获取验证信息后，再明确建立工作草稿。')
         await refreshToken()
       } else if (await handleIdentityFailure(failure, started)) {
@@ -216,17 +218,17 @@ export function WorkingDraftPanel({
         || isWorkingDraftRejection(failure, 413, 'DRAFT_BODY_TOO_LARGE')
         || isWorkingDraftRejection(failure, 415, 'UNSUPPORTED_MEDIA_TYPE')) {
         setPendingCreate(null)
-        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
-        setCanCreate(apiStatus !== 'ARCHIVED')
+        setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
+        setCanCreate(apiAllowsCreate())
         setError('服务端拒绝了建立请求，请检查请求格式后重新读取。')
       } else if (isWorkingDraftRejection(failure, 409, 'DRAFT_ID_EXISTS', 'WORKING_DRAFT_ID_CONFLICT')) {
         setPendingCreate(null)
-        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
-        setCanCreate(apiStatus !== 'ARCHIVED')
+        setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
+        setCanCreate(apiAllowsCreate())
         setError('本次建立请求与已有来源编号冲突。没有覆盖或自动换号；请重新读取当前工作草稿。')
       } else if (isWorkingDraftRejection(failure, 503, 'WORKING_DRAFT_CREATE_FAILED')) {
-        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
-        setCanCreate(apiStatus !== 'ARCHIVED')
+        setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
+        setCanCreate(apiAllowsCreate())
         setError('服务端已确认本次未建立工作草稿。可使用原编号与基准，由你明确重试。')
       } else {
         await reconcileCreate(pending, started)
