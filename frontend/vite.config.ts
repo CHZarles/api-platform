@@ -14,5 +14,5 @@ export default defineConfig({
       '/docs/': backend,
     },
   },
-  test: { environment: 'jsdom', include: ['src/**/*.test.tsx'] },
+  test: { environment: 'jsdom', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'] },
 })
