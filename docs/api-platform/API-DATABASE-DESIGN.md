@@ -7,7 +7,7 @@
 
 [V6](../../backend/src/main/resources/db/migration/V6__create_api_draft.sql)创建 `api_draft`，[V7](../../backend/src/main/resources/db/migration/V7__add_api_draft_revision.sql)增加内部修订。Flyway 管理结构，Hibernate 在启动时校验映射。[ADR-0008](adr/0008-flyway-migrations.md) · [ADR-0011](adr/0011-spring-data-jpa.md)
 
-Issue #43 实现分支追加 [V12](../../backend/src/main/resources/db/migration/V12__add_api_working_drafts.sql)，增加下方的永久来源归属与活动槽；V1 至 V11 原文件保持不变。运行验收结果见 Issue #43 和 CHANGELOG，不代表生产迁移已经执行。
+已合入的 #44 追加 [V12](../../backend/src/main/resources/db/migration/V12__add_api_working_drafts.sql)，增加下方的永久来源归属与活动槽；V1 至 V11 原文件保持不变。运行验收结果见 Issue #43 和 CHANGELOG，不代表生产迁移已经执行。
 
 | PostgreSQL 列 | 空值及约束 | Java 映射 |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ V11 新增 `platform_api`，不复制版本配置、名称或来源修订。
 | --- | --- |
 | `api_id uuid` | 非空、主键 `pk_platform_api`；沿用已发布 API 编号；新编号仍在首次发布时分配。无数据库默认值。 |
 | `current_version_number integer` | 非空，正整数；引用同一 API 的配置版本。基础切片保持 V8 的 version_number = 1 约束，故有效引用只能为 1。 |
-| `status varchar(16)` | 非空，CHECK 仅允许 PUBLISHED、UNPUBLISHED。无默认状态；首次发布明确写 PUBLISHED。下架保留当前版本引用。 |
+| `status varchar(16)` | 非空，V11 至 V12 的 CHECK 仅允许 PUBLISHED、UNPUBLISHED。[V13](#v13-归档设计)增加 ARCHIVED。无默认状态；首次发布明确写 PUBLISHED。下架保留当前版本引用。 |
 | `fk_platform_api_current_version` | 复合外键 (api_id, current_version_number) → api_config_version(api_id, version_number)，ON DELETE NO ACTION，DEFERRABLE INITIALLY DEFERRED。 |
 | `fk_api_config_version_api` | api_config_version.api_id → platform_api.api_id，ON DELETE RESTRICT，非延迟。已有主键、来源唯一键、来源外键及配置约束均保留。 |
 
@@ -182,7 +182,7 @@ LIMIT 51;
 <a id="后续多版本存储演进边界"></a>
 ### 工作来源的存储提案
 
-以下设计已在 Issue #43 实现分支的 [V12](../../backend/src/main/resources/db/migration/V12__add_api_working_drafts.sql)落地，不属于 V11。[工作草稿契约的对外选择](API-WORKING-DRAFT-HTTP-API.md#对外选择)已获用户确认。V1 至 V11 不修改；运行验收与部署状态分别记录。
+以下设计已在 #44 的 [V12](../../backend/src/main/resources/db/migration/V12__add_api_working_drafts.sql)落地，不属于 V11。[工作草稿契约的对外选择](API-WORKING-DRAFT-HTTP-API.md#对外选择)已获用户确认。V1 至 V11 不修改；运行验收与部署状态分别记录。
 
 永久来源归属与活动槽分别存储。`api_draft` 的两列永久记录归属与建立基准，活动槽只保存当前可编辑来源的位置。发布冻结以 `api_config_version` 的来源记录为唯一依据，不另存发布布尔值或发布版本指针。
 
@@ -213,3 +213,35 @@ LIMIT 51;
 升级前停止入口、排空受理请求及管理事务、停止全部旧实例。旧 V11 即使尚未遇到 V2，也会把工作来源误当初始来源，不能与新库混服。新应用完成迁移后以新发布开关关闭的配置验证原接口与工作来源隔离，再按[客户端启用条件](API-WORKING-DRAFT-HTTP-API.md#兼容方案与启用条件)安排开放。已有 V2 后关闭新发布开关不回退当前版本，也不允许接回旧服务端。
 
 升级失败保持入口关闭，按事务结果修正后继续升级；已产生新写入后不简单还原旧备份。生产备份、恢复演练和部署窗口另按实际授权执行。本提案不提供降级脚本、重新上架或回滚操作。
+
+## V13 归档设计
+
+[V13 迁移](../../backend/src/main/resources/db/migration/V13__allow_archived_api_status.sql)只扩展 `platform_api.status` 的检查约束。沿用 `varchar(16) NOT NULL`，允许 `PUBLISHED`、`UNPUBLISHED`、`ARCHIVED`。状态只存一处，无新增表、列、索引或版本行。
+
+在同一 Flyway 事务内，按 V12 的做法从 `pg_constraint` 核对 `platform_api` 上仅涉及 `status`、值域为原两值的唯一 CHECK。V11 未显式命名该约束。找不到或不唯一时终止迁移。只替换该约束，新约束命名 `ck_platform_api_status` 并验证现有行。V1 至 V12 保持原样，不改旧状态、当前版本、外键及历史数据。
+
+### 归档写入与读取
+
+在[管理事务](API-CONFIGURATION-IMPLEMENTATION.md#管理员归档)中读到 `UNPUBLISHED` 后，执行以下条件更新。参数依次为 API 编号和锁内读到的当前版本。必须恰好更新一行，否则回滚。重复归档直接返回真实状态，不执行更新。
+
+```sql
+UPDATE platform_api
+SET status = 'ARCHIVED'
+WHERE api_id = ? AND status = 'UNPUBLISHED' AND current_version_number = ?
+```
+
+`api_working_draft` 保留未发布来源的唯一关联。槽表示存在一份未发布工作草稿，写权限由 API 状态决定。删除槽会使按 API 查询丢失草稿，也会破坏既有归属校验。按同一读取快照推导以下结果。
+
+| 工作来源事实 | 主体状态 | 详情 `state` |
+| --- | --- | --- |
+| 已有对应发布版本，不占槽 | 全部 | `FROZEN` |
+| 无发布版本，占本 API 的槽，基准等于当前版本 | 已发布、已下架 | `EDITABLE` |
+| 同上 | 已归档 | `READ_ONLY` |
+
+无槽时当前草稿不存在。指定未发布来源却无对应槽、已发布来源仍占槽等矛盾继续按数据故障处理。`READ_ONLY` 不写入数据库。归档不修改 `api_draft`、`api_config_version` 或任何 Key。目录和调用保留 `a.status='PUBLISHED'`，无需增加排除条件。
+
+### 升级验证
+
+先在隔离库验证空库安装和 V12 升级。比较迁移前后业务行及原迁移校验和，验证三种合法状态和非法值拒绝。在替换约束中途注入失败，确认事务回滚后旧约束仍有效且无成功 V13 记录。修正后重试升级。
+
+升级时排空请求并停旧实例。遇到 `ARCHIVED` 时，V12 的管理查询会误报 `PUBLISHED`，工作草稿服务会在读取状态枚举时失败，无法执行保存。禁止新旧实例混写或让旧程序接管已归档数据。确认管理客户端满足[兼容条件](API-HTTP-API.md#api-归档契约)后再开放归档。数据库升级本身不归档任何 API。

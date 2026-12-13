@@ -66,6 +66,7 @@ public class WorkingDraftController {
             case API_NOT_FOUND -> apiMissing(request);
             case ID_EXISTS -> error(409, "DRAFT_ID_EXISTS", "编号已存在，本次未新建。", request);
             case ID_CONFLICT -> error(409, "WORKING_DRAFT_ID_CONFLICT", "此编号已用于其他建立操作，请读取原工作草稿。", request);
+            case API_ARCHIVED -> archived(request);
             case BASE_CONFLICT -> baseConflict(request);
             case ROLLED_BACK -> error(503, "WORKING_DRAFT_CREATE_FAILED", "本次工作草稿未建立，请稍后重试。", request);
             case OUTCOME_UNKNOWN -> error(503, "WORKING_DRAFT_CREATE_OUTCOME_UNKNOWN", "暂时无法确认建立结果，请按原编号核对。", request);
@@ -112,6 +113,7 @@ public class WorkingDraftController {
             case API_NOT_FOUND -> apiMissing(request);
             case NOT_FOUND -> sourceMissing(request);
             case FROZEN -> error(409, "DRAFT_ALREADY_PUBLISHED", "此来源已形成配置版本，无法继续修改。", request);
+            case API_ARCHIVED -> archived(request);
             case CONFLICT -> revisionConflict(request);
             case REVISION_LIMIT -> error(409, "DRAFT_REVISION_LIMIT", "草稿修订已达上限，无法继续修改。", request);
             case ROLLED_BACK -> error(503, "DRAFT_UPDATE_FAILED", "本次修改未保存，请稍后重试。", request);
@@ -141,6 +143,7 @@ public class WorkingDraftController {
             case API_NOT_FOUND -> apiMissing(request);
             case NOT_FOUND -> sourceMissing(request);
             case API_UNPUBLISHED -> error(409, "API_NOT_PUBLISHED", "API 已下架，不能发布新版本。", request);
+            case API_ARCHIVED -> archived(request);
             case DISABLED -> error(409, "API_REPUBLICATION_DISABLED", "当前尚未开放新版本发布。", request);
             case CONFLICT -> revisionConflict(request);
             case BASE_CONFLICT -> baseConflict(request);
@@ -250,6 +253,11 @@ public class WorkingDraftController {
     // 缺失 API 的优先级高于来源缺失。
     private static ResponseEntity<?> apiMissing(HttpServletRequest request) {
         return error(404, "ADMIN_API_NOT_FOUND", "本次未查到此 API。", request);
+    }
+
+    // 归档后所有新工作草稿写入共用同一冲突响应。
+    private static ResponseEntity<?> archived(HttpServletRequest request) {
+        return error(409, "API_ARCHIVED", "API 已归档。", request);
     }
 
     // 永久归属不匹配时统一表示此 API 下没有工作来源。

@@ -25,6 +25,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RestController;
 import platform.identity.auth.SessionPrincipal;
 import platform.identity.auth.web.ErrorResponses;
+import platform.api.draft.ApiDraftService.LifecycleCommand;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -62,16 +63,38 @@ public class ApiDraftController {
     ResponseEntity<?> unpublish(@PathVariable String id, HttpServletRequest request,
                                 @AuthenticationPrincipal SessionPrincipal actor)
             throws IOException {
+        return changeLifecycle(id, request, actor, LifecycleCommand.UNPUBLISH);
+    }
+
+    // 归档仅接受已下架的 API，并在事务确认结束后返回最终状态。
+    @PostMapping(API_STATE + "/archive")
+    ResponseEntity<?> archive(@PathVariable String id, HttpServletRequest request,
+                              @AuthenticationPrincipal SessionPrincipal actor) throws IOException {
+        return changeLifecycle(id, request, actor, LifecycleCommand.ARCHIVE);
+    }
+
+    // 两种状态命令共用请求检查和日志，各自保留独立的失败与未知结果错误码。
+    private ResponseEntity<?> changeLifecycle(String id, HttpServletRequest request, SessionPrincipal actor,
+                                              LifecycleCommand command) throws IOException {
         if (!validStateRequest(id, request)) return invalid(request);
         long started = System.nanoTime();
-        var result = drafts.unpublish(actor, (Instant) request.getAttribute("expiresAt"), UUID.fromString(id));
-        String outcome = result instanceof ApiDraftService.Unpublished ? "UNPUBLISHED" : ((ApiDraftService.UnpublishRejected) result).failure().name();
-        logApiState(request, actor, id, API_STATE + "/unpublish", outcome, started);
-        if (result instanceof ApiDraftService.Unpublished unpublished) return ResponseEntity.ok(unpublished.state());
-        return switch (((ApiDraftService.UnpublishRejected) result).failure()) {
+        var result = drafts.changeLifecycle(actor, (Instant) request.getAttribute("expiresAt"), UUID.fromString(id), command);
+        boolean archive = command == LifecycleCommand.ARCHIVE;
+        String route = API_STATE + (archive ? "/archive" : "/unpublish");
+        if (result instanceof ApiDraftService.LifecycleCompleted completed) {
+            logApiState(request, actor, id, route, completed.state().status().name(), started);
+            return ResponseEntity.ok(completed.state());
+        }
+        var failure = ((ApiDraftService.LifecycleRejected) result).failure();
+        logApiState(request, actor, id, route, failure.name(), started);
+        return switch (failure) {
             case NOT_FOUND -> error(404, "ADMIN_API_NOT_FOUND", "本次未查到此 API。", request);
-            case ROLLED_BACK -> error(503, "API_UNPUBLISH_FAILED", "本次未完成下架，请稍后核对。", request);
-            case OUTCOME_UNKNOWN -> error(503, "API_UNPUBLISH_OUTCOME_UNKNOWN", "暂时无法确认下架结果，请读取管理状态核对。", request);
+            case NOT_UNPUBLISHED -> error(409, "API_NOT_UNPUBLISHED", "请先下架 API。", request);
+            case ARCHIVED -> error(409, "API_ARCHIVED", "API 已归档。", request);
+            case ROLLED_BACK -> archive ? error(503, "API_ARCHIVE_FAILED", "本次未完成归档，请稍后核对。", request)
+                    : error(503, "API_UNPUBLISH_FAILED", "本次未完成下架，请稍后核对。", request);
+            case OUTCOME_UNKNOWN -> archive ? error(503, "API_ARCHIVE_OUTCOME_UNKNOWN", "暂时无法确认归档结果，请读取管理状态核对。", request)
+                    : error(503, "API_UNPUBLISH_OUTCOME_UNKNOWN", "暂时无法确认下架结果，请读取管理状态核对。", request);
         };
     }
 

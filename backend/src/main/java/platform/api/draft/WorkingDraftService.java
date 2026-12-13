@@ -28,16 +28,16 @@ import static platform.api.draft.WorkingDraftModels.*;
 
 @Service
 class WorkingDraftService {
-    enum CreateFailure { API_NOT_FOUND, ID_EXISTS, ID_CONFLICT, BASE_CONFLICT, ROLLED_BACK, OUTCOME_UNKNOWN }
+    enum CreateFailure { API_NOT_FOUND, ID_EXISTS, ID_CONFLICT, API_ARCHIVED, BASE_CONFLICT, ROLLED_BACK, OUTCOME_UNKNOWN }
     sealed interface CreateResult permits Created, Existing, CreateRejected { }
     record Created(WorkingDraftDetail detail) implements CreateResult { }
     record Existing(WorkingDraftDetail detail) implements CreateResult { }
     record CreateRejected(CreateFailure failure) implements CreateResult { }
-    enum SaveFailure { API_NOT_FOUND, NOT_FOUND, FROZEN, CONFLICT, REVISION_LIMIT, ROLLED_BACK, OUTCOME_UNKNOWN }
+    enum SaveFailure { API_NOT_FOUND, NOT_FOUND, FROZEN, API_ARCHIVED, CONFLICT, REVISION_LIMIT, ROLLED_BACK, OUTCOME_UNKNOWN }
     sealed interface SaveResult permits Saved, SaveRejected { }
     record Saved(WorkingDraftDetail detail) implements SaveResult { }
     record SaveRejected(SaveFailure failure) implements SaveResult { }
-    enum PublishFailure { API_NOT_FOUND, NOT_FOUND, API_UNPUBLISHED, DISABLED, CONFLICT, BASE_CONFLICT,
+    enum PublishFailure { API_NOT_FOUND, NOT_FOUND, API_ARCHIVED, API_UNPUBLISHED, DISABLED, CONFLICT, BASE_CONFLICT,
         VERSION_LIMIT, ROLLED_BACK, OUTCOME_UNKNOWN }
     sealed interface PublishResult permits Published, InvalidContent, PublishRejected { }
     record Published(PublishedVersion version) implements PublishResult { }
@@ -122,6 +122,7 @@ class WorkingDraftService {
                         return new Existing(detail(snapshot, source));
                     }
                     if (snapshot.source() != null) return new CreateRejected(CreateFailure.ID_EXISTS);
+                    if (snapshot.api().status() == ApiStatus.ARCHIVED) return new CreateRejected(CreateFailure.API_ARCHIVED);
                     if (snapshot.api().version() != command.baseVersionNumber())
                         return new CreateRejected(CreateFailure.BASE_CONFLICT);
                     if (snapshot.activeSourceId() != null) {
@@ -167,6 +168,7 @@ class WorkingDraftService {
                     if (!(snapshot.source() instanceof WorkingSource source)) return new SaveRejected(SaveFailure.NOT_FOUND);
                     WorkingDraftDetail previous = detail(snapshot, source);
                     if (previous.state() == SourceState.FROZEN) return new SaveRejected(SaveFailure.FROZEN);
+                    if (previous.state() == SourceState.READ_ONLY) return new SaveRejected(SaveFailure.API_ARCHIVED);
                     if (previous.revision() != command.revision()) return new SaveRejected(SaveFailure.CONFLICT);
                     if (previous.revision() == 9007199254740991L) return new SaveRejected(SaveFailure.REVISION_LIMIT);
                     DraftContent content = command.configuration();
@@ -204,8 +206,9 @@ class WorkingDraftService {
                     if (snapshot.api() == null) return new PublishRejected(PublishFailure.API_NOT_FOUND);
                     if (!(snapshot.source() instanceof WorkingSource source)) return new PublishRejected(PublishFailure.NOT_FOUND);
                     if (source.data().publication() != null) return new Published(frozen(snapshot, source.identity(), source.data()));
-                    DraftContent saved = editable(snapshot, source);
-                    if (snapshot.api().status() != ApiStatus.PUBLISHED) return new PublishRejected(PublishFailure.API_UNPUBLISHED);
+                    DraftContent saved = unpublishedSource(snapshot, source);
+                    if (snapshot.api().status() == ApiStatus.ARCHIVED) return new PublishRejected(PublishFailure.API_ARCHIVED);
+                    if (snapshot.api().status() == ApiStatus.UNPUBLISHED) return new PublishRejected(PublishFailure.API_UNPUBLISHED);
                     if (!republishEnabled) return new PublishRejected(PublishFailure.DISABLED);
                     if (source.data().revision() != command.revision()) return new PublishRejected(PublishFailure.CONFLICT);
                     if (source.identity().base() != snapshot.api().version()) return new PublishRejected(PublishFailure.BASE_CONFLICT);
@@ -247,12 +250,12 @@ class WorkingDraftService {
             if (snapshot.activeSourceId() == null) return new DraftMissing(ReadFailure.WORKING_NOT_FOUND);
             if (!(snapshot.source() instanceof WorkingSource source)) throw corrupt();
             WorkingDraftDetail detail = detail(snapshot, source);
-            if (detail.state() != SourceState.EDITABLE) throw corrupt();
+            if (detail.state() == SourceState.FROZEN) throw corrupt();
             return new FoundDraft(detail);
         });
     }
 
-    // 稳定编号读取可编辑或冻结来源，永久归属不依赖活动槽。
+    // 稳定编号读取工作来源，永久归属不依赖活动槽。
     DraftRead find(UUID apiId, UUID draftId) {
         return reads.execute(status -> {
             Snapshot snapshot = load(apiId, draftId);
@@ -269,7 +272,7 @@ class WorkingDraftService {
             if (snapshot.api() == null) return new PublicationMissing(ReadFailure.API_NOT_FOUND);
             if (snapshot.source() instanceof WorkingSource source) {
                 if (source.data().publication() != null) return new FoundPublication(frozen(snapshot, source.identity(), source.data()));
-                editable(snapshot, source);
+                unpublishedSource(snapshot, source);
                 return new PublicationMissing(ReadFailure.NOT_PUBLISHED);
             }
             if (snapshot.source() instanceof InitialSource source)
@@ -303,9 +306,7 @@ class WorkingDraftService {
         if (apiId == null) return new Snapshot(null, null, null);
         UUID currentSource = row.getObject("current_source_id", UUID.class);
         int currentVersion = row.getInt("current_version_number");
-        ApiStatus apiStatus;
-        try { apiStatus = ApiStatus.valueOf(row.getString("api_status")); }
-        catch (IllegalArgumentException | NullPointerException failure) { throw corrupt(); }
+        ApiStatus apiStatus = ApiStatus.fromDatabase(row.getString("api_status"));
         if (currentVersion < 1 || currentSource == null) throw corrupt();
         var api = new ApiHead(apiId, currentVersion, apiStatus, currentSource);
         UUID activeId = row.getObject("active_source_id", UUID.class);
@@ -326,13 +327,13 @@ class WorkingDraftService {
         return new Snapshot(api, activeId, source);
     }
 
-    // 状态从唯一发布事实推导，冻结来源不允许继续占用任何活动槽。
+    // 已发布来源永久冻结，未发布来源的写权限取自同一快照的主体状态。
     private WorkingDraftDetail detail(Snapshot snapshot, WorkingSource source) {
         SourceState state;
         if (source.data().publication() == null) {
-            editable(snapshot, source);
+            unpublishedSource(snapshot, source);
             if (source.identity().base() != snapshot.api().version()) throw corrupt();
-            state = SourceState.EDITABLE;
+            state = snapshot.api().status() == ApiStatus.ARCHIVED ? SourceState.READ_ONLY : SourceState.EDITABLE;
         } else {
             frozen(snapshot, source.identity(), source.data());
             state = SourceState.FROZEN;
@@ -341,8 +342,8 @@ class WorkingDraftService {
                 source.data().revision(), state, DraftSnapshots.content(source.data().raw(), mapper));
     }
 
-    // 可编辑来源必须是本 API 的唯一槽，基准冲突留给发布命令的规定顺序处理。
-    private DraftContent editable(Snapshot snapshot, WorkingSource source) {
+    // 未发布来源必须占用本 API 的唯一槽，基准冲突按发布命令的优先级处理。
+    private DraftContent unpublishedSource(Snapshot snapshot, WorkingSource source) {
         if (source.data().publication() != null || !source.identity().id().equals(snapshot.activeSourceId())
                 || !snapshot.api().id().equals(source.data().slotOwner())) throw corrupt();
         return validateRaw(source.data());

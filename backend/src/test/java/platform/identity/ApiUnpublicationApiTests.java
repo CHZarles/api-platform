@@ -15,6 +15,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -33,7 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @Testcontainers
 @Import(ApiUnpublicationTestFaults.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "identity.session.secure-cookie=false")
+        properties = {"identity.session.secure-cookie=false", "api.publication.republish-enabled=true"})
 class ApiUnpublicationApiTests {
     private static final String PASSWORD = "unpublication-test-password";
     private static final String DRAFTS = "/api/admin/api-drafts/";
@@ -84,7 +86,7 @@ class ApiUnpublicationApiTests {
         }
     }
 
-    // D-A2、D-A3、D-A6、D-A7、D-A9：隐藏只影响编号目标，重复命令和发布不恢复。
+    // D-A2、D-A3、D-A6、D-A7、D-A9、A4：下架和归档只隐藏目标编号，同名 API 仍可用原 Key 调用。
     @Test
     void unpublishingHidesCatalogAndInvocationWithoutChangingOtherApisOrHistory() throws Exception {
         var calls = new java.util.concurrent.CopyOnWriteArrayList<String>();
@@ -171,6 +173,27 @@ class ApiUnpublicationApiTests {
             assertProblem(malformed, 400, "INVALID_REQUEST");
             assertProblem(admin.write(APIS + api + "/unpublish", "POST", "x"), 400, "INVALID_REQUEST");
             assertProblem(owner.get(APIS + api), 403, "ADMIN_REQUIRED");
+
+            assertThat(json(admin.write(APIS + api + "/archive", "POST", ""), 200).path("status").asText())
+                    .isEqualTo("ARCHIVED");
+            var visible = json(owner.get("/api/catalog"), 200).path("items");
+            assertThat(visible.size()).isEqualTo(1);
+            assertThat(visible.get(0).path("apiId").asText()).isEqualTo(otherApi);
+            assertThat(visible.get(0).path("name").asText()).isEqualTo("库存查询");
+            var archivedDetail = owner.get("/api/catalog/" + api);
+            assertProblem(archivedDetail, 404, "CATALOG_API_NOT_FOUND");
+            assertThat(withoutRequestId(archivedDetail)).isEqualTo(withoutRequestId(hiddenCatalog));
+            var archivedInvocation = invoke(caller, api, secret);
+            assertProblem(archivedInvocation, 404, "INVOCATION_API_NOT_FOUND");
+            assertThat(archivedInvocation.headers().firstValue("X-API-ID")).isEmpty();
+            assertThat(archivedInvocation.headers().firstValue("X-API-Version")).isEmpty();
+            assertThat(archivedInvocation.headers().firstValue("X-API-Response-Source")).contains("platform");
+            assertThat(withoutRequestId(archivedInvocation)).isEqualTo(withoutRequestId(absentInvocation));
+            var onlineInvocation = invoke(caller, otherApi, secret);
+            assertThat(onlineInvocation.statusCode()).isEqualTo(200);
+            assertThat(onlineInvocation.headers().firstValue("X-API-ID")).contains(otherApi);
+            assertThat(onlineInvocation.headers().firstValue("X-API-Version")).contains("1");
+            assertThat(calls).containsExactly("/stock-a", "/stock-b", "/stock-a", "/stock-b", "/stock-b");
         } finally {
             upstream.stop(0);
         }
@@ -215,16 +238,21 @@ class ApiUnpublicationApiTests {
         }
     }
 
-    // D-A8：提交后真实断开套接字，只通过 GET 核对状态。
-    @Test
-    void readsCommittedStateAfterLosingTheHttpReceipt() throws Exception {
-        try (var admin = new Browser(); var socket = new java.net.Socket("localhost", port)) {
+    // D-A8、A8：下架或归档提交后断开套接字，独立会话只通过 GET 核对状态。
+    @ParameterizedTest
+    @ValueSource(strings = {"unpublish", "archive"})
+    void readsCommittedStateAfterLosingTheHttpReceipt(String operation) throws Exception {
+        try (var admin = new Browser(); var observer = new Browser(); var socket = new java.net.Socket("localhost", port)) {
             admin.login("admin");
+            createAccount(admin, observer, true);
             String api = publish(admin, "http://127.0.0.1:18082", "/lost-receipt", false).get("apiId").asText();
+            boolean archive = operation.equals("archive");
+            if (archive) json(admin.write(APIS + api + "/unpublish", "POST", ""), 200);
             var gate = ApiUnpublicationTestFaults.pause();
-            String command = "POST " + APIS + api + "/unpublish HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n"
+            String marker = archive ? "archive-lost-response" : "lost-response";
+            String command = "POST " + APIS + api + "/" + operation + " HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n"
                     + "Cookie: SESSION=" + admin.session() + "\r\nX-CSRF-TOKEN: " + admin.csrf()
-                    + "\r\n" + ApiUnpublicationTestFaults.HEADER + ": lost-response\r\nConnection: close\r\n\r\n";
+                    + "\r\n" + ApiUnpublicationTestFaults.HEADER + ": " + marker + "\r\nConnection: close\r\n\r\n";
             socket.getOutputStream().write(command.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             socket.getOutputStream().flush();
             try {
@@ -233,7 +261,64 @@ class ApiUnpublicationApiTests {
             } finally {
                 gate.release();
             }
-            assertThat(json(admin.get(APIS + api), 200).get("status").asText()).isEqualTo("UNPUBLISHED");
+            assertThat(json(observer.get(APIS + api), 200).get("status").asText()).isEqualTo(archive ? "ARCHIVED" : "UNPUBLISHED");
+        }
+    }
+
+    // A8：真实更新回滚与提交后丢失确认分别从独立会话核对状态及原快照。
+    @Test
+    void archiveRollbackAndUnknownCommitAreRecoveredThroughIndependentReads() throws Exception {
+        try (var admin = new Browser(); var observer = new Browser()) {
+            admin.login("admin");
+            createAccount(admin, observer, true);
+            var version = publish(admin, "http://127.0.0.1:18082", "/archive-faults", true);
+            String root = APIS + version.path("apiId").asText();
+            String command = root + "/archive";
+            var down = json(admin.write(root + "/unpublish", "POST", ""), 200);
+            var rollback = admin.faultWrite(command, "POST", "", "archive-update");
+            assertProblem(rollback, 503, "API_ARCHIVE_FAILED");
+            assertThat(json(rollback, 503).path("message").asText()).isEqualTo("本次未完成归档，请稍后核对。");
+            assertThat(json(observer.get(root), 200)).isEqualTo(down);
+
+            var unknown = admin.faultWrite(command, "POST", "", "archive-commit");
+            assertProblem(unknown, 503, "API_ARCHIVE_OUTCOME_UNKNOWN");
+            assertThat(json(unknown, 503).path("message").asText()).isEqualTo("暂时无法确认归档结果，请读取管理状态核对。");
+            assertProblem(observer.faultGet(root, "read"), 503, "ADMIN_API_READ_FAILED");
+            var expected = ((tools.jackson.databind.node.ObjectNode) down).deepCopy().put("status", "ARCHIVED");
+            assertThat(json(observer.get(root), 200)).isEqualTo(expected);
+            assertThat(json(observer.get(DRAFTS + version.path("sourceDraftId").asText() + "/publication"), 200)).isEqualTo(version);
+        }
+    }
+
+    // A7：两个管理员并发归档再顺序重放，三个命令只执行一次真实状态更新。
+    @Test
+    void concurrentAndRepeatedArchivesShareOneUpdate() throws Exception {
+        try (var admin = new Browser(); var other = new Browser()) {
+            admin.login("admin");
+            createAccount(admin, other, true);
+            var api = publish(admin, "http://127.0.0.1:18082", "/archive-twice", false);
+            String root = APIS + api.path("apiId").asText();
+            var down = json(admin.write(root + "/unpublish", "POST", ""), 200);
+            var expected = ((tools.jackson.databind.node.ObjectNode) down).deepCopy().put("status", "ARCHIVED");
+            String path = root + "/archive";
+            var firstRequest = admin.command(path, "POST", "").header(ApiUnpublicationTestFaults.HEADER, "pause-archive").build();
+            var secondRequest = other.command(path, "POST", "").header(ApiUnpublicationTestFaults.HEADER, "count-archive").build();
+            var gate = ApiUnpublicationTestFaults.pause();
+            var first = admin.client.sendAsync(firstRequest, HttpResponse.BodyHandlers.ofString());
+            java.util.concurrent.CompletableFuture<HttpResponse<String>> second;
+            try {
+                gate.waitUntilEntered();
+                assertThat(json(other.get(root), 200)).isEqualTo(down);
+                second = other.client.sendAsync(secondRequest, HttpResponse.BodyHandlers.ofString());
+                awaitLockWait(gate);
+            } finally { gate.release(); }
+            assertThat(json(first.get(10, TimeUnit.SECONDS), 200)).isEqualTo(expected);
+            assertThat(json(second.get(10, TimeUnit.SECONDS), 200)).isEqualTo(expected);
+            var repeated = other.faultWrite(path, "POST", "", "count-archive");
+            assertThat(json(repeated, 200)).isEqualTo(expected);
+            assertThat(gate.archiveUpdates.get()).isEqualTo(1);
+            assertThat(json(other.get(root), 200)).isEqualTo(expected);
+            AuthDocumentation.documentDraft("api-archive-repeated", repeated, other.session(), "", mapper);
         }
     }
 
@@ -296,15 +381,15 @@ class ApiUnpublicationApiTests {
         }
     }
 
-    // D-A5：上游已收到受理请求后暂停，管理下架不等待网络响应。
+    // D-A5、A5：V2 上游暂停响应时下架和归档均可完成，放行后原调用保留绑定的结果。
     @Test
     void unpublishCompletesWhileAnAdmittedUpstreamResponseIsPaused() throws Exception {
-        var calls = new AtomicInteger();
+        var calls = new java.util.concurrent.CopyOnWriteArrayList<String>();
         var upstreamEntered = new CountDownLatch(1);
         var releaseUpstream = new CountDownLatch(1);
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         upstream.createContext("/", exchange -> {
-            calls.incrementAndGet();
+            calls.add(exchange.getRequestURI().getPath());
             upstreamEntered.countDown();
             try {
                 if (!releaseUpstream.await(10, TimeUnit.SECONDS)) throw new AssertionError("upstream response was not released");
@@ -328,23 +413,39 @@ class ApiUnpublicationApiTests {
             owner.login(username);
             String secret = json(owner.write("/api/keys", "POST", mapper.createObjectNode()
                     .put("id", UUID.randomUUID().toString()).toString()), 201).path("secret").asText();
-            String api = publish(admin, "http://127.0.0.1:" + upstream.getAddress().getPort(), "/paused", false)
+            String api = publish(admin, "http://127.0.0.1:" + upstream.getAddress().getPort(), "/paused-v1", false)
                     .path("apiId").asText();
+            String workingDrafts = APIS + api + "/working-drafts";
+            String sourceId = UUID.randomUUID().toString();
+            String sourcePath = workingDrafts + "/" + sourceId;
+            var source = json(admin.write(workingDrafts, "POST", mapper.createObjectNode()
+                    .put("id", sourceId).put("baseVersionNumber", 1).toString()), 201);
+            var configuration = (tools.jackson.databind.node.ObjectNode) source.get("configuration");
+            configuration.put("upstreamPath", "/paused-v2");
+            var save = mapper.createObjectNode().put("revision", 0);
+            save.set("configuration", configuration);
+            json(admin.write(sourcePath, "PUT", save.toString()), 200);
+            assertThat(json(admin.write(sourcePath + "/publication", "POST", "{\"revision\":1}"), 200)
+                    .path("versionNumber").asInt()).isEqualTo(2);
             var pending = caller.sendAsync(invocationRequest(api, secret, null), HttpResponse.BodyHandlers.ofString());
             assertThat(upstreamEntered.await(5, TimeUnit.SECONDS)).isTrue();
             assertThat(json(admin.write(APIS + api + "/unpublish", "POST", ""), 200).path("status").asText())
                     .isEqualTo("UNPUBLISHED");
             assertThat(json(admin.get(APIS + api), 200).path("status").asText()).isEqualTo("UNPUBLISHED");
             assertProblem(invoke(caller, api, secret), 404, "INVOCATION_API_NOT_FOUND");
-            assertThat(calls.get()).isEqualTo(1);
+            assertThat(json(admin.write(APIS + api + "/archive", "POST", ""), 200).path("status").asText())
+                    .isEqualTo("ARCHIVED");
+            assertThat(pending.isDone()).isFalse();
+            assertProblem(invoke(caller, api, secret), 404, "INVOCATION_API_NOT_FOUND");
+            assertThat(calls).containsExactly("/paused-v2");
             releaseUpstream.countDown();
             var completed = pending.get(10, TimeUnit.SECONDS);
             assertThat(completed.statusCode()).isEqualTo(409);
             assertThat(completed.body()).isEqualTo("{\"result\":\"completed\"}");
             assertThat(completed.headers().firstValue("X-API-ID").orElseThrow()).isEqualTo(api);
-            assertThat(completed.headers().firstValue("X-API-Version").orElseThrow()).isEqualTo("1");
+            assertThat(completed.headers().firstValue("X-API-Version").orElseThrow()).isEqualTo("2");
             assertThat(completed.headers().firstValue("X-API-Response-Source").orElseThrow()).isEqualTo("upstream");
-            assertThat(calls.get()).isEqualTo(1);
+            assertThat(calls).containsExactly("/paused-v2");
         } finally {
             releaseUpstream.countDown();
             upstream.stop(0);
@@ -387,9 +488,10 @@ class ApiUnpublicationApiTests {
         }
     }
 
-    // D-A2：下架在分页筛选前生效，游标仍从可见结果末项继续。
-    @Test
-    void catalogPaginationCountsOnlyVisibleApisAfterUnpublish() throws Exception {
+    // D-A2、A4：下架及归档均在分页前筛除目标，游标仍从可见结果末项继续。
+    @ParameterizedTest
+    @ValueSource(strings = {"unpublish", "archive"})
+    void catalogPaginationCountsOnlyVisibleApisAfterUnpublish(String operation) throws Exception {
         try (var admin = new Browser(); var ordinary = new Browser()) {
             admin.login("admin");
             String username = "page-reader-" + UUID.randomUUID();
@@ -406,9 +508,15 @@ class ApiUnpublicationApiTests {
             assertThat(firstPage.path("nextAfter").asText()).isEqualTo(apiIds.get(49));
             String removedApi = apiIds.get(0);
             json(admin.write(APIS + removedApi + "/unpublish", "POST", ""), 200);
+            if (operation.equals("archive")) {
+                assertThat(json(admin.write(APIS + removedApi + "/archive", "POST", ""), 200)
+                        .path("status").asText()).isEqualTo("ARCHIVED");
+            }
             var visibleFirst = json(ordinary.get("/api/catalog"), 200);
             assertThat(visibleFirst.path("items").size()).isEqualTo(50);
-            assertThat(visibleFirst.path("nextAfter").asText()).isEqualTo(visibleFirst.path("items").get(49).path("apiId").asText());
+            assertThat(visibleFirst.path("items").valueStream().map(item -> item.path("apiId").asText()).toList())
+                    .containsExactlyElementsOf(apiIds.subList(1, 51));
+            assertThat(visibleFirst.path("nextAfter").asText()).isEqualTo(apiIds.get(50));
             assertThat(visibleFirst.toString()).doesNotContain(removedApi);
             var secondPage = json(ordinary.get("/api/catalog?after=" + visibleFirst.path("nextAfter").asText()), 200);
             assertThat(secondPage.path("items").size()).isEqualTo(1);
@@ -417,9 +525,10 @@ class ApiUnpublicationApiTests {
         }
     }
 
-    // D-A7：角色撤销、禁用和强制改密后，旧资格均不能提交下架。
-    @Test
-    void oldOrRestrictedAdministratorIdentitiesCannotUnpublish() throws Exception {
+    // D-A7、A3：角色撤销、禁用和强制改密后，旧资格均不能下架或归档。
+    @ParameterizedTest
+    @ValueSource(strings = {"unpublish", "archive"})
+    void oldOrRestrictedAdministratorIdentitiesCannotChangeLifecycle(String operation) throws Exception {
         try (var admin = new Browser(); var demoted = new Browser(); var disabled = new Browser(); var restricted = new Browser()) {
             admin.login("admin");
             String demotedId = createAccount(admin, demoted, true);
@@ -433,7 +542,9 @@ class ApiUnpublicationApiTests {
                     "{\"temporaryPassword\":\"unpublish-temporary-password\"}").statusCode()).isEqualTo(204);
             restricted.login(username, "unpublish-temporary-password");
             String api = publish(admin, "http://127.0.0.1:18082", "/restricted-stock", false).path("apiId").asText();
-            String path = APIS + api + "/unpublish";
+            boolean archive = operation.equals("archive");
+            if (archive) json(admin.write(APIS + api + "/unpublish", "POST", ""), 200);
+            String path = APIS + api + "/" + operation;
             var form = request(path).header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString("_csrf=" + admin.csrf())).build();
             assertProblem(admin.client.send(form, HttpResponse.BodyHandlers.ofString()), 403, "CSRF_TOKEN_INVALID");
@@ -447,7 +558,7 @@ class ApiUnpublicationApiTests {
             assertProblem(demoted.client.send(oldDemotedCommand, HttpResponse.BodyHandlers.ofString()), 401, "AUTHENTICATION_REQUIRED");
             assertProblem(disabled.client.send(oldDisabledCommand, HttpResponse.BodyHandlers.ofString()), 401, "AUTHENTICATION_REQUIRED");
             assertProblem(restricted.write(path, "POST", ""), 403, "PASSWORD_CHANGE_REQUIRED");
-            assertThat(json(admin.get(APIS + api), 200).path("status").asText()).isEqualTo("PUBLISHED");
+            assertThat(json(admin.get(APIS + api), 200).path("status").asText()).isEqualTo(archive ? "UNPUBLISHED" : "PUBLISHED");
         }
     }
 

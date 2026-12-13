@@ -40,10 +40,25 @@ class ApiDraftService {
     record InvalidContent(List<FieldError> errors) implements PublishResult { }
     record PublishRejected(PublishFailure failure) implements PublishResult { }
     record PublicationRead(boolean sourceExists, PublishedVersion version) { }
-    enum UnpublishFailure { NOT_FOUND, ROLLED_BACK, OUTCOME_UNKNOWN }
-    sealed interface UnpublishResult permits Unpublished, UnpublishRejected { }
-    record Unpublished(AdminApiState state) implements UnpublishResult { }
-    record UnpublishRejected(UnpublishFailure failure) implements UnpublishResult { }
+    enum LifecycleFailure { NOT_FOUND, NOT_UNPUBLISHED, ARCHIVED, ROLLED_BACK, OUTCOME_UNKNOWN }
+    sealed interface LifecycleResult permits LifecycleCompleted, LifecycleRejected { }
+    record LifecycleCompleted(AdminApiState state) implements LifecycleResult { }
+    record LifecycleRejected(LifecycleFailure failure) implements LifecycleResult { }
+    enum LifecycleCommand {
+        UNPUBLISH(ApiStatus.PUBLISHED, ApiStatus.UNPUBLISHED, LifecycleFailure.ARCHIVED),
+        ARCHIVE(ApiStatus.UNPUBLISHED, ApiStatus.ARCHIVED, LifecycleFailure.NOT_UNPUBLISHED);
+
+        private final ApiStatus source;
+        private final ApiStatus target;
+        private final LifecycleFailure conflict;
+
+        // 每个命令只接受一个起始状态，已达目标可直接重放。
+        LifecycleCommand(ApiStatus source, ApiStatus target, LifecycleFailure conflict) {
+            this.source = source;
+            this.target = target;
+            this.conflict = conflict;
+        }
+    }
     private final EntityManager entities;
     private final JdbcTemplate jdbc;
     private final ManagementAuthority authority;
@@ -53,6 +68,7 @@ class ApiDraftService {
     private final TransactionTemplate updates;
     private final TransactionTemplate publications;
     private final TransactionTemplate unpublications;
+    private final TransactionTemplate archives;
 
     // 主数据源上的 JDBC 权限检查与 JPA 插入共用同一物理事务。
     ApiDraftService(EntityManager entities, JdbcTemplate jdbc, ManagementAuthority authority,
@@ -80,6 +96,8 @@ class ApiDraftService {
         unpublications.setName("api-unpublish");
         unpublications.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         unpublications.setTimeout(5);
+        archives = new TransactionTemplate(manager, unpublications);
+        archives.setName("api-archive");
     }
 
     // 只执行插入，事务完成后才把详情作为成功结果返回。
@@ -227,43 +245,51 @@ class ApiDraftService {
         return reads.execute(status -> findApiStateInTransaction(id));
     }
 
-    // 管理锁内复核权限，只变更主体状态并保留当前版本。
-    UnpublishResult unpublish(SessionPrincipal actor, Instant expiresAt, UUID id) {
+    // 下架与归档分别命名事务，管理锁内复核权限后才读取状态。
+    LifecycleResult changeLifecycle(SessionPrincipal actor, Instant expiresAt, UUID id, LifecycleCommand command) {
+        TransactionTemplate transaction = switch (command) {
+            case UNPUBLISH -> unpublications;
+            case ARCHIVE -> archives;
+        };
         try {
-            return unpublications.execute(status -> {
+            return transaction.execute(status -> {
                 try {
                     authority.lockAndCheck(actor, expiresAt);
-                    var current = findApiStateInTransaction(id);
-                    if (current.isEmpty()) return new UnpublishRejected(UnpublishFailure.NOT_FOUND);
-                    AdminApiState state = current.get();
-                    if (state.status() == ApiStatus.PUBLISHED) {
-                        requireOneRow(jdbc.update("UPDATE platform_api SET status='UNPUBLISHED' WHERE api_id=?"
-                                + " AND status='PUBLISHED' AND current_version_number=?", id, state.versionNumber()));
-                        state = new AdminApiState(state.apiId(), state.invocationPath(), state.sourceDraftId(),
-                                state.sourceRevision(), state.versionNumber(), ApiStatus.UNPUBLISHED);
-                    }
-                    return new Unpublished(state);
+                    return transition(id, command);
                 } catch (DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
-                    return new UnpublishRejected(UnpublishFailure.ROLLED_BACK);
+                    return new LifecycleRejected(LifecycleFailure.ROLLED_BACK);
                 }
             });
         } catch (CannotCreateTransactionException | UnexpectedRollbackException failure) {
-            return new UnpublishRejected(UnpublishFailure.ROLLED_BACK);
+            return new LifecycleRejected(LifecycleFailure.ROLLED_BACK);
         } catch (TransactionException | DataAccessException | PersistenceException failure) {
-            return new UnpublishRejected(UnpublishFailure.OUTCOME_UNKNOWN);
+            return new LifecycleRejected(LifecycleFailure.OUTCOME_UNKNOWN);
         }
+    }
+
+    // 已达目标时只读，合法转换只更新刚刚核对的状态和版本对应的主体。
+    private LifecycleResult transition(UUID id, LifecycleCommand command) {
+        var current = findApiStateInTransaction(id);
+        if (current.isEmpty()) return new LifecycleRejected(LifecycleFailure.NOT_FOUND);
+        AdminApiState state = current.get();
+        if (state.status() == command.target) return new LifecycleCompleted(state);
+        if (state.status() != command.source) return new LifecycleRejected(command.conflict);
+        requireOneRow(jdbc.update("UPDATE platform_api SET status=? WHERE api_id=? AND status=? AND current_version_number=?",
+                command.target.name(), id, command.source.name(), state.versionNumber()));
+        return new LifecycleCompleted(new AdminApiState(id, state.invocationPath(), state.sourceDraftId(),
+                state.sourceRevision(), state.versionNumber(), command.target));
     }
 
     // 单语句投影保证版本来源和当前状态来自同一主库快照。
     private Optional<AdminApiState> findApiStateInTransaction(UUID id) {
-        return jdbc.query("SELECT v.api_id, v.source_draft_id, v.source_revision, v.version_number, a.status='UNPUBLISHED' AS unpublished "
+        return jdbc.query("SELECT v.api_id, v.source_draft_id, v.source_revision, v.version_number, a.status "
                         + "FROM platform_api a JOIN api_config_version v "
                         + "ON v.api_id=a.api_id AND v.version_number=a.current_version_number "
                         + "WHERE a.api_id=?",
                 (row, index) -> new AdminApiState(row.getObject("api_id", UUID.class), "/api/invoke/" + id,
                         row.getObject("source_draft_id", UUID.class), row.getLong("source_revision"),
-                        row.getInt("version_number"), row.getBoolean("unpublished") ? ApiStatus.UNPUBLISHED : ApiStatus.PUBLISHED), id)
+                        row.getInt("version_number"), ApiStatus.fromDatabase(row.getString("status"))), id)
                 .stream().findFirst();
     }
 

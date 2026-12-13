@@ -207,7 +207,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | --- | --- |
 | `apiId`, `invocationPath` | 请求的 API 编号及原相对路径 `/api/invoke/{apiId}`。下架后保留该路径用于核对。 |
 | `sourceDraftId`, `sourceRevision`, `versionNumber` | 当前发布版本的来源编号、来源修订和正整数版本号（1 至 2147483647）。按 `GET /api/admin/apis/{apiId}/publications/{sourceDraftId}` 查该来源的完整配置。初始来源的旧 publication 入口仍永久返回 V1。 |
-| `status` | `PUBLISHED` 表示正在提供，`UNPUBLISHED` 表示已下架。草稿的 `status=DRAFT` 属于另一资源。 |
+| `status` | `PUBLISHED` 表示正在提供，`UNPUBLISHED` 表示已下架。草稿的 `status=DRAFT` 属于另一资源。`ARCHIVED` 及其下架限制见[归档契约](#api-归档契约)。 |
 
 两端点只接受小写规范 UUID v4 路径、无查询参数、空正文。无需 `Content-Type`。先经过既有会话、写请求 CSRF、待改密及管理员检查，再检查请求格式。成功与失败沿用 `Cache-Control: no-store` 和 `X-Request-ID`，错误使用 `code`、`message`、`request_id`。凭证、配置正文和提交值不进入错误或日志。[公共身份及 CSRF 拒绝顺序](IDENTITY-HTTP-API.md#错误及处理顺序)
 
@@ -221,6 +221,43 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | 管理 GET 查询或事务失败 | `503 ADMIN_API_READ_FAILED`。只重读；不能由失败、无效成功正文或非契约 404 推断状态。GET 成功仅说明读取时的状态，不证明由哪次命令变更。 |
 
 下架确认后，普通目录的新列表省略该编号，新详情与不存在时使用完全相同的 `404 CATALOG_API_NOT_FOUND` 文案和字段。管理状态只从管理端点返回。原调用地址的拒绝见[调用契约](INVOCATION-HTTP-API.md#下架后的调用计划)。
+
+## API 归档契约
+
+本接口扩展[下架与状态读取](#api-下架与状态读取计划)。仅当前具备权限的管理员可以归档。`POST /api/admin/apis/{apiId}/archive` 使用会话和请求头 CSRF 令牌。路径为小写规范 UUID v4，无查询参数，正文为空，无需 `Content-Type`。沿用下架的身份与请求检查顺序、`Cache-Control: no-store`、`X-Request-ID` 和错误结构。
+
+首次归档和重复归档都在事务确认成功后返回 `200`。`GET /api/admin/apis/{apiId}` 返回相同结构。示例中的来源属于最后发布的 V2，即使另有未发布的工作草稿也不替换来源。
+
+```json
+{
+  "apiId": "7f86a16c-4598-48bc-9762-28ec7fbd80e8",
+  "invocationPath": "/api/invoke/7f86a16c-4598-48bc-9762-28ec7fbd80e8",
+  "sourceDraftId": "8836246c-f58c-4c17-bd79-a3ab963c9383",
+  "sourceRevision": 1,
+  "versionNumber": 2,
+  "status": "ARCHIVED"
+}
+```
+
+| 操作前状态 | 请求下架 | 请求归档 |
+| --- | --- | --- |
+| `PUBLISHED` | `200 UNPUBLISHED` | `409 API_NOT_UNPUBLISHED`，请先下架 API。 |
+| `UNPUBLISHED` | `200 UNPUBLISHED` | `200 ARCHIVED` |
+| `ARCHIVED` | `409 API_ARCHIVED`，API 已归档。 | `200 ARCHIVED`，无新写入 |
+
+成功列为 HTTP 状态码与 `status`，失败列为 HTTP 状态码、`code` 与 `message`。拒绝不改变状态。身份拒绝、格式错误 `400 INVALID_REQUEST`、未知 API 或仅有初始草稿 `404 ADMIN_API_NOT_FOUND` 与下架一致。
+
+| 归档故障 | 返回与核对 |
+| --- | --- |
+| 无法开始事务或已确认回滚 | `503 API_ARCHIVE_FAILED`，本次未完成归档，请稍后核对。 |
+| 无法确认提交或回滚 | `503 API_ARCHIVE_OUTCOME_UNKNOWN`，暂时无法确认归档结果，请读取管理状态核对。 |
+| 管理状态读取失败 | `503 ADMIN_API_READ_FAILED`。保留未知状态，仅重读。 |
+
+断连、成功响应的编号或状态不符、无法识别的写响应均按未知处理。用原 `apiId` 读取管理状态，不自动重发。`ARCHIVED` 证明目标已达成，不能据此认定是哪次请求完成。其他读取结果也不能证明原请求已回滚。
+
+归档不改变普通用户的可见性。列表与分页继续忽略该编号，详情仍为 `404 CATALOG_API_NOT_FOUND`。[新调用](INVOCATION-HTTP-API.md#下架后的调用计划)与下架时相同。管理侧的[只读草稿与历史回执](API-WORKING-DRAFT-HTTP-API.md#归档后的工作来源)继续可读。
+
+**兼容边界。** 管理状态新增 `ARCHIVED`，工作来源新增 `READ_ONLY`。字段集合不变。首次归档前须核对管理客户端及直接调用者能识别新值与 `409 API_ARCHIVED`，不能把未知状态视为在线或可编辑。旧客户端无法识别时先协调升级。归档与 `API_REPUBLICATION_ENABLED` 独立，关闭再次发布不能消除已归档状态。普通目录和调用无需识别新枚举。
 
 <a id="目录阅读接口计划"></a>
 ## 目录阅读接口
