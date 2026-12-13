@@ -339,7 +339,8 @@ function AppContent() {
         key={`api-management-${renderedGeneration}-${renderedKeyScope}-${hash}`} address={hash}
         isCurrentIdentity={() => session.isCurrentKeyScope(renderedGeneration, renderedKeyScope)}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
-        reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }} />}
+        reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }}
+        csrf={csrf} refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
       {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
         reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }}
