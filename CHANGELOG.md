@@ -2,6 +2,10 @@
 
 ## 2026-12-13
 
+- Correct the Claude destructive semantic color pair after all six Key metadata layout cases measured insufficient revoke-action text contrast (Issue #57). Keep the shared destructive button variant and confirmation behavior; choose a darker light-mode and lighter dark-mode red with a readable dark-mode solid foreground. The actual real-browser recheck, including revoke confirmation and interaction states, is required before acceptance; no threshold or business contract change.
+
+- Implement the personal API Keys list, detail, confirmation, one-time secret result and revoke/reconciliation workflow (Issue #57) on the combined frontend candidate. Add the real USER navigation and documentation entry, retain public recovery routes, isolate request generations and clear secrets on navigation, pagehide and logout initiation. Add UI regression tests; real service and external invocation acceptance pending. No backend, production setting or dependency changes.
+
 - Extend public catalog detail version validation to the V12 contract's positive integer range 1–2147483647 (Issue #52). Preserve exact invocation path, public field whitelist, raw examples, read-only navigation and current-document reread behavior; initial publication receipt remains V1-only. Add boundary and UI regression tests; real V2 acceptance and republication enablement remain separate, with no backend or production setting changes.
 
 - Implement the first approved console layout slice for Issue #49: role-specific navigation groups, a result-first initial publication receipt with expandable snapshot/source details and preserved read-only recovery, and a discovery-oriented catalog with full identifiers, cursor-empty recovery and invocation-path-first documentation. Add four component regression cases and adapt existing browser assertions to explicitly open receipt details before checking the same data. No new endpoints, role permissions, backend, dependencies, deployment or runtime verification claim in this entry.
