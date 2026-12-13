@@ -99,7 +99,7 @@ test('unknown save reloads the same source and displays current server revision 
   await screen.findByText('EDITABLE')
   await userEvent.setup().click(screen.getByRole('button', { name: '保存工作草稿' }))
   await screen.findByText(/保存结果未知，已重新读取同一来源/)
-  expect(screen.getByLabelText('API 名称')).toHaveValue('服务器当前内容')
+  expect((screen.getByLabelText('API 名称') as HTMLInputElement).value).toBe('服务器当前内容')
   expect(mocks.save).toHaveBeenCalledTimes(1)
   expect(mocks.specific).toHaveBeenCalledWith(apiId, draftId, undefined)
 })
@@ -109,7 +109,7 @@ test.each(['FROZEN', 'READ_ONLY'] as const)('shows %s source as read-only with n
   mount()
   await screen.findByText(state)
   expect(screen.queryByRole('button', { name: '保存工作草稿' })).toBeNull()
-  expect(screen.getByLabelText('API 名称')).toBeDisabled()
+  expect((screen.getByLabelText('API 名称') as HTMLInputElement).disabled).toBe(true)
 })
 
 test('archived API with no retained working source never offers create', async () => {

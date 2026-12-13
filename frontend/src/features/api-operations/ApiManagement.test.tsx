@@ -25,6 +25,9 @@ function setup(address = hash, role = 'ADMIN', replies: (url: string) => Respons
   const fetchMock = vi.fn((url: string, _options?: RequestInit) => {
     if (url === '/api/auth/me') return Promise.resolve(Response.json({ ...identity, user: { ...identity.user, role } }))
     if (url === '/api/auth/csrf') return Promise.resolve(csrf)
+    if (url === path + '/working-draft' || url.startsWith(path + '/working-drafts/')) {
+      return Promise.resolve(rejection(404, 'WORKING_DRAFT_NOT_FOUND'))
+    }
     return Promise.resolve(replies(url))
   })
   vi.stubGlobal('fetch', fetchMock)

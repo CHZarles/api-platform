@@ -51,7 +51,7 @@ test.each(['', apiId.toUpperCase(), apiId + '?x=1', draftId.toUpperCase()])('rej
 })
 
 test.each([
-  { ...value, id: sharedId }, { ...value, apiId: draftId }, { ...value, baseVersionNumber: 0 },
+  { ...value, id: sharedId.toUpperCase() }, { ...value, apiId: draftId }, { ...value, baseVersionNumber: 0 },
   { ...value, baseVersionNumber: 1.5 }, { ...value, revision: -1 }, { ...value, revision: Number.MAX_SAFE_INTEGER + 1 },
   { ...value, state: 'PUBLISHED' }, { ...value, state: 'DRAFT' }, { ...value, configuration: { ...config, extra: true } },
   { ...value, configuration: { ...config, inputFields: [{ required: 'false' }] } },
