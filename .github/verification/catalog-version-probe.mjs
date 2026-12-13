@@ -32,7 +32,8 @@ async function userLogin(apiId){
 const name1='多版本验收 V1', name2='多版本验收 V2', example1='{"stock":1}',example2='{ "stock":9007199254740993 }'
 async function visibleVersion(apiId,version,name,example,field){
  const region=page.getByRole('region',{name:'API 目录',exact:true})
- await expect(region.getByRole('heading',{name,exact:true})).toBeVisible()
+ await expect(region.getByRole('heading',{name:'API 文档',exact:true})).toBeVisible()
+ await expect(region.getByText(name,{exact:true})).toBeVisible()
  await expect(region.getByText('/api/invoke/'+apiId,{exact:true})).toBeVisible()
  await expect(region.getByText('版本号',{exact:true}).locator('..').getByText(String(version),{exact:true})).toBeVisible()
  await expect(region.locator('pre').filter({hasText:'"stock"'})).toHaveJSProperty('textContent',example)
