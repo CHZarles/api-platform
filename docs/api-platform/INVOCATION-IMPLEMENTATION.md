@@ -1,6 +1,6 @@
-# 首次 GET 调用实施设计
+# API 调用实施设计
 
-本页说明已实现的首次 GET 调用。业务范围与 G-A1 至 G-A9 见[需求分析](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)，请求与错误见[调用 HTTP 契约](INVOCATION-HTTP-API.md)。验证与交付状态由[开发日志](../../CHANGELOG.md)和 Issue #4 维护。
+本页说明已实现的 GET 调用及[计划中的 POST 扩展](#post-json-调用设计计划)。GET 业务范围与 G-A1 至 G-A9 见[需求分析](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)，请求与错误见[调用 HTTP 契约](INVOCATION-HTTP-API.md)。POST 尚未实现，交付状态由 Issue #6 和[开发日志](../../CHANGELOG.md)维护。
 
 ## 设计选择与数据结构
 
@@ -222,3 +222,109 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 复用既有测试同步点、真实阻塞 PID、计数上游及 HTTP 断言；具体实施测试不得通过模拟数据库结果代替真实 join 或真实提交。测试接线及完整验收见[基础切片验收计划](API-CONFIGURATION-IMPLEMENTATION.md#基础切片验收计划)。
 
 工作草稿契约已获批准，Issue #43 实现分支放宽版本解码边界并保留同一锁序。受理与发布的提交先后决定 V1 或 V2，已受理的输入校验和上游目标绑定同一快照；在暂停 V1 上游时发布 V2、发新请求验证 V2，再释放 V1 验证其原状态/字节/版本头。若 V2 事务回滚，新调用仍使用 V1。发布后下架和下架后新发布的事务顺序由同一管理锁决定，不用请求送达时间推断。未来调用记录若实现应引用实际受理版本，不读取完成时指针。实际断言结果由 Issue #43 和 CHANGELOG 记录，本页不表示已部署或客户端验收完成。
+
+## POST JSON 调用设计（计划）
+
+需求与 P-A1 至 P-A6 见[产品范围](PRODUCT-SCOPE.md#post-json-api-调用需求)。本节为详细设计，尚未实现。HTTP 可见行为由 [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)及[配置与目录契约](API-HTTP-API.md#post-配置与目录扩展计划)持有，迁移由 [V14 设计](API-DATABASE-DESIGN.md#v14-post-方法设计计划)持有。
+
+### 结构选择
+
+| 方案 | 影响 |
+| --- | --- |
+| 扩展现有调用链，按方法区分输入和请求构造 | 复用安全链、受理事务、快照绑定、网络截止时间及响应校验。仅两种输入有差异，采用此方案。 |
+| 单独建立 POST 控制器、受理服务和客户端 | 重复鉴权、版本读取和事务结束处理，增加行为分歧，不采用。 |
+
+不引入代理插件、可配置方法处理器注册表、通用验证框架或独立 POST 数据表。现有调用包拥有请求内数据和网络执行，草稿包拥有配置保存与发布，目录包只做公开投影。
+
+### 数据结构
+
+以下类型位于 `InvocationModels`，均为包内值类型。新名称替换原 GET 名称，同一轮迁移全部调用者及测试，不保留转发包装。
+
+| 类型 | 字段与不变量 |
+| --- | --- |
+| `InvocationMethod` | 仅 GET、POST。存储边界先验证方法，再按 GET/QUERY、POST/BODY 校验字段位置。 |
+| `PublishedInvocation` | 替换 `PublishedGet`，增加 `InvocationMethod method`，其余为既有编号、版本、固定目标、不可变字段列表和超时。不改变 `InputField` 的名称、类型与必填结构，位置由已验证的方法决定。 |
+| `InvocationPayload` | 封闭的两种输入 `GetQuery`、`PostJson`，由类型确定来访方法，避免同时携带查询和正文。 |
+| `GetQuery` | 不可变 `List<QueryValue>`，使用现有严格查询解码。 |
+| `PostJson` | 私有原始 UTF-8 `byte[]` 和不可变顶层 `Map<String, JsonToken>`。构造及取字节时防御性复制。仅保留已严格校验的 JSON，`VALUE_NULL` 保留以供字段类型拒绝，数字不解析成 Java 数值。诊断字符串脱敏。 |
+| `AdmittedCall` | 既有内部 Key/用户编号、`PublishedInvocation`、最终目标 URI，增加 `Optional<PostJson> body`。构造时约束 GET 无正文、POST 必有正文，网络层不接收未受理的原始输入。GET 查询已经进入最终 URI，POST 目标没有查询。 |
+| `InvocationProblem` | 保留原错误结构，增加可选的受限 `Allow` 方法集合。只有 405 写该头，取值只能来自入口方法集合或已验证版本，禁止使用调用者原始头。 |
+
+`PostJson` 的字段索引用于按版本检查顶层字段，正文原字节用于网络发送，二者不写数据库。它与 `AdmittedCall` 均不允许自动输出敏感内容。`UpstreamResponse` 保持不变。
+
+### 组件及方法变化
+
+| 组件 | 设计 |
+| --- | --- |
+| `DraftValidation.validateContent` | 方法枚举扩为 GET、POST，保留保存不完整配置的行为。 |
+| `DraftValidation.forPublication` | 按方法选择唯一允许位置，统一处理首次和再次发布。修正只提查询的 `UNSUPPORTED_LOCATION` 文案，保留错误码及位置。 |
+| `DraftSnapshots.content/version` | 继续复用上述配置解码与发布校验，使初始、工作、冻结来源及历史回执都能读取 POST。无需新的快照解码器。 |
+| `ApiCatalogService.detail` | 先校验方法，包含空字段情况，再按该方法校验每行位置、名称、五种类型、必填布尔值、唯一性及现有字段上限。严格检查存储 JSON 和行结构；不默认 QUERY、不跳过坏行。只扩大原白名单内的枚举。 |
+| `ApiKeyHeaderFilter.doFilterInternal` | 入口方法只开放 GET、POST，其他方法先返回固定 405，继续复用唯一 Bearer Key 格式检查。 |
+| `ApiInvocationController.invoke` | 路径、Accept 后按方法构造 `GetQuery` 或读取有界 POST 并构造 `PostJson`，再调用唯一 `admit` 和 `execute`。现有后备映射不变。 |
+| `InvocationJson.readPost(byte[])` | POST 专用有界严格解析器。严格 UTF-8 解码后，用 token 流完整扫描根对象，记录顶层名称与首 token，递归检查重复及尾随。不创建数值树或重序列化正文。 |
+| `InvocationInput.validatePost(PublishedInvocation, PostJson)` | 纯字段校验，先未知字段，再按发布顺序汇总 REQUIRED、INVALID_TYPE。不解释字符串内容，不增加嵌套模式。现有 GET 校验与编码只改快照参数类型。 |
+| `InvocationAdmission.admit(KeyDigest, UUID, InvocationPayload)` | 沿用现有短事务和锁序。锁内完整解码在线版本，再比较方法并校验对应输入，构造最终目标及正文。正常结束后才返回已受理对象或预备拒绝。 |
+| `UpstreamClient.execute`、`read` | 从绑定方法构造 `HttpGet` 或 `HttpPost`，共同使用 `HttpUriRequestBase`。POST 附原字节实体，固定 JSON Content-Type，保留 raw path；不接收任意头或重算配置。原总截止时间、取消、无重试及响应规则共用。 |
+| `InvocationProblem.write` | 写出确定的 Allow，不再硬编码 GET。扩展固定 413、415 错误，沿用请求编号、no-store、来源头和错误日志策略。 |
+
+POST 解析器采用契约规定的 256 KiB、64 层边界，数字、字符串和名称长度上限与正文一致。不得修改现有 GET 和上游响应使用的解析器限制。传输与词法检查在 HTTP 边界完成，数据库快照完整性在存储边界检查，字段语义在受理时检查一次。
+
+### 请求与事务时序
+
+```mermaid
+sequenceDiagram
+    actor User as HTTP 调用者
+    participant Edge as 调用安全链与控制器
+    participant Admit as InvocationAdmission
+    participant DB as PostgreSQL
+    participant Client as UpstreamClient
+    participant Upstream as 模拟上游
+    User->>Edge: POST 调用路径、Bearer Key、JSON
+    Edge->>Edge: 方法、Key 格式、路径、Accept、传输与严格 JSON
+    Edge->>Admit: 摘要、apiId、PostJson
+    Admit->>DB: 开启原短事务并取得管理锁
+    Admit->>DB: 复核 Key 与 enabled，读取当前在线版本
+    Admit->>Admit: 完整解码，再比较方法、校验 BODY 字段
+    alt 预备拒绝
+        Admit->>DB: 正常结束事务并释放锁
+        Admit-->>Edge: 401、404、405 或输入拒绝
+        Edge-->>User: 平台错误，无受理版本头
+    else 输入合法
+        Admit->>DB: 正常结束事务并释放锁
+        Admit-->>Edge: 绑定版本的 AdmittedCall
+        Edge->>Client: execute，网络等待不持锁
+        Client->>Upstream: 一次 POST，原 JSON 字节，无平台 Key
+        Upstream-->>Client: 201 与 JSON
+        Client->>Client: 截止时间内检查完整响应
+        Client-->>Edge: 原状态与字节
+        Edge-->>User: 201、JSON、来源与受理版本头
+    end
+```
+
+任一路径的存储解码或事务结束失败，改为 `503 INVOCATION_READ_FAILED` 且零上游，不交付回调内的预备对象。POST 不写业务表，但仍须确认受理事务正常结束。版本方法不匹配属于预备拒绝，不能抛入受理外层后被错误改成读取失败。
+
+发布、禁用、撤销、下架和归档仍与受理使用同一把既有事务锁。输入必须在该版本下通过校验，不能在事务外另读最新方法。GET V1 受理后发布 POST V2，原 GET 按 V1 完成；新调用以 V2 为准，旧 GET 方法被拒绝。此行为不取消原请求，也不向旧版本回落。
+
+### 验收数据与推进顺序
+
+| 数据或同步点 | 断言与依据 |
+| --- | --- |
+| 独立管理员、Alice 和 Alice 的 Key，POST `/orders`；原 GET 对照 API | 通过真实管理 HTTP 保存、发布并读目录，再用无会话 HTTP 客户端调用。收到上游 `201`、同一 JSON 与正确来源和版本头；上游方法、目标、字节、次数及无平台 Key 均可核对。P-A1、P-A3。 |
+| 初始及工作来源保存 POST/QUERY | 保存与独立读回成功；发布定位到错误行并报 `422 DRAFT_NOT_PUBLISHABLE`，不形成新版本。将位置改为 BODY、保存并按新修订发布后成功；原 GET 对照不变。P-A1、P-A6。 |
+| `sku:STRING`、`quantity:NUMBER`、`gift:BOOLEAN`、`tags:ARRAY`、`attributes:OBJECT`，另有 `inputFields:[]` 的 POST | 覆盖必填、可选省略、五种类型、显式 null、嵌套 null、未知字段、转义重名、嵌套重复、尾随值、根类型、空正文和 `{}`。所有拒绝均为零上游。P-A2。 |
+| 含 `9007199254740993`、长小数、`1e400`、Unicode、空白、转义的原正文 | token 校验不取浮点数，模拟上游核对原字节及 JSON 类型。长度在正文范围内，不能因数字精度或解析器默认数字长度额外拒绝。P-A3。 |
+| 256 KiB 与上限加一、缺省及错误媒体类型、非 UTF-8、压缩、分块、64 与 65 层 | 覆盖 HTTP 技术边界及稳定 400、413、415；实际计数而非仅 Content-Length，零上游。P-A2。 |
+| GET 调 POST、POST 调 GET、HEAD/OPTIONS；无效 Key、不存在/下架/归档 API、坏快照、事务结束故障 | 核对错误优先级、Allow、受理版本头省略和零上游。格式合法但撤销 Key 不泄露方法，坏快照仍为读取故障。P-A2、P-A5。 |
+| 201/422/500 JSON、204、重定向、HTML、连接失败、暂停首字节或滴流、上游已收正文后断连 | 原响应及错误边界不变，至多一次上游请求，超时或断连不重发 POST。P-A4。 |
+| 发布双写后暂停；暂停已受理的 POST 上游，再下架、归档或撤销 | 用现有数据库同步点与实际锁等待证明提交后才可调用，回滚仍不可调用；已受理调用按原版本结束，管理事务不等上游。P-A5。 |
+| 已受理 GET V1 暂停，发布 POST V2，再读目录并用新 POST 调用 | 原 GET 返回 V1，新调用返回 V2，错误方法拒绝；保留既有受理版本绑定。仅测试显式开启再次发布，默认设置不变。P-A5、P-A6。 |
+| 真实 V13 样本、V14 升级及重启 | 保留旧 GET、草稿、修订、Key、Cookie、来源回执及归档；新 POST 可保存、发布、读取和调用。正文不持久化。P-A6 及迁移验收。 |
+
+推进顺序如下，每步结束均须有可复验结果。
+
+1. 在既有真实 HTTP 夹具中增加首条 P-A1 契约，确认当前应用在 POST 配置保存处失败。断言必须覆盖最终上游交互，不能只测保存接受 POST。
+2. 新增 V14 并扩展配置保存、发布及目录读取，复验 GET 与 POST 的快照和公开投影。随后扩展输入值类型、受理及共享上游客户端，使首条契约通过。
+3. 补齐上表失败、方法、精度、无重试和提交先后测试，复用现有同步点和计数上游。再执行完整后端构建、实际 V13 升级重启验收及生成脱敏 POST REST Docs。
+
+现有夹具入口为 `ApiInvocationApiTests`、`ApiInvocationBoundaryTests`、`InvocationTestFaults`、`InvocationDocumentation` 及打包升级测试。测试专用同步点、代理和样本继续留在后端测试范围，不要求正式前端采用自用客户端。当前尚无 POST 测试结果，设计不构成实现或部署验收。

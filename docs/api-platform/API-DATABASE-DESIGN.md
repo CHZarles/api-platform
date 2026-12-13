@@ -245,3 +245,21 @@ WHERE api_id = ? AND status = 'UNPUBLISHED' AND current_version_number = ?
 先在隔离库验证空库安装和 V12 升级。比较迁移前后业务行及原迁移校验和，验证三种合法状态和非法值拒绝。在替换约束中途注入失败，确认事务回滚后旧约束仍有效且无成功 V13 记录。修正后重试升级。
 
 升级时排空请求并停旧实例。遇到 `ARCHIVED` 时，V12 的管理查询会误报 `PUBLISHED`，工作草稿服务会在读取状态枚举时失败，无法执行保存。禁止新旧实例混写或让旧程序接管已归档数据。确认管理客户端满足[兼容条件](API-HTTP-API.md#api-归档契约)后再开放归档。数据库升级本身不归档任何 API。
+
+## V14 POST 方法设计（计划）
+
+Issue #6 的 POST 切片需要新增 `V14__allow_post_api_method.sql`，尚未编写或执行。V1 至 V13 原文不变。
+
+| 对象 | 变化 |
+| --- | --- |
+| `api_draft.method` | 保留 `varchar(8)`、可空，CHECK 从仅 GET 扩为 `method IN ('GET', 'POST')`。覆盖初始和工作来源，空值继续表示草稿未填。 |
+| `api_config_version.method` | 保留 `varchar(8) NOT NULL`，CHECK 扩为相同值域。历史 GET 版本不更新。 |
+| `input_fields_json` | 沿用现有有序描述数组和四成员行，POST 发布写 BODY；GET 写 QUERY。无需新列、表、索引或请求体存储。 |
+
+V6、V8 未给方法 CHECK 显式命名。迁移在同一 Flyway 事务中，从 `pg_constraint` 按所属表、仅涉及 `method` 列、原 GET 值域核实唯一约束，再分别替换为 `ck_api_draft_method`、`ck_api_config_version_method`。不能按名称猜测或匹配其他 CHECK，找不到或不唯一时终止。
+
+只改这两项约束，不重写业务行、来源关系、修订、版本、当前指针、生命周期状态、Key 或会话。字段位置适配仍由发布及存储读取边界检查，不增加重复的 JSON 数据库模式。
+
+升级验收须覆盖空库安装、真实 V13 JAR 写入旧样本后停机升级、两约束替换中途失败的事务回滚、重启和旧数据逐项比较。迁移失败不能留下半个新约束或成功 V14 记录。修复后可重新升级。
+
+升级时排空请求及管理事务并停旧实例，不能让只识别 GET 的 V13 程序与 POST 新数据混服。升级先验证已有 GET 及来源读取，再通过新管理客户端配置 POST；数据库升级本身不转换现有 API。客户端仅需遵循[新增契约](API-HTTP-API.md#post-配置与目录扩展计划)，不需要了解内部类或迁移 SQL。再次发布开关保持既有默认值。

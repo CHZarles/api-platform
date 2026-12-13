@@ -1,6 +1,6 @@
 # API 调用 HTTP 接口
 
-本页定义已实现的固定路径、无上游认证 GET 调用，依据[首次 GET 调用需求](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)。现有网页、账号、草稿与 Key 管理端点不改变认证方式。验证与部署状态见[开发日志](../../CHANGELOG.md)。
+本页定义已实现的固定路径、无上游认证 GET 调用，依据[首次 GET 调用需求](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)。POST 处于[详细设计阶段](#post-json-调用契约计划)，尚未实现。现有网页、账号、草稿与 Key 管理端点不改变认证方式。验证与部署状态见[开发日志](../../CHANGELOG.md)。
 
 ## 入口与凭证
 
@@ -75,6 +75,58 @@
 [归档](API-HTTP-API.md#api-归档契约)沿用下架后的全部调用行为。归档不会改变已受理调用的版本、响应或上游请求次数，也不向调用者暴露归档状态。
 
 请求格式、凭证及前置检查沿用上述顺序。合法请求持有效 Key，若 API 在受理前已下架，使用与编号不存在完全相同的 `404 INVOCATION_API_NOT_FOUND` 消息及错误结构。来源头为 `platform`，省略 `X-API-ID` 与 `X-API-Version`，上游请求数不增加。数据库或事务故障仍为 `503 INVOCATION_READ_FAILED`。下架先后由[受理事务与下架](INVOCATION-IMPLEMENTATION.md#受理与下架的时序计划)决定。已受理调用仍返回实际结果和原绑定版本头。
+
+## POST JSON 调用契约（计划）
+
+本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)，尚未实现。实现后调用入口允许 GET 和 POST，GET 输入规则不变。POST 使用 `POST /api/invoke/{apiId}`，固定路径、NONE 上游认证，凭证、会话隔离、Accept、响应来源、版本头及上游响应规则沿用本页。
+
+以下是设计示例，不是已执行的 REST Docs。假设该 API 已发布 POST 配置，定义必填 `sku:STRING`、`quantity:NUMBER`。
+
+```http
+POST /api/invoke/7f86a16c-4598-48bc-9762-28ec7fbd80e8 HTTP/1.1
+Authorization: Bearer <完整 Key>
+Content-Type: application/json
+
+{"sku":"A-100","quantity":2}
+```
+
+上游返回 `201` 和 `{"orderId":"O-100"}` 时，平台返回相同状态与正文，附带 `X-API-Response-Source: upstream`、`X-API-ID` 和本次绑定的 `X-API-Version`。响应头的其他约束见[返回与错误归属](#返回与错误归属)。
+
+### POST 正文
+
+- 不接受非空查询串。正文必须存在，且为 UTF-8 的单个严格 JSON 对象。拒绝数组、标量、根 `null`、重复成员、尾随值及畸形 JSON。无输入字段时提交 `{}`，仅可选字段时也可提交 `{}`。
+- 必须提供一个有效的 `Content-Type`，仅接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。`Content-Encoding` 缺省或为 `identity`，不接受压缩正文。平台给上游设置 `Content-Type: application/json`，不转发调用者的该头或其他任意头。
+- 正文最多 256 KiB，按实际读取字节计。读取至上限加一即拒绝，不信任 Content-Length，也不绕过分块传输。JSON 容器最多嵌套 64 层，根对象计一层；数字、名称和字符串长度不得受比正文上限更小的隐含解析器限制。
+- 字段名解码后精确匹配发布定义，区分大小写，不去除空白。未知顶层字段属于请求格式错误。重复检测覆盖嵌套对象，也覆盖转义后相同的名称。
+- STRING 接受 JSON 字符串，包括 `""` 和 `"null"`；NUMBER 接受 JSON 数字，不接受数字字符串；BOOLEAN 接受 `true`、`false`；ARRAY、OBJECT 分别接受对应容器。已定义字段显式 `null` 属于类型错误。可选字段省略时不补值。
+- 对象和数组内部只要求合法严格 JSON，不逐层执行顶层字段白名单或基本类型模式。嵌套合法 `null` 可以保留。
+- 校验后转发原始 UTF-8 正文字节，保留大整数、小数写法、空白、成员顺序和转义。不会因解析而改变值，不将正文或其索引写入日志、错误或持久化记录。此实现选择比需求中的 JSON 值等价要求更严格。
+
+### 方法与错误顺序
+
+方法来自当前受理版本，调用者的方法必须与之相同。GET 调用 POST 配置或 POST 调用 GET 配置，返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，`Allow` 为该版本的单个方法。HEAD、OPTIONS 及其他未开放方法在凭证解析前拒绝，`Allow: GET, POST`，不能经 MVC 隐式 HEAD 触发执行。
+
+执行顺序如下，所有拒绝都不请求上游。
+
+1. 检查入口方法是否属于 GET、POST，再解析唯一 Key 头及凭证格式。
+2. 检查规范路径和 Accept。GET 沿用原查询解码和空正文检查；POST 依次检查无非空查询串、媒体类型与编码、实际字节上限、严格 UTF-8 及 JSON 结构。
+3. 进入原受理短事务。锁内复核 Key 和启用账号，读取在线版本并完整校验存储配置。不存在或已下架、归档仍返回原 404；快照或事务故障仍返回原 503。
+4. 比较请求方法与版本方法，再按该版本的字段校验输入。事务正常结束后才返回拒绝或已受理快照。事务结束异常优先于预备的 405、422 或成功，返回读取失败。
+5. 已受理快照交给上游客户端。只执行一次对应方法，原始 POST 正文在同一总截止时间内发送并读取完整响应。
+
+格式正确但凭证已撤销时，锁内先返回 `401 API_KEY_INVALID`，不泄露配置的方法。POST 格式故障发生在资格查询前，可能先返回格式错误；这与 GET 的前置格式检查一致。方法匹配失败不算受理成功，不返回 `X-API-ID`、`X-API-Version`。
+
+| 新增或扩展结果 | 含义 |
+| --- | --- |
+| `415 INVOCATION_UNSUPPORTED_MEDIA_TYPE` | POST 媒体类型、charset 或 Content-Encoding 不支持。 |
+| `413 INVOCATION_BODY_TOO_LARGE` | POST 实际正文超过 262144 字节。 |
+| `400 INVALID_INVOCATION_REQUEST` | 扩展覆盖 POST 非空查询、空正文、错误根类型、无效 UTF-8、严格 JSON 错误、超深或未知顶层字段。 |
+| `422 INVOCATION_INPUT_INVALID` | 已定义字段缺失或类型错误。`errors` 仍只引用公开字段名和 `REQUIRED`、`INVALID_TYPE`，不回显值。 |
+| `405 INVOCATION_METHOD_NOT_ALLOWED` | 扩展为入口方法未开放或当前版本方法不匹配，`Allow` 按上述规则产生。 |
+
+其他错误、消息、来源头和版本头沿用现行契约。JSON 结构检查先于字段语义检查，未知字段先于已定义字段的缺失或类型汇总。POST 超时或连接中断不证明上游没有执行，调用者主动重发属于新的业务请求。平台不自动重试，不新增幂等或结果查询接口。
+
+GET API 的现有 GET 行为不变；对 GET API 发 POST 将经过 POST 格式与 Key 校验后返回版本方法 405，属于新增 POST 支持造成的错误顺序变化。旧调用方如发送错误方法，应按 HTTP 状态及 `Allow` 处理，不能依赖旧 `Allow: GET` 判定整个平台只支持 GET。
 
 ## 目录接入
 
