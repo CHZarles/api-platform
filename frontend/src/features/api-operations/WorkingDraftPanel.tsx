@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { Token } from '../../auth'
+import { AuthError, type Token } from '../../auth'
 import { Button, Callout, Card } from '../../components/ui'
 import { WorkingDraftEditor } from './WorkingDraftEditor'
 import { hasValidCsrfToken } from './api'
