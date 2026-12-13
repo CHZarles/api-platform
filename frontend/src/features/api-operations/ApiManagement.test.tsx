@@ -146,7 +146,8 @@ test('verified historical receipt links to independent current state, never read
 
 
 test('unpublish is available only for published APIs and requires explicit confirmation', async () => {
-  const fetchMock = setup(hash, 'ADMIN')
+  const fetchMock = setup(hash, 'ADMIN', url => url === path + '/unpublish'
+    ? response({ ...current, status: 'UNPUBLISHED' }) : response(current))
   await screen.findByText('V2', { exact: true })
   expect(screen.getByRole('button', { name: '下架 API' })).toBeTruthy()
   expect(fetchMock.mock.calls.some(([url]) => url === path + '/unpublish')).toBe(false)
@@ -164,9 +165,10 @@ test('unpublish is available only for published APIs and requires explicit confi
 })
 
 test('unknown write result reconciles with GET only and never repeats POST', async () => {
+  let reads = 0
   const fetchMock = setup(hash, 'ADMIN', url => {
     if (url === path + '/unpublish') throw new Error('network lost after commit')
-    if (url === path) return response({ ...current, status: 'UNPUBLISHED' })
+    if (url === path) return response(++reads === 1 ? current : { ...current, status: 'UNPUBLISHED' })
     throw new Error('unexpected request')
   })
   await screen.findByText('V2', { exact: true })
@@ -281,9 +283,10 @@ test('archived APIs remain readable but never offer unpublish', async () => {
 })
 
 test('archived status discovered after an unknown unpublish result is not shown as still published', async () => {
+  let reads = 0
   const fetchMock = setup(hash, 'ADMIN', url => {
     if (url === path + '/unpublish') throw new Error('connection lost')
-    if (url === path) return response({ ...current, status: 'ARCHIVED' })
+    if (url === path) return response(++reads === 1 ? current : { ...current, status: 'ARCHIVED' })
     throw new Error('unexpected request')
   })
   await screen.findByText('V2', { exact: true })
@@ -294,4 +297,42 @@ test('archived status discovered after an unknown unpublish result is not shown 
   expect(screen.getByText('已归档', { exact: true })).toBeTruthy()
   expect(screen.queryByText('当前状态仍为提供中。')).toBeNull()
   expect(fetchMock.mock.calls.filter(([url]) => url === path + '/unpublish')).toHaveLength(1)
+})
+
+
+test('409 API_ARCHIVED response reconciles through GET and never retries unpublish', async () => {
+  const fetchMock = setup(hash, 'ADMIN', url => url === path + '/unpublish'
+    ? rejection(409, 'API_ARCHIVED') : response({ ...current, status: 'ARCHIVED' }))
+  await screen.findByText('V2', { exact: true })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '下架 API' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认下架 API' }))
+  await screen.findByText('当前状态已核对为已归档。')
+  expect(fetchMock.mock.calls.filter(([url]) => url === path + '/unpublish')).toHaveLength(1)
+  expect(fetchMock.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
+  expect(screen.queryByRole('button', { name: '下架 API' })).toBeNull()
+})
+
+test('CSRF unavailable disables the destructive action until a token is available', async () => {
+  setup(hash, 'ADMIN', () => response(current), Response.json({}))
+  await screen.findByText('V2', { exact: true })
+  expect(screen.getByRole('button', { name: '下架 API' })).toBeDisabled()
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+
+test('503 API_UNPUBLISH_OUTCOME_UNKNOWN performs GET-only reconciliation', async () => {
+  let reads = 0
+  const fetchMock = setup(hash, 'ADMIN', url => {
+    if (url === path + '/unpublish') return rejection(503, 'API_UNPUBLISH_OUTCOME_UNKNOWN')
+    if (url === path) return response(++reads === 1 ? current : { ...current, status: 'UNPUBLISHED' })
+    throw new Error('unexpected request')
+  })
+  await screen.findByText('V2', { exact: true })
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: '下架 API' }))
+  await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: '确认下架 API' }))
+  await screen.findByText('当前状态已核对为已下架。')
+  expect(fetchMock.mock.calls.filter(([url]) => url === path + '/unpublish')).toHaveLength(1)
+  expect(fetchMock.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
 })

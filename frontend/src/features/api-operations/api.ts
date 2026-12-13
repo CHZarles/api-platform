@@ -61,6 +61,7 @@ const writeRejections: readonly (readonly [number, string, string])[] = [
   [409, 'API_ARCHIVED', '此 API 已归档。'],
   [503, 'SESSION_READ_FAILED', '暂时无法读取登录状态。'],
   [503, 'ACCOUNT_STATUS_READ_FAILED', '暂时无法读取账号状态。'],
+  [503, 'ADMIN_API_READ_FAILED', '暂时无法读取 API 当前状态。'],
   [503, 'API_UNPUBLISH_FAILED', '服务端已确认本次下架未完成。'],
   [503, 'API_UNPUBLISH_OUTCOME_UNKNOWN', '暂时无法确认下架结果。'],
 ]

@@ -1,11 +1,24 @@
 import { expect, request, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
+
+test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
 test('admin explicitly unpublishes API from management detail and ordinary catalog hides it', async ({ page, browser }) => {
   const username = process.env.E2E_ADMIN_USERNAME, password = process.env.E2E_ADMIN_PASSWORD
   if (!username || !password) throw new Error('Missing isolated E2E admin configuration')
   const admin = await request.newContext({ baseURL: 'http://127.0.0.1:4173' })
   const reader = await browser.newContext({ baseURL: 'http://127.0.0.1:4173' })
+  let secret = ''
+  let upstreamCalls = 0
+  const upstream = createServer((_incoming, outgoing) => {
+    upstreamCalls += 1
+    outgoing.setHeader('Content-Type', 'application/json')
+    outgoing.end('{\"accepted\":true}')
+  })
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const upstreamAddress = upstream.address()
+  if (!upstreamAddress || typeof upstreamAddress === 'string') throw new Error('Missing isolated upstream address')
   try {
     const loginToken = await (await admin.get('/api/auth/csrf')).json()
     expect((await admin.post('/api/auth/login', { headers: { [loginToken.headerName]: loginToken.token }, form: { username, password } })).status()).toBe(200)
@@ -13,7 +26,7 @@ test('admin explicitly unpublishes API from management detail and ordinary catal
     const headers = { [csrf.headerName]: csrf.token }
     const id = randomUUID()
     expect((await admin.post('/api/admin/api-drafts', { headers, data: {
-      id, name: '下架验收-' + randomUUID(), method: 'GET', upstreamBaseUrl: 'http://127.0.0.1:9',
+      id, name: '下架验收-' + randomUUID(), method: 'GET', upstreamBaseUrl: 'http://127.0.0.1:' + upstreamAddress.port,
       upstreamPath: '/unpublish', upstreamAuth: 'NONE', inputFields: [],
     } })).status()).toBe(201)
     const publication = await admin.post('/api/admin/api-drafts/' + id + '/publication', { headers, data: { revision: 0 } })
@@ -57,8 +70,35 @@ test('admin explicitly unpublishes API from management detail and ordinary catal
     const hidden = await reader.request.get('/api/catalog/' + apiId)
     expect(hidden.status()).toBe(404)
     expect((await hidden.json()).code).toBe('CATALOG_API_NOT_FOUND')
+    const keyCsrf = await (await reader.request.get('/api/auth/csrf')).json()
+    const keyId = randomUUID()
+    const createdKey = await reader.request.post('/api/keys', {
+      headers: { [keyCsrf.headerName]: keyCsrf.token }, data: { id: keyId },
+    })
+    expect(createdKey.status()).toBe(201)
+    const keyResult = await createdKey.json()
+    expect(keyResult.key.id).toBe(keyId)
+    expect(keyResult.secret).toMatch(/^apk_[A-Za-z0-9_-]{43}$/)
+    secret = keyResult.secret
+    const beforeUnpublish = await reader.request.get('/api/invoke/' + apiId, {
+      headers: { Authorization: 'Bearer ' + secret },
+    })
+    expect(beforeUnpublish.status()).toBe(200)
+    expect(beforeUnpublish.headers()['x-api-response-source']).toBe('upstream')
+    expect(upstreamCalls).toBe(1)
+    const afterUnpublish = await reader.request.get('/api/invoke/' + apiId, {
+      headers: { Authorization: 'Bearer ' + secret },
+    })
+    expect(afterUnpublish.status()).toBe(404)
+    expect((await afterUnpublish.json()).code).toBe('INVOCATION_API_NOT_FOUND')
+    expect(afterUnpublish.headers()['x-api-response-source']).toBe('platform')
+    expect(afterUnpublish.headers()['x-api-id']).toBeUndefined()
+    expect(afterUnpublish.headers()['x-api-version']).toBeUndefined()
+    expect(upstreamCalls).toBe(1)
   } finally {
     await reader.close()
+    secret = ''
     await admin.dispose()
+    await new Promise<void>(resolve => upstream.close(() => resolve()))
   }
 })
