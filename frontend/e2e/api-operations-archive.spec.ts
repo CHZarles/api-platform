@@ -74,8 +74,8 @@ test('admin explicitly archives an unpublished API while identity, history and i
     expect(typeof keyResult.secret === 'string' && /^apk_[A-Za-z0-9_-]{43}$/.test(keyResult.secret)).toBe(true)
     secret = keyResult.secret
     const beforeArchive = await invokeWithSecret(apiId, secret)
-    expect(beforeArchive.status()).toBe(200)
-    expect(beforeArchive.headers()['x-api-response-source']).toBe('upstream')
+    expect(beforeArchive.status).toBe(200)
+    expect(beforeArchive.headers.get('x-api-response-source')).toBe('upstream')
     expect(upstreamCalls).toBe(1)
 
     const unpublish = await admin.post(apiPath + '/unpublish', { headers })
@@ -124,11 +124,11 @@ test('admin explicitly archives an unpublished API while identity, history and i
     expect(hidden.status()).toBe(404)
     expect((await hidden.json()).code).toBe('CATALOG_API_NOT_FOUND')
     const afterArchive = await invokeWithSecret(apiId, secret)
-    expect(afterArchive.status()).toBe(404)
+    expect(afterArchive.status).toBe(404)
     expect((await afterArchive.json()).code).toBe('INVOCATION_API_NOT_FOUND')
-    expect(afterArchive.headers()['x-api-response-source']).toBe('platform')
-    expect(afterArchive.headers()['x-api-id']).toBeUndefined()
-    expect(afterArchive.headers()['x-api-version']).toBeUndefined()
+    expect(afterArchive.headers.get('x-api-response-source')).toBe('platform')
+    expect(afterArchive.headers.get('x-api-id')).toBeNull()
+    expect(afterArchive.headers.get('x-api-version')).toBeNull()
     expect(upstreamCalls).toBe(1)
   } finally {
     await reader.close()
