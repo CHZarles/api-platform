@@ -1,0 +1,97 @@
+# Temporary isolated FE-022/023 real-service verification. Never merge this workflow.
+name: FE-022 API unpublish real-service
+'on':
+  push:
+    branches:
+    - frontend/verify/api-unpublish
+permissions:
+  contents: read
+jobs:
+  real-service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+    - name: Checkout exact accepted candidate
+      uses: actions/checkout@v4
+      with:
+        ref: 6c53e060d7b73a46e55846f4ce70e73f5da625ad
+        persist-credentials: false
+    - uses: actions/setup-node@v4
+      with:
+        node-version-file: frontend/.nvmrc
+        cache: npm
+        cache-dependency-path: frontend/package-lock.json
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Start isolated PostgreSQL 16
+      env:
+        DB_PASSWORD: temporary-fe022-verification-only
+      run: |
+        docker run --name fe022-unpublish-db -d -p 127.0.0.1:15432:5432 \
+          -e POSTGRES_DB=identity -e POSTGRES_USER=identity -e POSTGRES_PASSWORD="$DB_PASSWORD" postgres:16-alpine
+        for attempt in $(seq 1 60); do
+          if docker exec fe022-unpublish-db pg_isready -U identity -d identity >/dev/null 2>&1; then break; fi
+          sleep 2
+        done
+        docker exec fe022-unpublish-db pg_isready -U identity -d identity
+        echo "DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/identity" >> "$GITHUB_ENV"
+        echo "DATABASE_USERNAME=identity" >> "$GITHUB_ENV"
+        echo "DATABASE_PASSWORD=$DB_PASSWORD" >> "$GITHUB_ENV"
+    - name: Configure isolated admin and frontend proxy
+      run: |
+        password=$(openssl rand -hex 24)
+        echo "::add-mask::$password"
+        {
+          echo "BOOTSTRAP_ADMIN_USERNAME=admin"
+          echo "BOOTSTRAP_ADMIN_PASSWORD=$password"
+          echo "E2E_ADMIN_USERNAME=admin"
+          echo "E2E_ADMIN_PASSWORD=$password"
+          echo "SESSION_COOKIE_SECURE=false"
+          echo "API_PROXY_TARGET=http://127.0.0.1:18080"
+        } >> "$GITHUB_ENV"
+    - name: Install frontend and Chromium
+      working-directory: frontend
+      run: |
+        npm ci
+        npx --no-install playwright install --with-deps chromium
+    - name: Start backend from exact candidate
+      working-directory: backend
+      run: |
+        prepared=0
+        for attempt in $(seq 1 4); do
+          if timeout 90s ./mvnw --batch-mode --version > "$RUNNER_TEMP/maven.log" 2>&1; then prepared=1; break; fi
+          sleep 3
+        done
+        test "$prepared" = 1
+        setsid ./mvnw --batch-mode spring-boot:run -Dspring-boot.run.arguments='--server.port=18080 --server.address=127.0.0.1' > "$RUNNER_TEMP/backend.log" 2>&1 &
+        echo "$!" > "$RUNNER_TEMP/backend.pid"
+        ready=0
+        for attempt in $(seq 1 180); do
+          if curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null 2>&1; then ready=1; break; fi
+          if ! kill -0 "$(cat "$RUNNER_TEMP/backend.pid")" 2>/dev/null; then cat "$RUNNER_TEMP/backend.log"; exit 1; fi
+          sleep 3
+        done
+        test "$ready" = 1
+    - name: Run only FE-022 real browser unpublish scenario
+      working-directory: frontend
+      run: npm run test:e2e -- --config=playwright.config.ts e2e/api-operations-unpublish.spec.ts --workers=1 --retries=0 --trace=off --reporter=line
+    - name: Verify checkout stayed at the exact product tree
+      if: always()
+      run: |
+        test "$(git rev-parse HEAD)" = "6c53e060d7b73a46e55846f4ce70e73f5da625ad"
+        test "$(git rev-parse HEAD^{tree})" = "6c53e060d7b73a46e55846f4ce70e73f5da625ad"
+        test "$(git hash-object frontend/package.json)" = "$(git rev-parse HEAD:frontend/package.json)"
+        test "$(git hash-object frontend/package-lock.json)" = "$(git rev-parse HEAD:frontend/package-lock.json)"
+        git diff --exit-code HEAD
+        git diff --cached --exit-code
+    - name: Stop isolated backend and database
+      if: always()
+      run: |
+        if test -f "$RUNNER_TEMP/backend.pid"; then
+          pid=$(cat "$RUNNER_TEMP/backend.pid")
+          kill -TERM -- "-$pid" 2>/dev/null || true
+        fi
+        docker rm -f fe022-unpublish-db >/dev/null 2>&1 || true
+        for port in 15432 18080 4173; do test -z "$(ss -H -ltn "sport = :$port")"; done
