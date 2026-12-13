@@ -84,6 +84,7 @@ test('admin explicitly unpublishes API from management detail and ordinary catal
     expect(current.status()).toBe(200)
     expect((await current.json()).status).toBe('UNPUBLISHED')
 
+    await catalog.reload()
     await expect(catalog.getByRole('region', { name: 'API 目录' }).getByText(apiId, { exact: true })).toHaveCount(0)
     const hidden = await reader.request.get('/api/catalog/' + apiId)
     expect(hidden.status()).toBe(404)
