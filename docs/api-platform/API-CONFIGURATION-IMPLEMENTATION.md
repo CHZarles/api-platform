@@ -10,7 +10,7 @@
 <a id="记录与编号选择"></a>
 ## 数据与编号
 
-`api_draft` 保存原始配置，字段定义编码为有序 JSON 文本，两个示例保留源文本。内部修订控制整体修改。`api_config_version` 保存不可变生效快照，来源唯一约束保证同一来源只有一个版本。V11 的 `platform_api` 持有稳定编号、当前版本指针及唯一生命周期状态；Issue #43 实现分支追加 V12 的永久来源归属和活动槽，独立端点负责工作来源与后续版本。原初始来源仍只形成一个新 API 和 V1。
+`api_draft` 保存原始配置，字段定义编码为有序 JSON 文本，两个示例保留源文本。内部修订控制整体修改。`api_config_version` 保存不可变生效快照，来源唯一约束保证同一来源只有一个版本。V11 的 `platform_api` 持有稳定编号、当前版本指针及唯一生命周期状态；已合入的 #44 追加 V12 的永久来源归属和活动槽，独立端点负责工作来源与后续版本。原初始来源仍只形成一个新 API 和 V1。
 
 浏览器用 `crypto.randomUUID()` 分配创建编号。发送前先保留该编号的核对地址，回执丢失后可直接读取，不需要另存操作号，也不依赖名称定位。服务端只插入该编号，不使用 JPA `merge` 覆盖已有记录。
 
@@ -344,6 +344,8 @@ sequenceDiagram
 <a id="管理员下架计划"></a>
 ## 管理员下架
 
+已归档 API 的下架拒绝和只读行为见[管理员归档](#管理员归档)。
+
 管理端按 `apiId` 执行命令和核对结果。沿用现有 `platform.api.draft` 包及事务设施。状态的存储和目录谓词见[下架记录与可见性](API-DATABASE-DESIGN.md#下架记录与可见性计划)，字段和错误见[管理接口](API-HTTP-API.md#api-下架与状态读取计划)。
 
 | 类型或方法 | 职责 |
@@ -394,7 +396,7 @@ sequenceDiagram
 | D-A4 · `admissionAndUnpublishSerializeAtTheManagementLock` | 分别暂停下架 UPDATE 后和受理提交前，确认竞争事务真实等锁。下架先提交时上游零请求；受理先结束时按原绑定版本完成一次调用。 |
 | D-A5 · `unpublishCompletesWhileAnAdmittedUpstreamResponseIsPaused` | 上游已接收请求并暂停响应时，下架及状态 GET 仍完成，新调用拒绝。释放后原调用透传 `409`、原 JSON 和原版本头，上游总计一次。 |
 | D-A6 · `concurrentUnpublishIsIdempotentAndRechecksTheWaitingAdministrator` | 两名管理员并发及重复下架返回同一对象，数据库仅一行。重复命令在取锁前失权仍被拒绝。 |
-| D-A7 · `oldOrRestrictedAdministratorIdentitiesCannotUnpublish` 及主流程、故障用例 | 覆盖匿名、普通用户、撤权及禁用旧会话、待改密管理员、缺失或错误形式 CSRF、非法请求和无目标编号。仅有草稿的编号仍未发布。 |
+| D-A7 · `oldOrRestrictedAdministratorIdentitiesCannotChangeLifecycle` 及主流程、故障用例 | 覆盖匿名、普通用户、撤权及禁用旧会话、待改密管理员、缺失或错误形式 CSRF、非法请求和无目标编号。仅有草稿的编号仍未发布。 |
 | D-A8 · `rollbackAndUnknownCommitRequireReadingCurrentState`、`readsCommittedStateAfterLosingTheHttpReceipt` | 真实 UPDATE 后故障回滚保留原状态。提交确认异常和客户端丢失回执后只 GET 核对；管理读取故障返回读取失败，不推断状态。 |
 
 升级入口为 [LegacySessionCompatibilityTests](../../backend/src/test/java/platform/identity/LegacySessionCompatibilityTests.java) 的独立方法 `v9ApiAndKeySurviveUnpublicationMigrationAndRestart`，固定 V9 基线 `f458abff943c718d59ea2bb20a358a74aec0340f`。它构建真实旧应用，通过 HTTP 建立管理员和 Alice 会话、Key、已发布 API A/B 及未发布草稿 C，保存快照和目录回执并调用 A。停止旧应用后，在同一测试库启动新应用执行后续迁移（当前实现分支为 V10 至 V12）。原 Cookie、Key、草稿、快照及目录详情保持可用，管理状态为 `PUBLISHED`。下架 A 并重启新应用后，断言 A 的管理历史保留、目录与调用均拒绝，原 Key 仍能调用 B。原参数化旧 Cookie 基线测试保持独立，不把 V9 加入该测试的全部旧版场景。
@@ -519,3 +521,118 @@ sequenceDiagram
 默认关闭与显式开启新发布开关分别验证。关闭且没有 V2 时保留原严格客户端场景；已有 V2 后关闭仍正确读取和调用 V2。最低兼容客户端须由对应独立任务给出，后端不能通过修改正式前端测试宣布兼容。
 
 完整执行 `cd backend && ./mvnw clean verify`，Surefire 中的 `ApiWorkingDraftApiTests` 和 `ApiWorkingDraftDisabledApiTests` 从已断言安全交互生成脱敏 REST Docs，随后打包。Failsafe 在 package 后执行 `ApiWorkingDraftPackagedIT`，以独立 PostgreSQL、固定 V11 旧 JAR 和本次实际 `target/identity-0.1.0.jar` 验证迁移、开关环境映射、发布切换、历史读取、下架、重启和实际服务的 `/docs/`。旧 `LegacySessionCompatibilityTests` 的历史升级回归仍独立保留。所有故障夹具留在测试类路径，生产 JAR 不包含故障入口。命令、环境、提交、实际结果和未验证部分记录在本端 Issue，完整交付与生产部署分别判断。
+
+## 管理员归档
+
+V13 和归档后端已实现，本地验收通过，尚未提交评审或部署。归档只改变主体状态，保留工作来源、发布回执及原调用地址。
+
+依据 [A-Q1、A-Q2](API-DOMAIN-MODEL.md#归档规则) 和 [A1 至 A8](PRODUCT-SCOPE.md#api-归档)。[状态转换与错误](API-HTTP-API.md#api-归档契约)、[只读来源](API-WORKING-DRAFT-HTTP-API.md#归档后的工作来源)和 [V13 数据约束](API-DATABASE-DESIGN.md#v13-归档设计)分别由对应文档维护。
+
+2026-12-13 的最终 `clean verify` 通过 423 条测试及两条实际 JAR 升级重启测试，无失败、错误或跳过。Surefire 仍报告测试 JVM 在 `System.exit(0)` 后退出超时，Maven 最终为 `BUILD SUCCESS`。首轮构建的一条旧会话兼容性测试收到非项目格式的认证错误；清除代理环境变量后完整重跑通过。最终产物和迁移证据见下表，构建摘要见英文 CHANGELOG。
+
+| 测试类与方法 | 已验证行为 |
+| --- | --- |
+| `ApiWorkingDraftApiTests.archiveRejectsOnlineMissingMalformedAndUnauthorizedRequests` | 在线、未知或初始草稿编号、请求格式、匿名、普通用户及非请求头 CSRF 被拒绝，原状态保留。 |
+| `ApiWorkingDraftApiTests.archivedSourcesReplayTheirOwnDetailsAndPublicationReceipts` | V1/V2 回执和冻结来源重放、只读来源建立重放，禁止新来源、保存、新发布和再次下架，核对错误优先级。 |
+| `ApiWorkingDraftDisabledApiTests` | 关闭再次发布后仍可归档，归档拒绝先于开关和旧修订。 |
+| `ApiUnpublicationApiTests.concurrentAndRepeatedArchivesShareOneUpdate` | 两名管理员并发成功，顺序重放成功，三个请求只执行一次真实状态 UPDATE。 |
+| `ApiWorkingDraftConcurrencyApiTests` 的归档用例 | 由 PostgreSQL 锁等待证明建立、保存、下架与归档的两种先后；保存内容与原版本保留；等待期间撤权后拒绝归档。 |
+| `ApiUnpublicationApiTests` 的归档故障及受限身份用例 | 真实更新后回滚、提交后丢失确认、提交后断开 HTTP、管理读取故障均按契约返回并独立读取核对；撤权、禁用和待改密身份被拒绝。 |
+| `ApiUnpublicationApiTests` 的目录和调用用例 | 归档目标不出现在普通目录、完整分页编号序列或详情中；原 Key 调用被平台拒绝且不增加目标上游请求，同一 Key 仍可调用同名在线 API。 |
+| `ApiUnpublicationApiTests.unpublishCompletesWhileAnAdmittedUpstreamResponseIsPaused` | 暂停 V2 上游响应，下架与归档均在放行前完成；原请求保留上游状态码、JSON、版本头和路径，上游只收到一次请求。 |
+| `ApiArchivePackagedIT.archiveAfterV12UpgradeSurvivesRestart` | 从 `2a46ced` 构建 V12 JAR，经 HTTP 建立账号、Key、V1/V2 和未发布修订。停旧后同库迁移，首次 V13 HTTP 请求前核对原业务行、Flyway 历史和 V1 至 V12 迁移原文。归档及重启后核对只读草稿、原回执、目录隐藏、调用拒绝和在线对照，发布开关保持关闭。 |
+
+实际被测 JAR 的 SHA-256 为 `8be493065f2e634d7030f2ab215643d496cf99c6df41ab3b4eaa32f0acd0d25d`。本地 `backend/target/archive-package-fixture/verification.txt` 记录基线和产物摘要，`working-draft-package-fixture` 保留原 V11 升级验收。上述证据属于未提交工作区构建，不能用当前 HEAD 代替产物身份。Issue #5 的远程状态仍待交付时同步。
+
+### 组件职责
+
+| 组件 | 归档职责 |
+| --- | --- |
+| `SecurityConfig` | `/api/admin/**` 沿用管理员授权。将归档 POST 纳入与下架相同的仅请求头 CSRF 规则，避免解析表单消耗正文。 |
+| `ApiDraftController` | 增加 `archive`，复用 `validStateRequest`、身份与过期时间、错误响应及 `logApiState`。按命令映射错误，日志只含原有安全字段。下架增加已归档拒绝。 |
+| `DraftModels`、`ApiDraftService` | `ApiStatus` 增加 `ARCHIVED`，复用 `AdminApiState`。`findApiStateInTransaction` 直接投影 `a.status` 并严格解析枚举，移除二值推断。无法识别的状态作为读取故障。 |
+| `ApiDraftService` | `archive` 与 `unpublish` 共享私有状态变更流程，以两个明确命令区分合法转换。将原 `UnpublishResult` 改为两个命令共用的 `LifecycleResult`，成功携带 `AdminApiState`，失败区分不存在、须先下架、已归档、确认失败和结果未知。保留原 `api-unpublish` 事务名及错误码。 |
+| `WorkingDraftModels`、`WorkingDraftService` | `SourceState` 增加 `READ_ONLY`。`detail` 对已发布来源继续调用 `frozen`。将 `editable` 的数据校验职责命名为 `unpublishedSource`，验证通过后再由主体状态决定可写性。`active` 允许只读来源，仍拒绝占槽的已发布来源。指定读取和历史查询沿用同一份快照。 |
+| `WorkingDraftController` | 将建立、保存、新发布的归档拒绝映射为 `409 API_ARCHIVED`。保留已有来源重放及归属错误的处理。 |
+
+`WorkingDraftService.create` 在原编号重放与编号冲突之后、检查新基准和共享槽之前拒绝归档。`save` 在校验来源和排除已发布来源后、比较修订前拒绝只读。`publish` 先核实历史回执，再校验未发布来源，随后先判归档再判下架、开关和修订。所有写入口都依赖锁内的主体状态，不能信任客户端上次读到的 `state`。`ApiCatalogService` 和 `InvocationAdmission` 已按已发布状态筛选，只需回归验证。
+
+### 归档事务
+
+沿用主数据源、`READ_COMMITTED`、5 秒超时和事务级管理锁 `(348345, 1)`。归档事务命名 `api-archive`。等待者获得锁后复核身份，再以新语句读取当前版本和状态。读取管理状态、工作来源和历史回执仍用各自的单语句快照，不持管理锁。
+
+```mermaid
+sequenceDiagram
+    participant A as 管理员
+    participant C as ApiDraftController
+    participant S as ApiDraftService
+    participant M as ManagementAuthority
+    participant DB as PostgreSQL
+    A->>C: POST archive（通过身份和 CSRF 检查）
+    C->>S: 校验空请求并传入管理员、期限和 API 编号
+    S->>M: 开始事务后调用 lockAndCheck
+    M->>DB: 取得管理锁并复核账号和权限
+    alt 复核失败
+        M-->>S: 沿用身份错误，结束事务
+        S-->>C: 拒绝，不执行状态写入
+    else 复核通过
+        S->>DB: 联查主体和当前版本
+        alt 已下架
+            S->>DB: 条件更新为 ARCHIVED，核对一行
+        else 已归档
+            S->>S: 保留当前结果，不写入
+        else 在线或不存在
+            S->>S: 准备冲突或未找到结果
+        end
+        S->>DB: 结束事务并释放管理锁
+        S-->>C: 确认提交后返回结果，事务故障单独分类
+    end
+    C-->>A: 管理状态或错误
+```
+
+锁内数据库故障标记回滚。仅在无法开启事务或已确认回滚时返回确定失败。提交或回滚结果不明时返回未知，不能把预先构造的成功结果发出。权限异常保持原有身份响应。状态写入不访问上游。
+
+### 并发顺序
+
+```mermaid
+sequenceDiagram
+    participant U as 调用者
+    participant I as 调用服务
+    participant T as 管理事务
+    participant W as 草稿管理员
+    participant A as 归档管理员
+    participant P as 模拟上游
+    U->>I: 使用有效 Key 调用
+    I->>T: 完成受理检查并绑定 V2
+    T-->>I: 受理提交，释放管理锁
+    I->>P: 按 V2 请求，暂停响应
+    A->>T: 下架并提交
+    alt 保存先取得管理锁
+        W->>T: 保存修订并提交
+        A->>T: 归档，保留新修订
+    else 归档先取得管理锁
+        A->>T: 归档并提交
+        W->>T: 重新读取状态后拒绝保存
+    end
+    U->>I: 再次调用
+    I-->>U: 404，不请求上游
+    P-->>I: 释放原响应
+    I-->>U: 原结果和 V2 版本头
+```
+
+建立来源与保存遵守同一先后规则。在线时归档先取得锁则拒绝，之后的下架只会得到已下架状态。下架先提交则归档可以成功。归档后晚到的下架不能覆盖归档状态。发布先完成再下架时，保留的是下架时的最后版本。
+
+### 验收数据与顺序
+
+复用 `WorkingDraftHttpTestSupport`、下架测试的独立管理员会话和计数上游。准备两名管理员、普通用户及有效 Key。通过 HTTP 建立同名但编号不同的 API，保留一个在线对照。目标分别覆盖仅 V1 无草稿、V2 带未发布修订的场景。另备未首次发布草稿。仅在隔离测试中显式开启再次发布以建立 V2，关闭后仍须能归档。
+
+| 先后 | 验收项 | 可复验的断言 |
+| --- | --- | --- |
+| 1 | A1、A6 | 首条真实 HTTP 契约先在 V12 验证缺少归档行为。下架、保存草稿、归档，另一管理员独立 GET 核对状态及两种来源读取。比较原字段、修订、版本数和回执，确认无新版本。 |
+| 2 | A2、A3、A7 | 覆盖状态表、错误编号、非空正文、无效 CSRF、受限身份、等待期间被撤权。两名管理员并发归档，验证两次成功且只一次 UPDATE。重放建立和发布，核对只读详情及原回执。 |
+| 3 | A4、A5 | 验证列表分页、旧详情、原 Key 新调用拒绝和同名对照可用。用上游接收信号与放行闩锁证明原调用未结束时下架和归档均已返回。分开计数，原请求只到达一次。 |
+| 4 | A6、A7 | 复用管理锁同步点，观察另一个事务确实等待后再放行。分别交换归档与建立、保存、下架的先后，断言双方响应和最终内容，不依赖睡眠。 |
+| 5 | A8 | 扩展 `ApiUnpublicationTestFaults`，按事务名隔离故障。分别在更新后回滚、实际提交后丢失确认、丢失 HTTP 回执和管理读取故障时验证错误及独立读取结果。 |
+| 6 | A1 至 A8 回归 | `cd backend && ./mvnw clean verify`。保留 V11 升级回归，另用 `2a46ced` 构建的 V12 JAR 写入样本，同库升级最终 JAR 并重启。核对只读草稿、历史回执、原 Key、目录和拒绝结果。并发和受控故障仅在测试环境注入。 |
+
+首条契约 `ApiWorkingDraftApiTests.archivingUnpublishedApiPreservesReadOnlyDraftAndOriginalPublication` 生成归档成功和只读来源的脱敏 REST Docs。重复归档、在线归档拒绝及归档后下架拒绝示例由本轮 HTTP 断言生成。打包后须核对最终 JAR 中的 `/docs/`。

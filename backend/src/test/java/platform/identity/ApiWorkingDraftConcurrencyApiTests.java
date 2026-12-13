@@ -185,6 +185,111 @@ class ApiWorkingDraftConcurrencyApiTests extends WorkingDraftHttpTestSupport {
         }
     }
 
+    // A6：保存先提交时保留最新修订，归档先提交时保留旧值并拒绝保存。
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void saveAndArchivePreserveTheLastCommittedRevision(boolean archiveFirst) throws Exception {
+        try (var archiver = new Browser(); var editor = new Browser()) {
+            archiver.login("admin");
+            createAccount(archiver, editor, true);
+            var api = initialApi(archiver, completeContent());
+            String root = APIS + api.apiId();
+            String id = create(editor, api.apiId());
+            String path = sourcePath(api.apiId(), id);
+            json(archiver.write(root + "/unpublish", "POST", ""), 200);
+            var changed = completeContent().put("name", "并发保存的修订");
+            var save = command(editor, path, "PUT", saveCommand(0, changed));
+            var archive = command(archiver, root + "/archive", "POST", "");
+            var pair = archiveFirst ? ordered(archiver, archive, editor, save, "hold-lock")
+                    : ordered(editor, save, archiver, archive, "hold-lock");
+            if (archiveFirst) problem(pair.second(), 409, "API_ARCHIVED", "API 已归档。");
+            else assertSource(json(pair.first(), 200), api.apiId(), id, 1, 1, "EDITABLE", changed);
+            var archived = json(archiveFirst ? pair.first() : pair.second(), 200);
+            assertThat(archived.path("status").asText()).isEqualTo("ARCHIVED");
+            assertThat(json(editor.get(root), 200)).isEqualTo(archived);
+            assertSource(json(editor.get(path), 200), api.apiId(), id, 1, archiveFirst ? 0 : 1,
+                    "READ_ONLY", archiveFirst ? api.raw() : changed);
+            assertOnlyInitialVersion(editor, api);
+        }
+    }
+
+    // A6：归档和建立草稿的两种锁顺序决定新来源是否存在。
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void createAndArchiveDetermineWhetherAReadOnlySourceExists(boolean archiveFirst) throws Exception {
+        try (var archiver = new Browser(); var editor = new Browser()) {
+            archiver.login("admin");
+            createAccount(archiver, editor, true);
+            var api = initialApi(archiver, completeContent());
+            String root = APIS + api.apiId();
+            String id = UUID.randomUUID().toString();
+            json(archiver.write(root + "/unpublish", "POST", ""), 200);
+            var create = command(editor, root + "/working-drafts", "POST", createCommand(id, 1));
+            var archive = command(archiver, root + "/archive", "POST", "");
+            var pair = archiveFirst ? ordered(archiver, archive, editor, create, "hold-lock")
+                    : ordered(editor, create, archiver, archive, "hold-lock");
+            String active = root + "/working-draft";
+            String path = sourcePath(api.apiId(), id);
+            if (archiveFirst) {
+                problem(pair.second(), 409, "API_ARCHIVED", "API 已归档。");
+                problem(editor.get(active), 404, "WORKING_DRAFT_NOT_FOUND");
+                problem(editor.get(path), 404, "WORKING_DRAFT_NOT_FOUND");
+            } else {
+                assertSource(json(pair.first(), 201), api.apiId(), id, 1, 0, "EDITABLE", api.raw());
+                assertSource(json(editor.get(active), 200), api.apiId(), id, 1, 0, "READ_ONLY", api.raw());
+                assertThat(json(editor.get(path), 200)).isEqualTo(json(editor.get(active), 200));
+            }
+            assertThat(json(archiveFirst ? pair.first() : pair.second(), 200).path("status").asText()).isEqualTo("ARCHIVED");
+            assertThat(json(editor.get(root), 200).path("status").asText()).isEqualTo("ARCHIVED");
+            assertOnlyInitialVersion(editor, api);
+        }
+    }
+
+    // 核对原来源的完整发布回执以及此 API 仍只有一份快照。
+    private void assertOnlyInitialVersion(Browser reader, InitialApi api) throws Exception {
+        assertThat(json(reader.get(receiptPath(api.apiId(), api.sourceId())), 200)).isEqualTo(api.version());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version WHERE api_id=?", Long.class,
+                UUID.fromString(api.apiId()))).isEqualTo(1L);
+    }
+
+    // A2：在线时先归档得到冲突，等下架提交后归档则成功。
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unpublishAndArchiveUseTheCommittedStatusInLockOrder(boolean archiveFirst) throws Exception {
+        try (var archiver = new Browser(); var other = new Browser()) {
+            archiver.login("admin");
+            createAccount(archiver, other, true);
+            var api = initialApi(archiver, completeContent());
+            String root = APIS + api.apiId();
+            var unpublish = command(other, root + "/unpublish", "POST", "");
+            var archive = command(archiver, root + "/archive", "POST", "");
+            var pair = archiveFirst ? ordered(archiver, archive, other, unpublish, "hold-lock")
+                    : ordered(other, unpublish, archiver, archive, "hold-lock");
+            assertThat(json(archiveFirst ? pair.second() : pair.first(), 200).path("status").asText()).isEqualTo("UNPUBLISHED");
+            if (archiveFirst) problem(pair.first(), 409, "API_NOT_UNPUBLISHED", "请先下架 API。");
+            else assertThat(json(pair.second(), 200).path("status").asText()).isEqualTo("ARCHIVED");
+            assertThat(json(other.get(root), 200).path("status").asText()).isEqualTo(archiveFirst ? "UNPUBLISHED" : "ARCHIVED");
+        }
+    }
+
+    // A7：归档请求已进入数据库等待，取得锁后必须按刚提交的撤权拒绝写入。
+    @Test
+    void queuedArchiveRechecksTheDemotedAdministrator() throws Exception {
+        try (var control = new Browser(); var actor = new Browser()) {
+            control.login("admin");
+            String user = createAccount(control, actor, true);
+            var api = initialApi(control, completeContent());
+            String root = APIS + api.apiId();
+            var down = json(control.write(root + "/unpublish", "POST", ""), 200);
+            var revoke = command(control, "/api/admin/users/" + user + "/role", "PUT", "{\"role\":\"USER\"}");
+            var archive = command(actor, root + "/archive", "POST", "");
+            var pair = ordered(control, revoke, actor, archive, "pause:AUTHORITY_UPDATE");
+            json(pair.first(), 200);
+            problem(pair.second(), 401, "AUTHENTICATION_REQUIRED");
+            assertThat(json(control.get(root), 200)).isEqualTo(down);
+        }
+    }
+
     // 三种命令分别覆盖撤权、禁用、重置密码与等待期限到达。
     static Stream<Arguments> authorityChanges() {
         return Stream.of("create", "update", "publish").flatMap(operation ->

@@ -16,6 +16,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.withSettings;
@@ -37,6 +38,7 @@ class ApiUnpublicationTestFaults {
         private final CountDownLatch released = new CountDownLatch(1);
 
         int holderPid;
+        final AtomicInteger archiveUpdates = new AtomicInteger();
 
         // 只有收到持锁事务的同步信号后，测试才启动竞争请求。
         void waitUntilEntered() throws InterruptedException {
@@ -78,20 +80,18 @@ class ApiUnpublicationTestFaults {
                 return bean;
             }
 
-            // 在真实提交完成后丢失确认，保留已提交的下架状态。
+            // 在命名事务真实提交后注入确认丢失或暂停 HTTP 响应。
             @Override
             public Object postProcessAfterInitialization(Object bean, String beanName) {
                 if (bean instanceof ConfigurableTransactionManager manager) {
                     manager.addListener(new TransactionExecutionListener() {
-                        // 指定下架命令的响应丢失不污染其他事务。
+                        // 下架和归档分别匹配各自的故障标记。
                         @Override
                         public void afterCommit(TransactionExecution transaction, Throwable failure) {
-                            if ("api-unpublish".equals(transaction.getTransactionName()) && failure == null
-                                    && "commit".equals(marker())) {
-                                throw new TransactionSystemException("test unpublish confirmation failed");
-                            }
-                            if ("api-unpublish".equals(transaction.getTransactionName()) && failure == null
-                                    && "lost-response".equals(marker())) gate.block();
+                            if (failure != null) return;
+                            String name = transaction.getTransactionName();
+                            if (lifecycleFault(name, "commit")) throw new TransactionSystemException("test lifecycle confirmation failed");
+                            if (lifecycleFault(name, "lost-response")) gate.block();
                         }
                     });
                 }
@@ -109,13 +109,18 @@ class ApiUnpublicationTestFaults {
             if ("read".equals(marker()) && sql.contains("FROM platform_api a JOIN api_config_version v")) {
                 throw new DataAccessResourceFailureException("test admin state read failed");
             }
-            if ("update".equals(marker()) && sql.startsWith("UPDATE platform_api SET status=")) {
-                invocation.callRealMethod();
-                throw new DataAccessResourceFailureException("test rollback after unpublish update");
-            }
-            if ("pause-unpublish".equals(marker()) && sql.startsWith("UPDATE platform_api SET status=")) {
+            if (invocation.getMethod().isVarArgs() && sql.startsWith("UPDATE platform_api SET status=")) {
+                String name = TransactionSynchronizationManager.getCurrentTransactionName();
                 Object result = invocation.callRealMethod();
-                gate.block((JdbcTemplate) invocation.getMock());
+                if (lifecycleFault(name, "update")) {
+                    if (!Integer.valueOf(1).equals(result)) throw new AssertionError("expected one updated API");
+                    throw new DataAccessResourceFailureException("test rollback after lifecycle update");
+                }
+                if ("api-unpublish".equals(name) && "pause-unpublish".equals(marker())) gate.block((JdbcTemplate) invocation.getMock());
+                if ("api-archive".equals(name) && ("count-archive".equals(marker()) || "pause-archive".equals(marker()))) {
+                    gate.archiveUpdates.incrementAndGet();
+                    if ("pause-archive".equals(marker())) gate.block((JdbcTemplate) invocation.getMock());
+                }
                 return result;
             }
             if ("pause-admission".equals(marker()) && sql.startsWith("SELECT a.api_id, v.version_number, v.method,")) {
@@ -131,6 +136,12 @@ class ApiUnpublicationTestFaults {
             }
         }
         return invocation.callRealMethod();
+    }
+
+    // 原下架故障标记保持不变，归档标记只匹配归档事务。
+    private static boolean lifecycleFault(String name, String fault) {
+        return ("api-unpublish".equals(name) && fault.equals(marker()))
+                || ("api-archive".equals(name) && ("archive-" + fault).equals(marker()));
     }
 
     // 同时请求的其他客户端不继承本请求的故障标记。

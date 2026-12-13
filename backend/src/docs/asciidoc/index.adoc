@@ -371,7 +371,7 @@ include::{snippets}/working-draft-disabled/http-response.adoc[]
 提交或响应确认丢失时，按原来源编号 GET 核对；当前版本不是历史命令是否成功的证明。
 写请求只接受请求头 CSRF，正文限制 256 KiB，严格 UTF-8 和 JSON；错误和日志不保存秘密或提交值。
 
-== 管理 API 状态与下架
+== 管理 API 状态、下架与归档
 
 管理员按 API 编号读取当前服务状态。下架结果确认后返回原来源、修订、版本和调用路径。
 重复下架返回相同状态。版本和来源取自当前配置，下架保留全部历史快照，不会恢复目录或调用资格。
@@ -380,6 +380,27 @@ include::{snippets}/admin-api-state/http-request.adoc[]
 include::{snippets}/admin-api-state/http-response.adoc[]
 include::{snippets}/api-unpublish/http-request.adoc[]
 include::{snippets}/api-unpublish/http-response.adoc[]
+
+只有已下架的 API 可以归档。在线时请求归档返回 `409 API_NOT_UNPUBLISHED`。
+重复归档返回相同的 `ARCHIVED` 状态。归档后不能恢复服务，再次下架返回 `409 API_ARCHIVED`。
+
+include::{snippets}/api-archive/http-request.adoc[]
+include::{snippets}/api-archive/http-response.adoc[]
+
+重复归档响应：
+
+include::{snippets}/api-archive-repeated/http-response.adoc[]
+
+在线时归档、归档后下架分别返回以下错误：
+
+include::{snippets}/api-archive-online/http-response.adoc[]
+include::{snippets}/api-unpublish-archived/http-response.adoc[]
+
+归档保留原发布回执和最后保存的工作草稿。未发布草稿显示为 `READ_ONLY`。
+新建、修改或发布该草稿均返回 `409 API_ARCHIVED`。已发布来源仍为 `FROZEN`。
+
+include::{snippets}/working-draft-read-only/http-request.adoc[]
+include::{snippets}/working-draft-read-only/http-response.adoc[]
 
 提交确认丢失时，管理员通过 GET 核对当前状态。遇到 `ADMIN_API_READ_FAILED` 时可再次读取。
 

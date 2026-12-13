@@ -89,15 +89,17 @@ public class SecurityConfig {
                             delegate.handle(request, response, token);
                         }
 
-                        // Key、下架和工作来源写入只接受请求头，保留完整正文供路由验证。
+                        // Key、下架、归档和工作来源写入只接受请求头，保留完整正文供路由验证。
                         @Override
                         public String resolveCsrfTokenValue(jakarta.servlet.http.HttpServletRequest request, CsrfToken token) {
                             String path = request.getServletPath();
-                            boolean oldHeaderOnly = request.getMethod().equals("POST") && (path.equals("/api/keys")
-                                    || path.startsWith("/api/keys/") || path.startsWith("/api/admin/apis/") && path.endsWith("/unpublish"));
+                            boolean adminLifecycle = path.startsWith("/api/admin/apis/")
+                                    && (path.endsWith("/unpublish") || path.endsWith("/archive"));
+                            boolean headerOnlyPost = request.getMethod().equals("POST")
+                                    && (path.equals("/api/keys") || path.startsWith("/api/keys/") || adminLifecycle);
                             boolean workingWrite = (request.getMethod().equals("POST") || request.getMethod().equals("PUT"))
                                     && path.startsWith("/api/admin/apis/") && path.contains("/working-drafts");
-                            if ((oldHeaderOnly || workingWrite) && request.getHeader(token.getHeaderName()) == null) return null;
+                            if ((headerOnlyPost || workingWrite) && request.getHeader(token.getHeaderName()) == null) return null;
                             return delegate.resolveCsrfTokenValue(request, token);
                         }
                     });

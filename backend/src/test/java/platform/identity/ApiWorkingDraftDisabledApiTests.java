@@ -48,6 +48,9 @@ class ApiWorkingDraftDisabledApiTests extends WorkingDraftHttpTestSupport {
             problem(admin.write(path + "/publication", "POST", "{\"revision\":0}"), 409, "API_NOT_PUBLISHED");
             var completed = completeContent().put("name", "下架期间补全");
             assertSource(json(admin.write(path, "PUT", saveCommand(1, completed)), 200), api.apiId(), id, 1, 2, "EDITABLE", completed);
+            json(admin.write(APIS + api.apiId() + "/archive", "POST", ""), 200);
+            problem(admin.write(path + "/publication", "POST", "{\"revision\":1}"), 409, "API_ARCHIVED", "API 已归档。");
+            assertSource(json(admin.get(path), 200), api.apiId(), id, 1, 2, "READ_ONLY", completed);
             assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isEqualTo(1L);
         }
     }

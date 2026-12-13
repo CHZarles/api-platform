@@ -51,7 +51,18 @@ final class DraftModels {
 
     record PublishedVersion(UUID apiId, int versionNumber, UUID sourceDraftId, long sourceRevision,
                             PublishableContent configuration) { }
-    enum ApiStatus { PUBLISHED, UNPUBLISHED }
+    enum ApiStatus {
+        PUBLISHED, UNPUBLISHED, ARCHIVED;
+
+        // 数据库中的未知状态沿用读取故障处理，不能作为在线状态返回。
+        static ApiStatus fromDatabase(String value) {
+            try {
+                return valueOf(value);
+            } catch (IllegalArgumentException | NullPointerException failure) {
+                throw new org.springframework.dao.DataRetrievalFailureException("Invalid stored API status", failure);
+            }
+        }
+    }
     record AdminApiState(UUID apiId, String invocationPath, UUID sourceDraftId, long sourceRevision,
                          int versionNumber, ApiStatus status) { }
     record EditableDraftDetail(DraftDetail draft, long revision) { }

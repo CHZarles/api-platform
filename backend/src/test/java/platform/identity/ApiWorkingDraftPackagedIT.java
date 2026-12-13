@@ -43,53 +43,27 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 // Failsafe 在 package 后用实际旧、新 JAR 验证升级，测试 JVM 不启动应用上下文。
 @Testcontainers
-class ApiWorkingDraftPackagedIT {
+class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
     private static final String BASELINE = "72381bc0706d4b38cfd13ec38f5bc030475b0418";
-    private static final String PASSWORD = "packaged-working-draft-test-password";
-    private static final Path FIXTURE = Path.of("target", "working-draft-package-fixture").toAbsolutePath();
-    private static final Path CURRENT_JAR = Path.of("target", "identity-0.1.0.jar").toAbsolutePath();
     private static final String OLD_DRAFT_COLUMNS = "id,name,description,method,upstream_base_url,upstream_path,"
             + "input_fields_json,upstream_auth,timeout_seconds,request_example,response_example,revision";
-    private final ObjectMapper mapper = new ObjectMapper();
-
-    @Container
-    static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
-
     record LegacyData(JsonNode adminIdentity, JsonNode userIdentity, String adminCookie, String userCookie,
                       List<JsonNode> drafts, List<JsonNode> versions, List<JsonNode> states,
                       List<JsonNode> catalog, List<String> secrets, JsonNode keyList) { }
 
-    record RunningApplication(Process process, int port, Path log) implements AutoCloseable {
-        // 先停止旧实例并确认退出，避免旧后端连接迁移后的库。
-        @Override
-        public void close() throws Exception {
-            process.destroy();
-            if (!process.waitFor(10, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
-                assertThat(process.waitFor(10, TimeUnit.SECONDS)).as("application stopped: %s", log).isTrue();
-            }
-        }
+    // 旧版工作草稿验收保留独立的日志和构建目录。
+    ApiWorkingDraftPackagedIT() {
+        super("working-draft-package-fixture");
     }
 
     // 同库从真实 V11 升级，核对默认开关、环境变量、V2、关闭开关与下架重启。
     @Test
     @Timeout(value = 12, unit = TimeUnit.MINUTES)
     void v11DataAndWorkingDraftLifecycleSurvivePackagedApplicationRestarts() throws Exception {
-        Path oldJar = buildV11();
-        verifyHistoricalMigrationBytes(oldJar);
+        Path oldJar = buildBaseline(BASELINE, "v11");
+        verifyHistoricalMigrationBytes(oldJar, 11);
         var calls = new CopyOnWriteArrayList<String>();
-        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        upstream.createContext("/", exchange -> {
-            calls.add(exchange.getRequestURI().getPath());
-            try (exchange) {
-                byte[] body = ("{\"path\":\"" + exchange.getRequestURI().getPath() + "\"}")
-                        .getBytes(StandardCharsets.UTF_8);
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, body.length);
-                exchange.getResponseBody().write(body);
-            }
-        });
-        upstream.start();
+        HttpServer upstream = startUpstream(calls);
         try (var admin = browser(); var user = browser(); var raw = HttpClient.newHttpClient()) {
             String origin = "http://127.0.0.1:" + upstream.getAddress().getPort();
             LegacyData legacy;
@@ -191,7 +165,7 @@ class ApiWorkingDraftPackagedIT {
                 verifyHidden(user, raw, app.port(), v2Catalog, legacy.secrets().getFirst(), calls);
                 verifyHidden(user, raw, app.port(), legacy.catalog().get(1), legacy.secrets().getFirst(), calls);
             }
-            recordArtifactEvidence();
+            recordArtifactEvidence(BASELINE, "WORKING_DRAFT", "V11 upgrade, final V12 DDL rollback, default off, environment on, V2 off restart, down restart, packaged docs");
         } finally {
             upstream.stop(0);
         }
@@ -278,48 +252,12 @@ class ApiWorkingDraftPackagedIT {
         return version;
     }
 
-    // 原始配置含有有序字段、显式 false 和不可重写的示例数字文本。
-    private ObjectNode completeContent(String origin, String path) {
-        ObjectNode result = mapper.createObjectNode().put("name", "同名库存查询").put("method", "GET")
-                .put("upstreamBaseUrl", origin).put("upstreamPath", path).put("upstreamAuth", "NONE")
-                .put("requestExample", " { \"count\":9007199254740993, \"scale\":1e9999 } ")
-                .put("responseExample", "null");
-        result.set("inputFields", mapper.readTree("[{\"name\":\"sku\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":true},"
-                + "{\"name\":\"hint\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":false}]"));
-        return result;
-    }
-
     // 去掉旧详情身份字段后比较原始保存配置，不使用生效超时快照逆向拼装。
     private ObjectNode rawConfiguration(JsonNode editable) {
         ObjectNode content = ((ObjectNode) editable.get("draft")).deepCopy();
         content.remove("id");
         content.remove("status");
         return content;
-    }
-
-    // 建立回执必须对应请求编号、基准与 Location，才能用于后续保存。
-    private JsonNode createWork(HttpClient admin, int port, String api, String id, int base) throws Exception {
-        String path = "/api/admin/apis/" + api + "/working-drafts";
-        var response = write(admin, port, path, "POST", "{\"id\":\"" + id + "\",\"baseVersionNumber\":" + base + "}");
-        JsonNode result = json(response, 201);
-        assertThat(result.propertyNames()).containsExactlyInAnyOrder("id", "apiId", "baseVersionNumber", "revision", "state", "configuration");
-        assertThat(result.get("id").asText()).isEqualTo(id);
-        assertThat(result.get("apiId").asText()).isEqualTo(api);
-        assertThat(result.get("baseVersionNumber").asInt()).isEqualTo(base);
-        assertThat(result.get("revision").asLong()).isZero();
-        assertThat(result.get("state").asText()).isEqualTo("EDITABLE");
-        assertThat(response.headers().firstValue("Location")).contains(path + "/" + id);
-        return result;
-    }
-
-    // 通过完整替换验证保存修订，不绕过正式 HTTP 写入来源内容。
-    private JsonNode saveWork(HttpClient admin, int port, String path, long revision, JsonNode configuration) throws Exception {
-        ObjectNode body = mapper.createObjectNode().put("revision", revision);
-        body.set("configuration", configuration);
-        JsonNode saved = json(write(admin, port, path, "PUT", body.toString()), 200);
-        assertThat(saved.get("configuration")).isEqualTo(configuration);
-        assertThat(saved.get("revision").asLong()).isEqualTo(revision + 1);
-        return saved;
     }
 
     // 原来源永久读回 V1，工作来源永久读回 V2，重放不受当前开关或下架阻止。
@@ -337,36 +275,6 @@ class ApiWorkingDraftPackagedIT {
         assertThat(json(get(admin, port, workPath, null), 200).get("state").asText()).isEqualTo("FROZEN");
         problem(write(admin, port, workPath, "PUT", "{\"revision\":0,\"configuration\":{\"name\":\"冻结修改\"}}"),
                 409, "DRAFT_ALREADY_PUBLISHED");
-    }
-
-    // 真实调用同时核对稳定地址、实际版本头和上游收到的路径。
-    private void assertInvocation(HttpClient raw, int port, JsonNode catalog, String secret, int version,
-                                  String expectedPath, List<String> calls) throws Exception {
-        int before = calls.size();
-        var response = invoke(raw, port, catalog, secret);
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.headers().firstValue("X-API-Version")).contains(Integer.toString(version));
-        assertThat(response.headers().firstValue("X-API-ID")).contains(catalog.get("apiId").asText());
-        assertThat(mapper.readTree(response.body()).get("path").asText()).isEqualTo(expectedPath);
-        assertThat(calls.subList(before, calls.size())).containsExactly(expectedPath);
-    }
-
-    // 下架后的目录和调用均隐藏，拒绝不能接触上游或报告已受理版本。
-    private void verifyHidden(HttpClient user, HttpClient raw, int port, JsonNode catalog, String secret,
-                               List<String> calls) throws Exception {
-        problem(get(user, port, "/api/catalog/" + catalog.get("apiId").asText(), null), 404, "CATALOG_API_NOT_FOUND");
-        int before = calls.size();
-        var response = invoke(raw, port, catalog, secret);
-        problem(response, 404, "INVOCATION_API_NOT_FOUND");
-        assertThat(response.headers().firstValue("X-API-Version")).isEmpty();
-        assertThat(calls).hasSize(before);
-    }
-
-    // 使用原 V11 保存的相对调用路径与 Key，不让 Cookie 替代调用凭证。
-    private HttpResponse<String> invoke(HttpClient client, int port, JsonNode catalog, String secret) throws Exception {
-        return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port
-                + catalog.get("invocationPath").asText() + "?sku=A1")).timeout(Duration.ofSeconds(15))
-                .header("Authorization", "Bearer " + secret).GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     // 对真实 V12 最末 ALTER TABLE 注入故障，确认 DDL、旧数据和历史一同回滚。
@@ -463,8 +371,122 @@ class ApiWorkingDraftPackagedIT {
         return result;
     }
 
+}
+
+// 两套同库升级验收共用进程与 HTTP 工具，各自持有独立数据库和进程日志。
+abstract class PackagedApiTestSupport {
+    static final String PASSWORD = "packaged-working-draft-test-password";
+    static final Path CURRENT_JAR = Path.of("target", "identity-0.1.0.jar").toAbsolutePath();
+    final ObjectMapper mapper = new ObjectMapper();
+    private final Path fixture;
+
+    @Container
+    final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
+
+    // 将不同旧版本的构建和运行记录放在独立目录。
+    PackagedApiTestSupport(String fixtureName) {
+        fixture = Path.of("target", fixtureName).toAbsolutePath();
+    }
+
+    record RunningApplication(Process process, int port, Path log) implements AutoCloseable {
+        // 先停止旧实例并确认退出，避免旧后端连接迁移后的库。
+        @Override
+        public void close() throws Exception {
+            process.destroy();
+            if (!process.waitFor(10, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                assertThat(process.waitFor(10, TimeUnit.SECONDS)).as("application stopped: %s", log).isTrue();
+            }
+        }
+    }
+
+    // 上游按实际收到的请求路径计数，响应回显该路径。
+    HttpServer startUpstream(List<String> calls) throws Exception {
+        HttpServer upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/", exchange -> {
+            calls.add(exchange.getRequestURI().getPath());
+            try (exchange) {
+                byte[] body = ("{\"path\":\"" + exchange.getRequestURI().getPath() + "\"}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        upstream.start();
+        return upstream;
+    }
+
+    // 原始配置含有有序字段、显式 false 和不可重写的示例数字文本。
+    ObjectNode completeContent(String origin, String path) {
+        ObjectNode result = mapper.createObjectNode().put("name", "同名库存查询").put("method", "GET")
+                .put("upstreamBaseUrl", origin).put("upstreamPath", path).put("upstreamAuth", "NONE")
+                .put("requestExample", " { \"count\":9007199254740993, \"scale\":1e9999 } ")
+                .put("responseExample", "null");
+        result.set("inputFields", mapper.readTree("[{\"name\":\"sku\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":true},"
+                + "{\"name\":\"hint\",\"location\":\"QUERY\",\"type\":\"STRING\",\"required\":false}]"));
+        return result;
+    }
+
+    // 建立回执必须对应请求编号、基准与 Location，才能用于后续保存。
+    JsonNode createWork(HttpClient admin, int port, String api, String id, int base) throws Exception {
+        String path = "/api/admin/apis/" + api + "/working-drafts";
+        var response = write(admin, port, path, "POST", "{\"id\":\"" + id + "\",\"baseVersionNumber\":" + base + "}");
+        JsonNode result = json(response, 201);
+        assertThat(result.propertyNames()).containsExactlyInAnyOrder("id", "apiId", "baseVersionNumber", "revision", "state", "configuration");
+        assertThat(result.get("id").asText()).isEqualTo(id);
+        assertThat(result.get("apiId").asText()).isEqualTo(api);
+        assertThat(result.get("baseVersionNumber").asInt()).isEqualTo(base);
+        assertThat(result.get("revision").asLong()).isZero();
+        assertThat(result.get("state").asText()).isEqualTo("EDITABLE");
+        assertThat(response.headers().firstValue("Location")).contains(path + "/" + id);
+        return result;
+    }
+
+    // 通过完整替换验证保存修订，不绕过正式 HTTP 写入来源内容。
+    JsonNode saveWork(HttpClient admin, int port, String path, long revision, JsonNode configuration) throws Exception {
+        ObjectNode body = mapper.createObjectNode().put("revision", revision);
+        body.set("configuration", configuration);
+        JsonNode saved = json(write(admin, port, path, "PUT", body.toString()), 200);
+        assertThat(saved.get("configuration")).isEqualTo(configuration);
+        assertThat(saved.get("revision").asLong()).isEqualTo(revision + 1);
+        return saved;
+    }
+
+    // 真实调用同时核对稳定地址、实际版本头和上游收到的路径。
+    void assertInvocation(HttpClient raw, int port, JsonNode catalog, String secret, int version,
+                          String expectedPath, List<String> calls) throws Exception {
+        int before = calls.size();
+        var response = invoke(raw, port, catalog, secret);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("X-API-Version")).contains(Integer.toString(version));
+        assertThat(response.headers().firstValue("X-API-ID")).contains(catalog.get("apiId").asText());
+        assertThat(mapper.readTree(response.body()).get("path").asText()).isEqualTo(expectedPath);
+        assertThat(calls.subList(before, calls.size())).containsExactly(expectedPath);
+    }
+
+    // 目录和调用均隐藏时，拒绝不能接触上游或报告已受理版本。
+    void verifyHidden(HttpClient user, HttpClient raw, int port, JsonNode catalog, String secret,
+                      List<String> calls) throws Exception {
+        problem(get(user, port, "/api/catalog/" + catalog.get("apiId").asText(), null), 404, "CATALOG_API_NOT_FOUND");
+        int before = calls.size();
+        var response = invoke(raw, port, catalog, secret);
+        problem(response, 404, "INVOCATION_API_NOT_FOUND");
+        assertThat(response.headers().firstValue("X-API-Response-Source")).contains("platform");
+        assertThat(response.headers().firstValue("X-API-Version")).isEmpty();
+        assertThat(response.headers().firstValue("X-API-ID")).isEmpty();
+        assertThat(calls).hasSize(before);
+    }
+
+    // 使用旧应用保存的相对调用路径与 Key，不让 Cookie 替代调用凭证。
+    private HttpResponse<String> invoke(HttpClient client, int port, JsonNode catalog, String secret) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port
+                + catalog.get("invocationPath").asText() + "?sku=A1")).timeout(Duration.ofSeconds(15))
+                .header("Authorization", "Bearer " + secret).GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     // 表名和投影均为测试内固定常量，聚合完整原行并只返回摘要。
-    private String tableFingerprint(String source) throws Exception {
+    String tableFingerprint(String source) throws Exception {
         try (var connection = database(); var statement = connection.createStatement();
              var rows = statement.executeQuery("SELECT md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' "
                      + "ORDER BY row_to_json(t)::text),'')) FROM " + source + " t")) {
@@ -474,7 +496,7 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 独立连接只读隔离容器中的结构计数，不参与应用事务。
-    private long number(String sql) throws SQLException {
+    long number(String sql) throws SQLException {
         try (var connection = database(); var statement = connection.createStatement(); var rows = statement.executeQuery(sql)) {
             assertThat(rows.next()).isTrue();
             return rows.getLong(1);
@@ -482,28 +504,28 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 所有进程与迁移探针共用本测试专属 PostgreSQL。
-    private Connection database() throws SQLException {
+    Connection database() throws SQLException {
         return DriverManager.getConnection(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
     }
 
-    // 从固定 V11 提交构建真实旧 JAR，不递归构建或清理当前 package 产物。
-    private Path buildV11() throws Exception {
-        Path directory = FIXTURE.resolve("v11");
+    // 从固定提交构建真实旧 JAR，不递归构建或清理当前 package 产物。
+    Path buildBaseline(String commit, String version) throws Exception {
+        Path directory = fixture.resolve(version);
         Files.createDirectories(directory);
         Path archive = directory.resolve("baseline.tar");
         Path repository = Path.of("").toAbsolutePath().getParent();
-        run(repository, directory.resolve("archive.log"), List.of("git", "archive", "--format=tar", "--output=" + archive, BASELINE, "backend"));
+        run(repository, directory.resolve("archive.log"), List.of("git", "archive", "--format=tar", "--output=" + archive, commit, "backend"));
         run(repository, directory.resolve("extract.log"), List.of("tar", "-xf", archive.toString(), "-C", directory.toString()));
         run(directory.resolve("backend"), directory.resolve("build.log"), List.of("./mvnw", "--batch-mode", "-q", "-DskipTests", "-Dasciidoctor.skip=true", "package"));
         assertThat(CURRENT_JAR).isRegularFile();
         return directory.resolve("backend/target/identity-0.1.0.jar");
     }
 
-    // 同时比对两个实际 JAR 内 V1 至 V11 的原字节，禁止通过改旧迁移取得升级成功。
-    private void verifyHistoricalMigrationBytes(Path oldJar) throws Exception {
+    // 比对旧 JAR 的完整迁移集合与新 JAR 中每份旧迁移的原字节。
+    void verifyHistoricalMigrationBytes(Path oldJar, int migrationCount) throws Exception {
         try (var old = new JarFile(oldJar.toFile()); var current = new JarFile(CURRENT_JAR.toFile())) {
-            var entries = old.stream().filter(entry -> entry.getName().matches("BOOT-INF/classes/db/migration/V(?:[1-9]|10|11)__.*\\.sql")).toList();
-            assertThat(entries).hasSize(11);
+            var entries = old.stream().filter(entry -> entry.getName().matches("BOOT-INF/classes/db/migration/V\\d+__.*\\.sql")).toList();
+            assertThat(entries).hasSize(migrationCount);
             for (var entry : entries) {
                 var retained = current.getJarEntry(entry.getName());
                 assertThat(retained).as("retained migration %s", entry.getName()).isNotNull();
@@ -515,8 +537,8 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 当前端只以环境变量开启功能，省略时主动清除继承变量以验证真实默认值。
-    private RunningApplication launch(Path jar, String name, boolean enabled) throws Exception {
-        Path log = FIXTURE.resolve(name + ".log");
+    RunningApplication launch(Path jar, String name, boolean enabled) throws Exception {
+        Path log = fixture.resolve(name + ".log");
         var command = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-jar", jar.toString(),
                 "--server.port=0", "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(), "--spring.datasource.password=" + postgres.getPassword(),
@@ -553,7 +575,7 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 运行中的最终 JAR 必须实际提供本次 HTTP 断言生成的新端点和拒绝示例。
-    private void verifyPackagedDocumentation(HttpClient raw, int port) throws Exception {
+    void verifyPackagedDocumentation(HttpClient raw, int port) throws Exception {
         var response = get(raw, port, "/docs/", null);
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Content-Type").orElse("")).contains("text/html");
@@ -569,46 +591,47 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 成功后记录被测实际 JAR 摘要和提交，证据不包含 Cookie、Key 或数据库凭证。
-    private void recordArtifactEvidence() throws Exception {
+    void recordArtifactEvidence(String baseline, String scenario, String verified) throws Exception {
         String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(CURRENT_JAR)));
-        Path head = FIXTURE.resolve("commit.txt");
+        Path head = fixture.resolve("commit.txt");
         run(Path.of("").toAbsolutePath(), head, List.of("git", "rev-parse", "HEAD"));
         String commit = Files.readString(head).strip();
         assertThat(commit).matches("[0-9a-f]{40}");
         assertThat(digest).matches("[0-9a-f]{64}");
-        Files.writeString(FIXTURE.resolve("verification.txt"), "commit=" + commit
-                + "\njar=target/identity-0.1.0.jar\nsha256=" + digest + "\nbaseline=" + BASELINE
-                + "\nverified=V11 upgrade, final V12 DDL rollback, default off, environment on, V2 off restart, down restart, packaged docs\n");
-        System.out.println("WORKING_DRAFT_PACKAGED_VERIFIED commit=" + commit + " jar=identity-0.1.0.jar sha256=" + digest);
+        Files.writeString(fixture.resolve("verification.txt"), "commit=" + commit
+                + "\njar=target/identity-0.1.0.jar\nsha256=" + digest + "\nbaseline=" + baseline
+                + "\nverified=" + verified + "\n");
+        System.out.println(scenario + "_PACKAGED_VERIFIED checkoutHead=" + commit + " jar=identity-0.1.0.jar sha256=" + digest
+                + " baseline=" + baseline + " verified=" + verified);
     }
 
     // 独立 Cookie 容器模拟两个真实浏览器，进程重启时不重新登录。
-    private HttpClient browser() {
+    HttpClient browser() {
         return HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
                 .connectTimeout(Duration.ofSeconds(15)).build();
     }
 
     // 保留旧会话值用于无 Cookie 容器客户端的升级读取断言。
-    private String cookie(HttpClient browser) {
+    String cookie(HttpClient browser) {
         return ((CookieManager) browser.cookieHandler().orElseThrow()).getCookieStore().getCookies().stream()
                 .filter(cookie -> cookie.getName().equals("SESSION")).findFirst().orElseThrow().getValue();
     }
 
     // 只通过正式登录接口取得旧应用会话。
-    private HttpResponse<String> login(HttpClient browser, int port, String username) throws Exception {
+    HttpResponse<String> login(HttpClient browser, int port, String username) throws Exception {
         return write(browser, port, "/api/auth/login", "POST", "application/x-www-form-urlencoded",
                 "username=" + username + "&password=" + PASSWORD);
     }
 
     // 请求可以沿用浏览器 Cookie，也可明确核对旧进程签发的原 Cookie。
-    private HttpResponse<String> get(HttpClient browser, int port, String path, String cookie) throws Exception {
+    HttpResponse<String> get(HttpClient browser, int port, String path, String cookie) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).timeout(Duration.ofSeconds(15));
         if (cookie != null) request.header("Cookie", "SESSION=" + cookie);
         return browser.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 
     // 普通管理命令默认发送 JSON，正文与 CSRF 令牌保持分离。
-    private HttpResponse<String> write(HttpClient browser, int port, String path, String method, String body) throws Exception {
+    HttpResponse<String> write(HttpClient browser, int port, String path, String method, String body) throws Exception {
         return write(browser, port, path, method, "application/json", body);
     }
 
@@ -621,7 +644,7 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 解析前验证真实 HTTP 状态和公共响应头，失败不输出完整正文。
-    private JsonNode json(HttpResponse<String> response, int status) {
+    JsonNode json(HttpResponse<String> response, int status) {
         assertThat(response.statusCode()).isEqualTo(status);
         assertThat(response.headers().firstValue("Content-Type").orElse("")).startsWith("application/json");
         assertThat(response.headers().firstValue("Cache-Control").orElse("")).contains("no-store");
@@ -630,7 +653,7 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // 错误回执必须包含稳定错误码和同一个请求编号。
-    private void problem(HttpResponse<String> response, int status, String code) {
+    void problem(HttpResponse<String> response, int status, String code) {
         JsonNode body = json(response, status);
         assertThat(body.propertyNames()).containsExactlyInAnyOrder("code", "message", "request_id");
         assertThat(body.get("code").asText()).isEqualTo(code);
@@ -638,7 +661,7 @@ class ApiWorkingDraftPackagedIT {
     }
 
     // Key 正文的解析失败不保留含完整秘密的异常消息。
-    private JsonNode secretResponse(HttpResponse<String> response) {
+    JsonNode secretResponse(HttpResponse<String> response) {
         try { return mapper.readTree(response.body()); }
         catch (tools.jackson.core.JacksonException failure) { throw new AssertionError("Key response is invalid JSON; body omitted"); }
     }
