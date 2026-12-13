@@ -13,7 +13,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
       with:
-        ref: 4c38b47519745047987f0bad250d44c44a9899b0
+        ref: cfd7aa38321ec3f9df85e6a8afa18990b510e9c9
         persist-credentials: false
     - uses: actions/setup-node@v4
       with:
@@ -86,8 +86,8 @@ jobs:
     - name: Verify exact product tree and cleanup
       if: always()
       run: |
-        test "$(git rev-parse HEAD)" = "4c38b47519745047987f0bad250d44c44a9899b0"
-        test "$(git rev-parse HEAD^{tree})" = "9fd4194de9e83c1af23a54ec2ff5fb68a56323ea"
+        test "$(git rev-parse HEAD)" = "cfd7aa38321ec3f9df85e6a8afa18990b510e9c9"
+        test "$(git rev-parse HEAD^{tree})" = "05fe6f4379f34b48966c370fd055b358e1abbd88"
         test "$(git hash-object frontend/package.json)" = "$(git rev-parse HEAD:frontend/package.json)"
         test "$(git hash-object frontend/package-lock.json)" = "$(git rev-parse HEAD:frontend/package-lock.json)"
         git diff --exit-code HEAD
