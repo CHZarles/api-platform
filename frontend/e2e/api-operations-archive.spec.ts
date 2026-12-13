@@ -4,6 +4,21 @@ import { createServer } from 'node:http'
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' })
 
+const baseURL = 'http://127.0.0.1:4173'
+
+// Never use Playwright's APIRequestContext for bearer-authenticated calls:
+// its failure call log can include Authorization headers. Native fetch is not
+// attached to Playwright request diagnostics; transport errors are redacted.
+async function invokeWithSecret(apiId: string, secret: string) {
+  try {
+    return await fetch(baseURL + '/api/invoke/' + apiId, {
+      headers: { Authorization: 'Bearer ' + secret }, redirect: 'error', cache: 'no-store',
+    })
+  } catch {
+    throw new Error('Key invocation transport verification failed (credential omitted)')
+  }
+}
+
 test('admin explicitly archives an unpublished API while identity, history and invocation boundaries remain intact', async ({ page, browser }) => {
   const username = process.env.E2E_ADMIN_USERNAME, password = process.env.E2E_ADMIN_PASSWORD
   if (!username || !password) throw new Error('Missing isolated E2E admin configuration')
@@ -58,9 +73,7 @@ test('admin explicitly archives an unpublished API while identity, history and i
     expect(keyResult.key.id).toBe(keyId)
     expect(typeof keyResult.secret === 'string' && /^apk_[A-Za-z0-9_-]{43}$/.test(keyResult.secret)).toBe(true)
     secret = keyResult.secret
-    const beforeArchive = await reader.request.get('/api/invoke/' + apiId, {
-      headers: { Authorization: 'Bearer ' + secret },
-    })
+    const beforeArchive = await invokeWithSecret(apiId, secret)
     expect(beforeArchive.status()).toBe(200)
     expect(beforeArchive.headers()['x-api-response-source']).toBe('upstream')
     expect(upstreamCalls).toBe(1)
@@ -110,9 +123,7 @@ test('admin explicitly archives an unpublished API while identity, history and i
     const hidden = await reader.request.get('/api/catalog/' + apiId)
     expect(hidden.status()).toBe(404)
     expect((await hidden.json()).code).toBe('CATALOG_API_NOT_FOUND')
-    const afterArchive = await reader.request.get('/api/invoke/' + apiId, {
-      headers: { Authorization: 'Bearer ' + secret },
-    })
+    const afterArchive = await invokeWithSecret(apiId, secret)
     expect(afterArchive.status()).toBe(404)
     expect((await afterArchive.json()).code).toBe('INVOCATION_API_NOT_FOUND')
     expect(afterArchive.headers()['x-api-response-source']).toBe('platform')

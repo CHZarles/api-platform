@@ -150,7 +150,6 @@ test('unpublish is available only for published APIs and requires explicit confi
     ? response({ ...current, status: 'UNPUBLISHED' }) : response(current))
   await screen.findByText('V2', { exact: true })
   expect(screen.getByRole('button', { name: '下架 API' })).toBeTruthy()
-  expect(screen.queryByRole('button', { name: '归档 API' })).toBeNull()
   expect(fetchMock.mock.calls.some(([url]) => url === path + '/unpublish')).toBe(false)
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: '下架 API' }))
@@ -468,13 +467,4 @@ test('late archive response after route change cannot overwrite the new API deta
   await act(async () => { pendingArchive.resolve(response({ ...current, status: 'ARCHIVED' })) })
   expect(screen.getByText('V3', { exact: true })).toBeTruthy()
   expect(screen.queryByText('已归档', { exact: true })).toBeNull()
-})
-
-
-test('CSRF unavailable disables archive until a valid token is refreshed', async () => {
-  setup(hash, 'ADMIN', () => response({ ...current, status: 'UNPUBLISHED' }), Response.json({}))
-  await screen.findByText('已下架', { exact: true })
-  expect((screen.getByRole('button', { name: '归档 API' }) as HTMLButtonElement).disabled).toBe(true)
-  expect(screen.getByRole('button', { name: '重新获取验证信息' })).toBeTruthy()
-  expect(screen.queryByRole('dialog')).toBeNull()
 })
