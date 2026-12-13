@@ -1,6 +1,6 @@
 // Transport only. Domain modules own status/code matching, DTOs and recovery.
 // No logging, cache, implicit retry, replay or retained request/response errors.
-export type HttpFailureKind = 'network' | 'aborted' | 'invalid-json' | 'unexpected-status'
+export type HttpFailureKind = 'network' | 'aborted' | 'invalid-json' | 'invalid-media' | 'unexpected-status' | 'unverified-rejection'
 
 export class HttpTransportError extends Error {
   constructor(readonly kind: HttpFailureKind, readonly status?: number) {
@@ -37,4 +37,11 @@ export function requireExpectedStatus(response: Response, expectedStatus?: numbe
   if (expectedStatus !== undefined && response.status !== expectedStatus) {
     throw new HttpTransportError('unexpected-status', response.status)
   }
+}
+
+// Legacy JSON endpoints and stricter domain policies can opt into media checks.
+// A JSON-looking body with a non-JSON media type is not a verified response.
+export function requireJsonMedia(response: Response): void {
+  const media = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase()
+  if (media !== 'application/json') throw new HttpTransportError('invalid-media', response.status)
 }

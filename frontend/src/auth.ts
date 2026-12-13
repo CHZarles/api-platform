@@ -1,4 +1,4 @@
-import { fetchOnce, readJson, requireExpectedStatus } from './lib/httpClient'
+import { fetchOnce, HttpTransportError, readJson, requireExpectedStatus, requireJsonMedia } from './lib/httpClient'
 
 export type Identity = {
   user: { id: string; username: string; role: 'ADMIN' | 'USER' }
@@ -25,26 +25,71 @@ function record(value: unknown): value is Record<string, unknown> {
 function isProblem(value: unknown): value is Problem {
   return record(value) && Object.keys(value).every(key => ['code', 'message', 'request_id', 'errors'].includes(key))
     && typeof value.code === 'string' && typeof value.message === 'string'
-    && (value.request_id === undefined || typeof value.request_id === 'string')
+    && (value.request_id === undefined || (typeof value.request_id === 'string' && /\P{White_Space}/u.test(value.request_id)))
     && (value.errors === undefined || (Array.isArray(value.errors) && value.errors.every(item => record(item)
       && Object.keys(item).every(key => ['field', 'code', 'message'].includes(key))
       && typeof item.field === 'string' && typeof item.message === 'string'
       && (item.code === undefined || typeof item.code === 'string'))))
 }
 
-export async function apiRequest<T>(path: string, options?: RequestInit, expectedStatus?: number): Promise<T> {
+export type RejectionPair = readonly [status: number, code: string]
+
+export async function apiRequest<T>(
+  path: string, options?: RequestInit, expectedStatus?: number, knownRejections?: readonly RejectionPair[],
+): Promise<T> {
   const response = await fetchOnce(path, options)
   if (!response.ok) {
+    requireJsonMedia(response)
     const problem = await readJson(response)
-    if (!isProblem(problem)) throw new Error('Invalid HTTP problem')
-    // Domain callers continue to decide which status/code combinations are known.
+    const requestId = response.headers.get('X-Request-ID')
+    if (!isProblem(problem) || (requestId !== null && requestId !== problem.request_id)
+      || (knownRejections !== undefined && !knownRejections.some(([status, code]) => status === response.status && code === problem.code))) {
+      // Do not attach the body or treat an unverified write rejection as rollback.
+      throw new HttpTransportError('unverified-rejection', response.status)
+    }
     throw new AuthError(problem, response.status)
   }
   requireExpectedStatus(response, expectedStatus)
-  // Historical callers retain their signatures; domain-specific validators are
-  // responsible for the shape of successful data.
-  return response.status === 204 ? undefined as T : await readJson(response) as T
+  if (response.status === 204) return undefined as T
+  requireJsonMedia(response)
+  // Existing domain validators remain responsible for the success DTO.
+  return await readJson(response) as T
 }
+
+// Identity HTTP contract: classify only the pairs valid for this operation.
+// Keep the legacy public AuthError interface for already validated rejections.
+const sessionRejections: readonly RejectionPair[] = [
+  [401, 'AUTHENTICATION_REQUIRED'], [401, 'SESSION_EXPIRED'],
+  [503, 'SESSION_READ_FAILED'], [503, 'ACCOUNT_STATUS_READ_FAILED'],
+]
+const writeRejections: readonly RejectionPair[] = [...sessionRejections, [403, 'CSRF_TOKEN_INVALID']]
+const adminRejections: readonly RejectionPair[] = [
+  [403, 'ADMIN_REQUIRED'], [403, 'PASSWORD_CHANGE_REQUIRED'],
+]
+const inputRejections: readonly RejectionPair[] = [
+  [400, 'INVALID_REQUEST'], [415, 'UNSUPPORTED_MEDIA_TYPE'],
+]
+const targetRejections: readonly RejectionPair[] = [[400, 'INVALID_USER_ID'], [404, 'USER_NOT_FOUND']]
+const identityRejections = {
+  current: sessionRejections,
+  csrf: [...sessionRejections, [503, 'CSRF_TOKEN_UNAVAILABLE']],
+  login: [...writeRejections, ...inputRejections, [400, 'VALIDATION_FAILED'],
+    [401, 'INVALID_CREDENTIALS'], [403, 'PASSWORD_CHANGE_REQUIRED'], [503, 'CREDENTIAL_READ_FAILED'],
+    [503, 'CREDENTIAL_UPDATE_FAILED'], [503, 'SESSION_SAVE_FAILED']],
+  logout: [...writeRejections, [503, 'SESSION_REVOCATION_FAILED']],
+  create: [...writeRejections, ...adminRejections, ...inputRejections, [400, 'VALIDATION_FAILED'],
+    [409, 'USERNAME_ALREADY_EXISTS'], [503, 'ACCOUNT_CREATE_FAILED'], [503, 'ACCOUNT_CREATE_OUTCOME_UNKNOWN']],
+  list: [...sessionRejections, ...adminRejections],
+  status: [...writeRejections, ...adminRejections, ...inputRejections, ...targetRejections,
+    [409, 'SELF_DISABLE_FORBIDDEN'], [503, 'ACCOUNT_STATUS_UPDATE_FAILED'], [503, 'ACCOUNT_STATUS_OUTCOME_UNKNOWN']],
+  role: [...writeRejections, ...adminRejections, ...inputRejections, ...targetRejections,
+    [409, 'SELF_ROLE_CHANGE_FORBIDDEN'], [503, 'ROLE_UPDATE_FAILED'], [503, 'ROLE_UPDATE_OUTCOME_UNKNOWN']],
+  reset: [...writeRejections, ...adminRejections, ...inputRejections, ...targetRejections,
+    [400, 'VALIDATION_FAILED'], [409, 'SELF_RESET_FORBIDDEN'], [503, 'PASSWORD_RESET_FAILED'], [503, 'PASSWORD_RESET_OUTCOME_UNKNOWN']],
+  password: [...writeRejections, ...inputRejections, [400, 'VALIDATION_FAILED'],
+    [403, 'PASSWORD_CHANGE_NOT_REQUIRED'], [503, 'PASSWORD_CHANGE_FAILED'], [503, 'PASSWORD_CHANGE_OUTCOME_UNKNOWN']],
+} satisfies Record<string, readonly RejectionPair[]>
+
 
 // 身份成功响应先在网络边界验证，缺失改密状态不能获得目录资格。
 function parseIdentity(value: unknown): Identity {
@@ -58,8 +103,8 @@ function parseIdentity(value: unknown): Identity {
 }
 
 // 只有完整的实际 200 身份响应可以恢复当前会话。
-export const currentIdentity = async () => parseIdentity(await apiRequest<unknown>('/api/auth/me', undefined, 200))
-export const csrfToken = () => apiRequest<Token>('/api/auth/csrf')
+export const currentIdentity = async () => parseIdentity(await apiRequest<unknown>('/api/auth/me', undefined, 200, identityRejections.current))
+export const csrfToken = () => apiRequest<Token>('/api/auth/csrf', undefined, 200, identityRejections.csrf)
 
 // 登录成功与身份恢复采用同一数据约束，防止无效成功响应进入页面。
 export async function signIn(username: string, password: string, csrf: Token) {
@@ -67,11 +112,11 @@ export async function signIn(username: string, password: string, csrf: Token) {
     method: 'POST',
     headers: { [csrf.headerName]: csrf.token },
     body: new URLSearchParams({ username, password }),
-  }, 200))
+  }, 200, identityRejections.login))
 }
 
 export function signOut(csrf: Token) {
-  return apiRequest<void>('/api/auth/logout', { method: 'POST', headers: { [csrf.headerName]: csrf.token } })
+  return apiRequest<void>('/api/auth/logout', { method: 'POST', headers: { [csrf.headerName]: csrf.token } }, 204, identityRejections.logout)
 }
 
 export function createAccount(username: string, password: string, csrf: Token) {
@@ -79,12 +124,12 @@ export function createAccount(username: string, password: string, csrf: Token) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ username, password }),
-  })
+  }, 201, identityRejections.create)
 }
 
 // 读取管理员可见的当前账号状态，供列表展示与结果未知时核对。
 export function listAccounts() {
-  return apiRequest<{ users: Account[] }>('/api/admin/users')
+  return apiRequest<{ users: Account[] }>('/api/admin/users', undefined, 200, identityRejections.list)
 }
 
 // 以明确的目标状态更新账号，调用方决定何时手动重试。
@@ -93,7 +138,7 @@ export function changeAccountStatus(id: string, enabled: boolean, csrf: Token) {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ enabled }),
-  })
+  }, 200, identityRejections.status)
 }
 
 // 发送已确认的目标角色；角色变化后目标用户必须重新登录。
@@ -102,7 +147,7 @@ export function changeAccountRole(id: string, role: Account['role'], csrf: Token
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ role }),
-  })
+  }, 200, identityRejections.role)
 }
 
 // 管理员指定临时密码，服务端同时撤销目标全部旧会话。
@@ -111,7 +156,7 @@ export function resetPassword(id: string, temporaryPassword: string, csrf: Token
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ temporaryPassword }),
-  })
+  }, 204, identityRejections.reset)
 }
 
 // 待改密身份设置自己的新密码，成功后必须重新登录。
@@ -120,5 +165,5 @@ export function changePassword(newPassword: string, csrf: Token) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.headerName]: csrf.token },
     body: JSON.stringify({ newPassword }),
-  })
+  }, 204, identityRejections.password)
 }
