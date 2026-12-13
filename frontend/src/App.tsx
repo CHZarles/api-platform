@@ -4,6 +4,7 @@ import { UserManagement } from './UserManagement'
 import { ApiDraftManagement } from './ApiDraftManagement'
 import { ApiCatalog } from './ApiCatalog'
 import { ApiKeys, isKeyAddress } from './features/api-keys/ApiKeys'
+import { ApiManagement, isApiManagementAddress } from './features/api-operations/ApiManagement'
 import { SessionProvider, useSession } from './app/SessionProvider'
 import { AppShell } from './components/AppShell'
 import { AuthLayout } from './components/AuthLayout'
@@ -41,9 +42,10 @@ function AppContent() {
   const restricted = identity?.mustChangePassword === true
   const admin = identity?.user.role === 'ADMIN' && !restricted
   const keyAddress = isKeyAddress(hash)
+  const managementAddress = isApiManagementAddress(hash)
   const keysOpen = identity?.user.role === 'USER' && !restricted && keyAddress
-  const catalogOpen = identity !== null && !restricted && !keyAddress && (!admin || hash.startsWith('#/catalog'))
-  const usersOpen = admin && !keyAddress && !hash.startsWith('#/drafts') && !hash.startsWith('#/catalog')
+  const catalogOpen = identity !== null && !restricted && !keyAddress && !managementAddress && (!admin || hash.startsWith('#/catalog'))
+  const usersOpen = admin && !keyAddress && !managementAddress && !hash.startsWith('#/drafts') && !hash.startsWith('#/catalog')
   const renderedGeneration = captureGeneration()
   const renderedKeyScope = session.captureKeyScope()
 
@@ -308,7 +310,7 @@ function AppContent() {
   )
 
   if (identity && !restricted && !checking) return <AppShell identity={identity}
-    activeSection={keysOpen ? 'keys' : catalogOpen || keyAddress ? 'catalog' : usersOpen ? 'users' : 'drafts'}
+    activeSection={keysOpen ? 'keys' : catalogOpen || keyAddress || (managementAddress && !admin) ? 'catalog' : usersOpen ? 'users' : 'drafts'}
     logoutDisabled={!csrf || busy || passwordNeedsCheck} onLogout={() => void logout()}>
     <div className="space-y-6">
       {accountDialogOpen ? null : feedback}
@@ -329,6 +331,15 @@ function AppContent() {
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
         reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }}
         refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
+      {managementAddress && !admin && <Callout title="当前账号不能管理 API。" role="alert" variant="error">
+        <a className="underline" href="#/catalog">返回 API 目录</a>
+      </Callout>}
+      {admin && managementAddress && busy && <p role="status" className="text-sm text-muted-foreground">正在处理账户操作…</p>}
+      {admin && managementAddress && !busy && <ApiManagement
+        key={`api-management-${renderedGeneration}-${renderedKeyScope}-${hash}`} address={hash}
+        isCurrentIdentity={() => session.isCurrentKeyScope(renderedGeneration, renderedKeyScope)}
+        recoverSession={failure => recoverSession(failure, renderedGeneration)}
+        reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }} />}
       {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
         reloadIdentity={async () => { if (isCurrentGeneration(renderedGeneration)) await restoreIdentity() }}

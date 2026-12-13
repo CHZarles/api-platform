@@ -727,7 +727,8 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       </Callout>}
       {page.result.kind === 'ready' && <PublicationSummary version={page.result.value} />}
       <div className="flex flex-wrap items-center gap-2">
-        <Button asChild variant={page.result.kind === 'ready' ? 'primary' : 'secondary'}><a href="#/drafts">返回草稿列表</a></Button>
+        {page.result.kind === 'ready' && <Button asChild><a href={`#/apis/${page.result.value.apiId}`}>查看 API 当前状态</a></Button>}
+        <Button asChild variant="secondary"><a href="#/drafts">返回草稿列表</a></Button>
         <Button type="button" variant={page.result.kind === 'ready' ? 'secondary' : 'primary'} disabled={page.result.kind === 'loading'} onClick={() => void read(page)}>重新核对发布结果</Button>
         <Button asChild variant="ghost"><a href={`#/drafts/${page.id}/publish`}>重新查看发布检查</a></Button>
       </div>
