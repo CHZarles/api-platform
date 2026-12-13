@@ -1,0 +1,309 @@
+# Temporary isolated verification only. No product or permanent CI modifications.
+name: FE-008 targeted session verification
+'on':
+  push:
+    branches:
+    - frontend/verify/session-provider
+permissions:
+  contents: read
+env:
+  PRODUCT_SHA: 8d78b0dda45176753f6a65c943ec6b3d68a3b7f6
+  PRODUCT_TREE: 2657cc910a7ea3d0c5df3c6da900f9cd46fde4fc
+  BACKEND_TREE: b2cef7cde0c6e245459bc4395486931f6364cb8d
+  PACKAGE_BLOB: 6b81548a4dfa5417831dde21a081f7a992947cfe
+  LOCK_BLOB: 005969576c6e97a00aa3d888a200ca79a79ea106
+jobs:
+  real-service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: product/frontend
+    env:
+      RESULT_SCOPE: real-service
+      DB_NAME: fe008-session-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+    - name: Prepare isolated evidence directories
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/fe008-session/raw/real-service" "$RUNNER_TEMP/fe008-session/artifacts/real-service"
+        {
+          echo "RAW_DIR=$RUNNER_TEMP/fe008-session/raw/real-service"
+          echo "ARTIFACT_DIR=$RUNNER_TEMP/fe008-session/artifacts/real-service"
+        } >> "$GITHUB_ENV"
+    - uses: actions/checkout@v4
+      id: checkout
+      with:
+        ref: ${{ env.PRODUCT_SHA }}
+        path: product
+        persist-credentials: false
+    - uses: actions/setup-node@v4
+      with:
+        node-version-file: product/frontend/.nvmrc
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Verify pinned source, runtime and dependency blobs
+      id: source
+      working-directory: product
+      run: |
+        mkdir -p "$RAW_DIR"
+        test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+        test "$(git rev-parse HEAD^{tree})" = "$PRODUCT_TREE"
+        test "$(git rev-parse HEAD:backend)" = "$BACKEND_TREE"
+        test "$(git hash-object frontend/package.json)" = "$PACKAGE_BLOB"
+        test "$(git hash-object frontend/package-lock.json)" = "$LOCK_BLOB"
+        test "$(node -p 'process.versions.node')" = "$(cat frontend/.nvmrc)"
+        test "$(node -p 'process.versions.node.split(".")[0]')" = 22
+        test "$(npm --version)" = 10.9.8
+        python - <<'PYCODE'
+        import json, os, subprocess
+        from pathlib import Path
+        get = lambda *args: subprocess.check_output(args, text=True).strip()
+        manifest = {
+            'productSha': get('git', 'rev-parse', 'HEAD'), 'productTree': get('git', 'rev-parse', 'HEAD^{tree}'),
+            'workflowSha': os.environ['GITHUB_SHA'], 'scope': os.environ['RESULT_SCOPE'],
+            'node': get('node', '--version'), 'npm': get('npm', '--version'),
+            'packageBlob': get('git', 'hash-object', 'frontend/package.json'),
+            'lockBlob': get('git', 'hash-object', 'frontend/package-lock.json'),
+            'backendTree': get('git', 'rev-parse', 'HEAD:backend'),
+            'runId': os.environ['GITHUB_RUN_ID'], 'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
+            'scopeNote': 'Targeted session acceptance only',
+        }
+        Path(os.environ['RAW_DIR'], 'source.json').write_text(json.dumps(manifest, indent=2))
+        print(json.dumps(manifest))
+        PYCODE
+    - name: Prepare isolated fresh PostgreSQL 16
+      id: environment
+      working-directory: product
+      run: |
+        java -version > "$RAW_DIR/java-version.txt" 2>&1
+        for port in 15432 18080 4173; do test -z "$(ss -H -ltn "sport = :$port")"; done
+        dbpass=$(openssl rand -hex 24)
+        adminpass=$(openssl rand -hex 24)
+        echo "::add-mask::$dbpass"
+        echo "::add-mask::$adminpass"
+        {
+          echo 'DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/identity'
+          echo 'DATABASE_USERNAME=identity'
+          echo "DATABASE_PASSWORD=$dbpass"
+          echo 'BOOTSTRAP_ADMIN_USERNAME=admin'
+          echo "BOOTSTRAP_ADMIN_PASSWORD=$adminpass"
+          echo 'SESSION_COOKIE_SECURE=false'
+          echo 'E2E_ADMIN_USERNAME=admin'
+          echo "E2E_ADMIN_PASSWORD=$adminpass"
+          echo 'API_PROXY_TARGET=http://127.0.0.1:18080'
+          echo 'E2E_SESSION_FAULTS=false'
+          echo 'API_REPUBLICATION_ENABLED=false'
+        } >> "$GITHUB_ENV"
+        docker run --name "$DB_NAME" -d -p 127.0.0.1:15432:5432 -e POSTGRES_DB=identity -e POSTGRES_USER=identity -e POSTGRES_PASSWORD="$dbpass" postgres:16-alpine > "$RAW_DIR/database-container.txt"
+        docker image inspect postgres:16-alpine --format '{{json .RepoDigests}}' > "$RAW_DIR/postgres-image.json"
+        for attempt in $(seq 1 60); do
+          if docker exec "$DB_NAME" pg_isready -U identity -d identity >/dev/null 2>&1; then break; fi
+          sleep 2
+        done
+        docker exec "$DB_NAME" pg_isready -U identity -d identity > "$RAW_DIR/postgres-readiness.txt"
+        docker exec "$DB_NAME" psql -U identity -d identity -Atc 'SHOW server_version' > "$RAW_DIR/postgres-version.txt"
+        [[ "$(cat "$RAW_DIR/postgres-version.txt")" == 16.* ]]
+    - name: Install locked frontend and Chromium
+      id: install
+      run: |
+        mkdir -p "$RAW_DIR"
+        npm ci > "$RAW_DIR/npm-ci.log" 2>&1
+        npx --no-install playwright install --with-deps chromium > "$RAW_DIR/browser-install.log" 2>&1
+        npx --no-install playwright --version > "$RAW_DIR/playwright-version.txt"
+        node --input-type=module -e "import { chromium } from '@playwright/test'; const browser = await chromium.launch(); console.log(browser.version()); await browser.close()" > "$RAW_DIR/chromium-version.txt"
+    - name: Start pinned backend and verify every migration V1 through V12
+      id: backend
+      working-directory: product/backend
+      run: |
+        prepared=0
+        for attempt in $(seq 1 4); do
+          if timeout 90s ./mvnw --batch-mode --version > "$RAW_DIR/maven-preflight-$attempt.log" 2>&1; then
+            grep -F 'Apache Maven 3.9.16' "$RAW_DIR/maven-preflight-$attempt.log"
+            prepared=1
+            break
+          fi
+          echo "Maven wrapper download/preflight attempt $attempt failed"
+          sleep 3
+        done
+        test "$prepared" = 1
+        setsid ./mvnw --batch-mode spring-boot:run -Dspring-boot.run.arguments='--server.port=18080 --server.address=127.0.0.1' > "$RAW_DIR/backend.log" 2>&1 &
+        pid="$!"
+        echo "$pid" > "$RUNNER_TEMP/fe008-session-backend.pid"
+        ready=0
+        for attempt in $(seq 1 180); do
+          if curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null 2>&1; then ready=1; break; fi
+          if ! kill -0 "$pid" 2>/dev/null; then echo "Pinned backend process exited before readiness"; exit 1; fi
+          sleep 3
+        done
+        test "$ready" = 1
+        docker exec "$DB_NAME" psql -U identity -d identity -Atc "SELECT COALESCE(json_agg(t ORDER BY installed_rank), '[]'::json) FROM (SELECT installed_rank, version, description, type, script, checksum, success FROM flyway_schema_history) t" > "$RAW_DIR/migrations.json"
+        python - <<'PYCODE'
+        import json, os
+        from pathlib import Path
+        rows = json.loads(Path(os.environ['RAW_DIR'], 'migrations.json').read_text())
+        versioned = [row for row in rows if row['version'] is not None]
+        assert [row['version'] for row in versioned] == [str(number) for number in range(1, 13)]
+        assert all(row['success'] is True for row in rows)
+        print('FE008_SESSION_MIGRATIONS V1..V12 all successful on fresh PostgreSQL 16')
+        PYCODE
+    - name: Eleven targeted real-service session and Key checks, original assertions
+      id: e2e
+      if: ${{ !cancelled() && steps.backend.outcome == 'success' && steps.install.outcome == 'success' }}
+      run: |
+        curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null
+        test -z "$(ss -H -ltn 'sport = :4173')"
+        pattern='(?:授予和撤销管理员均撤销两份旧会话，新登录使用当前角色|管理员网页禁用与启用用户，已访问和未访问的旧会话均失效|账号禁用后目录撤下，重置密码后旧会话失效且临时密码只进入改密页|管理员被撤权后保存被拒绝并清空输入，旧草稿保留但未保存编号不存在|真实 CSRF 拒绝后手动重提，收到回执均清除旧提示并沿用编号|真实 CSRF 拒绝后手动重提，回执丢失均清除旧提示并沿用编号|管理员登录后可刷新恢复身份并退出|管理员创建账号后，普通用户可在独立会话登录|管理员重置后旧会话失效，用户完成强制改密并用新密码重新登录|Key UI creates one-time credential, external GET succeeds, refresh is metadata-only and revoke rejects new calls|Key create response lost after actual commit: recover original ID read-only and revoke without secret replay)$'
+        set +e
+        PLAYWRIGHT_JSON_OUTPUT_FILE="$RAW_DIR/e2e-report.json" npm run test:e2e -- --config=playwright.config.ts --workers=1 --retries=0 --trace=off --grep "$pattern" --reporter=line,json --output="$RAW_DIR/e2e-output" > "$RAW_DIR/e2e.log" 2>&1
+        rc=$?
+        set -e
+        echo "$rc" > "$RAW_DIR/e2e-exit.txt"
+        python - <<'PYCODE'
+        from collections import Counter
+        import json, os
+        from pathlib import Path
+        expected = ["授予和撤销管理员均撤销两份旧会话，新登录使用当前角色","管理员网页禁用与启用用户，已访问和未访问的旧会话均失效","账号禁用后目录撤下，重置密码后旧会话失效且临时密码只进入改密页","管理员被撤权后保存被拒绝并清空输入，旧草稿保留但未保存编号不存在","真实 CSRF 拒绝后手动重提，收到回执均清除旧提示并沿用编号","真实 CSRF 拒绝后手动重提，回执丢失均清除旧提示并沿用编号","管理员登录后可刷新恢复身份并退出","管理员创建账号后，普通用户可在独立会话登录","管理员重置后旧会话失效，用户完成强制改密并用新密码重新登录","Key UI creates one-time credential, external GET succeeds, refresh is metadata-only and revoke rejects new calls","Key create response lost after actual commit: recover original ID read-only and revoke without secret replay"]
+        root = Path(os.environ['RAW_DIR'])
+        report = json.loads((root / 'e2e-report.json').read_text())
+        def specs(suites):
+            for suite in suites:
+                yield from suite.get('specs', [])
+                yield from specs(suite.get('suites', []))
+        cases = list(specs(report['suites']))
+        summary = {'scope': 'FE-008 11 targeted real-service session checks', 'stats': report['stats'], 'titles': [case['title'] for case in cases], 'exactTitleSetMatches': Counter(case['title'] for case in cases) == Counter(expected)}
+        (root / 'e2e-summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2))
+        print(json.dumps(summary, ensure_ascii=False))
+        assert summary['exactTitleSetMatches'] and len(cases) == 11
+        assert report['stats']['expected'] == 11
+        assert all(report['stats'][key] == 0 for key in ('unexpected', 'skipped', 'flaky'))
+        assert all(len(case['tests']) == 1 and len(case['tests'][0]['results']) == 1 and case['tests'][0]['results'][0]['status'] == 'passed' for case in cases)
+        PYCODE
+        exit "$rc"
+    - name: Verify product source and dependency blobs stayed unchanged
+      id: source_clean
+      if: ${{ always() && steps.source.outcome == 'success' }}
+      working-directory: product
+      run: |
+        test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+        test "$(git rev-parse HEAD^{tree})" = "$PRODUCT_TREE"
+        git diff --exit-code HEAD
+        git diff --cached --exit-code
+        test -z "$(git status --porcelain --untracked-files=all)"
+        test "$(git hash-object frontend/package.json)" = "$PACKAGE_BLOB"
+        test "$(git hash-object frontend/package-lock.json)" = "$LOCK_BLOB"
+        echo '{"trackedAndUntrackedSourceClean":true,"dependencyBlobsUnchanged":true}' > "$RAW_DIR/source-clean.json"
+    - name: Stop isolated services and verify listening sockets are gone
+      id: cleanup
+      if: always()
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p "$RAW_DIR"
+        set +e
+        for file in "$RUNNER_TEMP"/fe008-session-*.pid; do
+          test -f "$file" || continue
+          pid=$(cat "$file")
+          if [[ "$pid" =~ ^[0-9]+$ ]]; then kill -TERM -- "-$pid" 2>/dev/null || true; fi
+        done
+        ports="15432 18080 4173"
+        for signal in TERM KILL; do
+          for port in $ports; do
+            for pid in $(ss -H -ltnp "sport = :$port" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | sort -u); do
+              kill -"$signal" "$pid" 2>/dev/null || true
+            done
+          done
+          for attempt in $(seq 1 10); do
+            remaining=0
+            for port in $ports; do test -z "$(ss -H -ltn "sport = :$port")" || remaining=1; done
+            test "$remaining" = 0 && break
+            sleep 1
+          done
+        done
+        docker rm -f "$DB_NAME" >/dev/null 2>&1 || true
+        rc=0
+        for port in $ports; do test -z "$(ss -H -ltn "sport = :$port")" || rc=1; done
+        if docker inspect "$DB_NAME" >/dev/null 2>&1; then rc=1; fi
+        printf '{"cleanupExitCode":%s,"ports":[15432,18080,4173],"databaseExpectedAbsent":true}\n' "$rc" > "$RAW_DIR/cleanup.json"
+        echo "FE008_SESSION_CLEANUP exit=$rc"
+        exit "$rc"
+    - name: Publish sanitized evidence and explicit execution outcomes
+      if: always()
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p "$RAW_DIR" "$ARTIFACT_DIR"
+        python - <<'PYCODE'
+        import base64, json, os, re, shutil
+        from pathlib import Path
+        raw, target = Path(os.environ['RAW_DIR']), Path(os.environ['ARTIFACT_DIR'])
+        secrets = [os.environ.get(key, '') for key in ('DATABASE_PASSWORD', 'BOOTSTRAP_ADMIN_PASSWORD', 'E2E_ADMIN_PASSWORD')]
+        uuid = re.compile(r'(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b')
+        field = re.compile(r"""(?ix)(["']?(?:password|temporaryPassword|newPassword|csrfToken|csrf_token|x-csrf-token|authorization|set-cookie|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;]+)""")
+        def text(value):
+            value = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', value)
+            for secret in secrets:
+                if secret: value = value.replace(secret, '[redacted]')
+            # Test passwords are random UUIDs; redact all UUID text in logs/reports too.
+            return field.sub(lambda match: match.group(1) + '"[redacted]"', uuid.sub('[synthetic-uuid]', re.sub(r'apk_[A-Za-z0-9_-]{43}', '[redacted-api-key]', value)))
+        def scrub(value):
+            if isinstance(value, dict):
+                value = dict(value)
+                # Playwright text attachments may be base64-encoded in the JSON reporter.
+                if isinstance(value.get('body'), str) and (value.get('contentType', '').startswith('text/') or value.get('contentType') == 'application/json'):
+                    decoded = base64.b64decode(value['body'], validate=True).decode('utf-8')
+                    if value.get('contentType') == 'application/json': decoded = json.dumps(scrub(json.loads(decoded)), ensure_ascii=False)
+                    else: decoded = text(decoded)
+                    value['body'] = base64.b64encode(decoded.encode()).decode()
+                return {key: ('[redacted]' if key.lower() in {'password', 'temporarypassword', 'newpassword', 'csrftoken', 'csrf_token', 'authorization', 'cookie', 'set-cookie'} else scrub(item)) for key, item in value.items()}
+            if isinstance(value, list): return [scrub(item) for item in value]
+            if isinstance(value, str): return text(value)
+            return value
+        for path in raw.rglob('*'):
+            if not path.is_file() or path.is_symlink(): continue
+            relative = path.relative_to(raw)
+            output = target / relative
+            # Do not publish raw reporter attachments, screenshots, traces, or test outputs.
+            if len(relative.parts) != 1 or path.name == 'e2e-report.json' or path.suffix not in {'.json', '.log', '.txt'}: continue
+            output.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix == '.png':
+                if not path.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('Invalid PNG evidence')
+                shutil.copyfile(path, output)
+            elif path.suffix == '.json':
+                try: value = scrub(json.loads(path.read_text()))
+                except json.JSONDecodeError:
+                    # Preserve malformed/partial report as text; never label it valid JSON.
+                    output.with_suffix('.invalid-json.txt').write_text(text(path.read_text(errors='replace')))
+                else: output.write_text(json.dumps(value, ensure_ascii=False, indent=2))
+            else: output.write_text(text(path.read_text(errors='replace')))
+        execution = {
+            'scope': os.environ['RESULT_SCOPE'], 'productSha': os.environ['PRODUCT_SHA'],
+            'workflowSha': os.environ['GITHUB_SHA'],
+            'steps': {key.removeprefix('OUTCOME_').lower(): value for key, value in os.environ.items() if key.startswith('OUTCOME_')},
+            'limitations': [
+                'Eleven original session-related tests only; no full E2E/UI/V2 matrix.',
+                'Chromium only; fresh PostgreSQL used for startup, not historical upgrade acceptance.',
+                'No screenshots, traces, raw reporter attachments or browser outputs uploaded.',
+                'Optional backend session-fault fixture remains disabled.',
+                'This workflow does not approve feature delivery, merging or deployment.',
+            ],
+        }
+        (target / 'execution.json').write_text(json.dumps(execution, indent=2))
+        print(json.dumps(execution))
+        PYCODE
+      env:
+        OUTCOME_SOURCE: ${{ steps.source.outcome }}
+        OUTCOME_ENVIRONMENT: ${{ steps.environment.outcome }}
+        OUTCOME_INSTALL: ${{ steps.install.outcome }}
+        OUTCOME_BACKEND: ${{ steps.backend.outcome }}
+        OUTCOME_E2E: ${{ steps.e2e.outcome }}
+        OUTCOME_SOURCE_CLEAN: ${{ steps.source_clean.outcome }}
+        OUTCOME_CLEANUP: ${{ steps.cleanup.outcome }}
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: fe008-session-real-service
+        path: ${{ env.ARTIFACT_DIR }}/
+        if-no-files-found: warn
+        retention-days: 14
