@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getManagedApi, isAdminApiRejection, unpublishManagedApi } from './api'
+import { AdminApiCsrfError, getManagedApi, hasValidCsrfToken, isAdminApiRejection, unpublishManagedApi } from './api'
 
 const apiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const sourceDraftId = 'c7553ff1-950a-4649-88f9-c6ca58352157'
@@ -162,4 +162,14 @@ test('network failure is an unknown outcome and is never retried', async () => {
   vi.stubGlobal('fetch', fetchMock)
   await expect(unpublishManagedApi(apiId, csrf)).rejects.toMatchObject({ kind: 'outcome-unknown' })
   expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+
+test.each([null, {}, { headerName: '', token: 'secret' }, { headerName: 'X-CSRF-TOKEN', token: '' },
+  { headerName: 'bad header', token: 'secret' }, { headerName: 'X-CSRF-TOKEN', token: 'bad\nvalue' },
+  { headerName: 'X-CSRF-TOKEN', token: 'secret', extra: true }])('rejects malformed CSRF token without sending a write', async token => {
+  const fetchMock = mock()
+  expect(hasValidCsrfToken(token)).toBe(false)
+  await expect(unpublishManagedApi(apiId, token as never)).rejects.toBeInstanceOf(AdminApiCsrfError)
+  expect(fetchMock).not.toHaveBeenCalled()
 })

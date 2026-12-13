@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Token } from '../../auth'
 import { PageHeader } from '../../components/PageHeader'
 import { Badge, Button, Callout, Card, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui'
-import { AdminApiWriteError, getManagedApi, isAdminApiRejection, isManagedApiId, unpublishManagedApi, type ManagedApi } from './api'
+import { AdminApiCsrfError, AdminApiWriteError, getManagedApi, hasValidCsrfToken, isAdminApiRejection, isManagedApiId, unpublishManagedApi, type ManagedApi } from './api'
 
 export function isApiManagementAddress(address: string) {
   return /^#\/apis(?:[/?#]|$)/.test(address)
@@ -137,7 +137,7 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
   }
 
   async function unpublish() {
-    if (!apiId || !csrf || action.kind === 'submitting' || action.kind === 'checking'
+    if (!apiId || !hasValidCsrfToken(csrf) || action.kind === 'submitting' || action.kind === 'checking'
       || view.kind !== 'ready' || view.value.status !== 'PUBLISHED' || !current(sequence.current)) return
     const started = sequence.current
     setAction({ kind: 'submitting' })
@@ -151,7 +151,9 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
     } catch (failure) {
       if (!current(started)) return
       setConfirmOpen(false)
-      if (isAdminApiRejection(failure, 401, 'AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED')) {
+      if (failure instanceof AdminApiCsrfError) {
+        setAction({ kind: 'csrf-required' })
+      } else if (isAdminApiRejection(failure, 401, 'AUTHENTICATION_REQUIRED', 'SESSION_EXPIRED')) {
         setView({ kind: 'recovering' })
         await recoverSession(failure)
       } else if (isAdminApiRejection(failure, 403, 'PASSWORD_CHANGE_REQUIRED')) {
@@ -183,6 +185,7 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
 
   const writing = action.kind === 'submitting' || action.kind === 'checking'
   const showUnpublish = view.kind === 'ready' && view.value.status === 'PUBLISHED'
+  const csrfReady = hasValidCsrfToken(csrf)
 
   return <section aria-label="API 管理详情" className="mx-auto min-w-0 max-w-4xl space-y-5 animate-slide-up-and-fade">
     <PageHeader label="API 管理详情" description="查看服务端确认的当前状态、版本与发布来源。"
@@ -201,13 +204,17 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
     {view.kind === 'ready' && <>
       <CurrentStatus value={view.value} />
       {action.kind === 'failed' && <Callout variant="error" role="alert" title="本次下架未完成。">服务端已确认本次操作回滚。请重新读取当前状态；如仍需下架，必须重新确认。</Callout>}
-      {action.kind === 'csrf-required' && <Callout variant="warning" role="status" title="验证信息已过期。">本次没有自动重提。请重新获取验证信息后，再手动确认下架。</Callout>}
+      {action.kind === 'csrf-required' && <Callout variant="warning" role="status" title="验证信息已过期。">本次没有自动重提。请重新确认下架操作。</Callout>}
       {action.kind === 'checking' && <Callout variant="neutral" role="status" title="正在核对下架结果。">只读取当前管理状态，不会再次提交下架请求。</Callout>}
       {action.kind === 'unknown-archived' && <Callout variant="warning" role="status" title="当前状态已核对为已归档。">下架请求没有恢复或改变归档状态；未重复提交。</Callout>}
       {action.kind === 'unknown-unpublished' && <Callout variant="warning" role="status" title="当前状态已核对为已下架。">无法确认是否由本次操作完成；没有重复提交。</Callout>}
       {action.kind === 'unknown-published' && <Callout variant="warning" role="status" title="当前状态仍为提供中。">本次下架结果未知，没有重复提交。如仍需下架，请重新确认后手动提交。</Callout>}
+      {!csrfReady && <Callout variant="warning" role="status" title="当前验证信息不可用。">
+        <p>获取有效验证信息后才能下架 API；不会发送写入请求。</p>
+        <Button type="button" variant="secondary" size="sm" className="mt-2" disabled={writing} onClick={() => void refreshToken()}>重新获取验证信息</Button>
+      </Callout>}
       {showUnpublish && <div className="flex justify-end border-t border-border/60 pt-4">
-        <Button type="button" variant="destructive" disabled={!csrf || writing} onClick={() => setConfirmOpen(true)}>下架 API</Button>
+        <Button type="button" variant="destructive" disabled={!csrfReady || writing} onClick={() => setConfirmOpen(true)}>下架 API</Button>
       </div>}
     </>}
     {action.kind === 'unknown-unreadable' && <Callout variant="error" role="alert" title="暂时无法确认下架结果。">已保留 API 编号且没有重复提交。请重新读取状态，确认前不要再次提交。</Callout>}
@@ -221,10 +228,10 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
           <p className="text-xs text-muted-foreground">API 编号</p>
           <code className="mt-1 block break-all font-mono text-xs">{apiId}</code>
         </div>
-        {!csrf && <Callout variant="warning" role="status" title="当前验证信息不可用。">请先重新获取验证信息，再回来确认下架。</Callout>}
+        {!csrfReady && <Callout variant="warning" role="status" title="当前验证信息不可用。">请先重新获取验证信息，再回来确认下架。</Callout>}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={writing} onClick={() => setConfirmOpen(false)}>取消</Button>
-          <Button type="button" variant="destructive" disabled={!csrf || writing} onClick={() => void unpublish()}>
+          <Button type="button" variant="destructive" disabled={!csrfReady || writing} onClick={() => void unpublish()}>
             {writing ? '正在提交…' : '确认下架 API'}
           </Button>
         </DialogFooter>

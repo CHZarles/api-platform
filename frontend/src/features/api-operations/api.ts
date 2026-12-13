@@ -16,6 +16,10 @@ export class AdminApiReadError extends Error {
   }
 }
 
+export class AdminApiCsrfError extends Error {
+  constructor() { super('当前验证信息不可用，请重新获取。') }
+}
+
 export class AdminApiWriteError extends Error {
   readonly kind = 'outcome-unknown' as const
   constructor() { super('暂时无法确认下架结果。') }
@@ -36,6 +40,12 @@ function record(value: unknown, required: string[], optional: string[] = []): va
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     && required.every(key => Object.hasOwn(value, key))
     && Object.keys(value).every(key => required.includes(key) || optional.includes(key))
+}
+
+export function hasValidCsrfToken(value: unknown): value is Token {
+  return record(value, ['headerName', 'token'])
+    && typeof value.headerName === 'string' && /^[A-Za-z0-9-]+$/.test(value.headerName)
+    && typeof value.token === 'string' && /^[\x21-\x7E]+$/.test(value.token)
 }
 
 const readRejections: readonly (readonly [number, string, string])[] = [
@@ -127,6 +137,7 @@ export async function getManagedApi(id: string, signal?: AbortSignal): Promise<M
 // GET only; this function never retries, refreshes CSRF or calls the upstream.
 export async function unpublishManagedApi(id: string, csrf: Token): Promise<ManagedApi> {
   if (!isManagedApiId(id)) throw new AdminApiReadError('invalid-input')
+  if (!hasValidCsrfToken(csrf)) throw new AdminApiCsrfError()
   let response: Response
   let body: unknown
   let requestId: string

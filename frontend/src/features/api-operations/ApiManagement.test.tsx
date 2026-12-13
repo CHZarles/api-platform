@@ -318,6 +318,7 @@ test('CSRF unavailable disables the destructive action until a token is availabl
   setup(hash, 'ADMIN', () => response(current), Response.json({}))
   await screen.findByText('V2', { exact: true })
   expect((screen.getByRole('button', { name: '下架 API' }) as HTMLButtonElement).disabled).toBe(true)
+  expect(screen.getByRole('button', { name: '重新获取验证信息' })).toBeTruthy()
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
