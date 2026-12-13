@@ -301,8 +301,9 @@ test('archived status discovered after an unknown unpublish result is not shown 
 
 
 test('409 API_ARCHIVED response reconciles through GET and never retries unpublish', async () => {
+  let reads = 0
   const fetchMock = setup(hash, 'ADMIN', url => url === path + '/unpublish'
-    ? rejection(409, 'API_ARCHIVED') : response({ ...current, status: 'ARCHIVED' }))
+    ? rejection(409, 'API_ARCHIVED') : response(++reads === 1 ? current : { ...current, status: 'ARCHIVED' }))
   await screen.findByText('V2', { exact: true })
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: '下架 API' }))
@@ -316,7 +317,7 @@ test('409 API_ARCHIVED response reconciles through GET and never retries unpubli
 test('CSRF unavailable disables the destructive action until a token is available', async () => {
   setup(hash, 'ADMIN', () => response(current), Response.json({}))
   await screen.findByText('V2', { exact: true })
-  expect(screen.getByRole('button', { name: '下架 API' })).toBeDisabled()
+  expect((screen.getByRole('button', { name: '下架 API' }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.queryByRole('dialog')).toBeNull()
 })
 
