@@ -33,7 +33,7 @@ const source: WorkingDraft = {
 const props = {
   address, apiId, apiStatus: 'PUBLISHED' as 'PUBLISHED' | 'UNPUBLISHED' | 'ARCHIVED', versionNumber: 1, sourceDraftId: draftId, csrf,
   isCurrentIdentity: () => true, recoverSession: vi.fn(async () => true),
-  reloadIdentity: vi.fn(async () => {}), refreshToken: vi.fn(async () => {}), clearNotice: vi.fn(),
+  reloadIdentity: vi.fn(async () => {}), refreshToken: vi.fn(async () => {}), refreshManagement: vi.fn(async () => {}), clearNotice: vi.fn(),
 }
 function mount(overrides: Partial<typeof props> = {}) {
   window.history.replaceState(null, '', '/' + address)
@@ -212,4 +212,34 @@ test('unknown create keeps its original ID while displaying a different shared s
   await waitFor(() => expect(mocks.specific).toHaveBeenCalledTimes(2))
   expect(mocks.specific.mock.calls[1][1]).toBe(originalId)
   expect(mocks.create).toHaveBeenCalledTimes(1)
+})
+
+
+test('base-version conflict refreshes the parent management status rather than retrying against stale V1', async () => {
+  mocks.current.mockResolvedValue(null)
+  mocks.create.mockRejectedValue(new WorkingDraftRejection({
+    code: 'WORKING_DRAFT_BASE_CONFLICT', message: 'fixture', request_id: 'r',
+  }, 409))
+  mount()
+  await screen.findByText('当前没有活动工作草稿')
+  await userEvent.setup().click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText(/正在重新读取管理状态和工作来源/)
+  expect(props.refreshManagement).toHaveBeenCalledTimes(1)
+  expect(mocks.create).toHaveBeenCalledTimes(1)
+})
+
+test('CSRF rejection refreshes and reloads the source instead of keeping the old editable form', async () => {
+  mocks.current.mockResolvedValue(source)
+  mocks.save.mockRejectedValue(new WorkingDraftRejection({
+    code: 'CSRF_TOKEN_INVALID', message: 'fixture', request_id: 'r',
+  }, 403))
+  mocks.specific.mockResolvedValue({ ...source, revision: 1, configuration: { ...baseConfig, name: '刷新后的服务端内容' } })
+  mount()
+  await screen.findByText('EDITABLE')
+  await userEvent.setup().click(screen.getByRole('button', { name: '保存工作草稿' }))
+  await screen.findByText(/验证信息已刷新，已重新读取当前来源和修订/)
+  expect((screen.getByLabelText('API 名称') as HTMLInputElement).value).toBe('刷新后的服务端内容')
+  expect(mocks.save).toHaveBeenCalledTimes(1)
+  expect(props.refreshToken).toHaveBeenCalledTimes(1)
+  expect(mocks.specific).toHaveBeenCalledWith(apiId, draftId, undefined)
 })

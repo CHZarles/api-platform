@@ -280,7 +280,7 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
       <WorkingDraftPanel address={address} apiId={view.value.apiId} apiStatus={view.value.status}
         versionNumber={view.value.versionNumber} sourceDraftId={view.value.sourceDraftId} csrf={csrf}
         isCurrentIdentity={isCurrentIdentity} recoverSession={recoverSession} reloadIdentity={reloadIdentity}
-        refreshToken={refreshToken} clearNotice={clearNotice} />
+        refreshToken={refreshToken} refreshManagement={() => read()} clearNotice={clearNotice} />
       {action.kind === 'failed' && <Callout variant="error" role="alert" title="本次下架未完成。">服务端已确认本次操作回滚。请重新读取当前状态；如仍需下架，必须重新确认。</Callout>}
       {action.kind === 'csrf-required' && <Callout variant="warning" role="status" title="验证信息已过期。">本次没有自动重提。请重新确认下架操作。</Callout>}
       {archiveAction === 'failed' && <Callout variant="error" role="alert" title="本次归档未完成。">服务端已确认本次归档回滚。请重新读取当前状态；如仍需归档，必须重新确认。</Callout>}

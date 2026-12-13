@@ -19,6 +19,7 @@ type Props = {
   recoverSession: (failure: unknown) => Promise<boolean>
   reloadIdentity: () => Promise<void>
   refreshToken: () => Promise<void>
+  refreshManagement: () => Promise<void>
   clearNotice: () => void
 }
 
@@ -127,7 +128,7 @@ export function WorkingDraftPanel({
     }
   }
 
-  async function reconcileCreate(pending: PendingCreate, started: number) {
+  async function reconcileCreate(pending: PendingCreate, started: number, afterCsrfRejection = false) {
     if (!current(started)) return
     setState('unknown-create')
     setBusy(true)
@@ -148,8 +149,14 @@ export function WorkingDraftPanel({
         return
       }
       setPendingCreate(pending)
-      setState('unknown-create')
-      setNotice('尚未查到原请求编号或活动工作草稿。一次未查到不能证明在途请求不会提交；这里只能继续 GET 核对，不会自动再次建立。')
+      if (afterCsrfRejection) {
+        setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
+        setCanCreate(apiAllowsCreate())
+        setNotice('验证信息已刷新，原编号和基准尚未查到活动来源。本次请求未自动重提；如仍需建立，请手动确认使用原编号重试。')
+      } else {
+        setState('unknown-create')
+        setNotice('尚未查到原请求编号或活动工作草稿。一次未查到不能证明在途请求不会提交；这里只能继续 GET 核对，不会自动再次建立。')
+      }
     } catch (failure) {
       if (!current(started)) return
       if (await handleIdentityFailure(failure, started)) return
@@ -161,14 +168,14 @@ export function WorkingDraftPanel({
     }
   }
 
-  async function reconcileSave(started: number, draftId: string) {
+  async function reconcileSave(started: number, draftId: string, message = '') {
     if (!current(started)) return
     setState('unknown-save')
     setBusy(true)
     try {
       const latest = await readSpecificSource(apiId, draftId)
       if (!current(started)) return
-      if (latest) install(latest, '保存结果未知，已重新读取同一来源的当前修订和内容。无法据此判定本次保存是否提交；请检查后再决定下一步。')
+      if (latest) install(latest, message || '保存结果未知，已重新读取同一来源的当前修订和内容。无法据此判定本次保存是否提交；请检查后再决定下一步。')
       else {
         setState('unknown-save')
         setNotice('原工作来源暂未查到。不能据此断定保存未提交；请继续只读核对，不会自动重提。')
@@ -204,14 +211,15 @@ export function WorkingDraftPanel({
       if (!current(started)) return
       if (failure instanceof WorkingDraftCsrfError
         || isWorkingDraftRejection(failure, 403, 'CSRF_TOKEN_INVALID')) {
-        setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
-        setCanCreate(apiAllowsCreate())
-        setError('验证信息已过期。本次没有自动重提；请重新获取验证信息后，再明确建立工作草稿。')
+        setError('')
+        setNotice('验证信息已过期，正在刷新验证信息并只读核对原工作来源。')
         await refreshToken()
+        if (current(started)) await reconcileCreate(pending, started, true)
       } else if (await handleIdentityFailure(failure, started)) {
         return
       } else if (isWorkingDraftRejection(failure, 409, 'WORKING_DRAFT_BASE_CONFLICT')) {
-        await readLatest(started, 'API 当前版本已变化，已重新读取工作草稿状态。请按最新版本重新确认建立。')
+        setNotice('API 当前版本已变化，正在重新读取管理状态和工作来源。')
+        await refreshManagement()
       } else if (isWorkingDraftRejection(failure, 409, 'API_ARCHIVED')) {
         await readLatest(started, 'API 已归档；只读核对现有工作来源。')
       } else if (isWorkingDraftRejection(failure, 400, 'INVALID_REQUEST', 'VALIDATION_FAILED')
@@ -267,8 +275,11 @@ export function WorkingDraftPanel({
       if (!current(started)) return
       if (failure instanceof WorkingDraftCsrfError
         || isWorkingDraftRejection(failure, 403, 'CSRF_TOKEN_INVALID')) {
-        setError('验证信息已过期。本次没有自动重提；请重新获取后，再手动确认保存。')
+        setError('')
+        setNotice('验证信息已过期，正在刷新验证信息并重新读取当前保存内容。此次不会自动重提。')
         await refreshToken()
+        if (current(started)) await reconcileSave(started, originalId,
+          '验证信息已刷新，已重新读取当前来源和修订。本次保存没有自动重提；请检查后再决定是否手动保存。')
       } else if (await handleIdentityFailure(failure, started)) {
         return
       } else if (isWorkingDraftRejection(failure, 409, 'DRAFT_REVISION_CONFLICT')) {
