@@ -166,6 +166,11 @@ test('reads the latest published working source as FROZEN when no active source 
   await screen.findByText('FROZEN')
   expect(mocks.specific).toHaveBeenCalledWith(apiId, draftId, expect.anything())
   expect(screen.queryByRole('button', { name: '保存工作草稿' })).toBeNull()
+  expect(screen.getByRole('button', { name: '建立工作草稿' })).toBeTruthy()
+  mocks.create.mockResolvedValue({ ...source, id: '8f86a16c-4598-48bc-9762-28ec7fbd80e8', baseVersionNumber: 2 })
+  await userEvent.setup().click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText('EDITABLE')
+  expect(mocks.create.mock.calls[0][2]).toBe(2)
 })
 
 test('archived API renders a retained READ_ONLY source without create or save controls', async () => {
@@ -188,4 +193,23 @@ test('late save result after route change cannot update the previous API panel',
   window.history.replaceState(null, '', '/#/apis/8f86a16c-4598-48bc-9762-28ec7fbd80e8')
   await act(async () => finish({ ...source, revision: 1 }))
   expect(screen.queryByText('已保存工作草稿。')).toBeNull()
+})
+
+
+test('unknown create keeps its original ID while displaying a different shared source read-only', async () => {
+  const other = { ...source, id: '8f86a16c-4598-48bc-9762-28ec7fbd80e8' }
+  mocks.current.mockResolvedValueOnce(null).mockResolvedValue(other)
+  mocks.create.mockRejectedValue(new WorkingDraftWriteError('create'))
+  mocks.specific.mockResolvedValue(null)
+  mount()
+  await screen.findByText('当前没有活动工作草稿')
+  await userEvent.setup().click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText(/发现当前共享工作草稿的编号与本次请求不同/)
+  const originalId = mocks.create.mock.calls[0][1]
+  expect(screen.getByRole('button', { name: '继续核对原编号' })).toBeTruthy()
+  expect((screen.getByLabelText('API 名称') as HTMLInputElement).disabled).toBe(true)
+  await userEvent.setup().click(screen.getByRole('button', { name: '继续核对原编号' }))
+  await waitFor(() => expect(mocks.specific).toHaveBeenCalledTimes(2))
+  expect(mocks.specific.mock.calls[1][1]).toBe(originalId)
+  expect(mocks.create).toHaveBeenCalledTimes(1)
 })

@@ -50,6 +50,7 @@ export function WorkingDraftPanel({
   const [form, setForm] = useState<WorkingConfiguration | null>(null)
   const [busy, setBusy] = useState(false)
   const [saveBlocked, setSaveBlocked] = useState(false)
+  const [canCreate, setCanCreate] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null)
@@ -60,11 +61,12 @@ export function WorkingDraftPanel({
     return sequence.current === started && window.location.hash === address && isCurrentIdentity()
   }
 
-  function install(value: WorkingDraft, message = '') {
+  function install(value: WorkingDraft, message = '', clearPending = true, allowCreate = false) {
     setDraft(value)
     setForm(copyConfiguration(value.configuration))
     setSaveBlocked(false)
-    setPendingCreate(null)
+    if (clearPending) setPendingCreate(null)
+    setCanCreate(allowCreate)
     setState('ready')
     setNotice(message)
     setError('')
@@ -99,16 +101,19 @@ export function WorkingDraftPanel({
     setError('')
     try {
       let value = await readCurrentSource(apiId, controller.signal)
+      let historical = false
       if (!current(started)) return
       if (!value && versionNumber > 1) {
         value = await readSpecificSource(apiId, sourceDraftId, controller.signal)
+        historical = true
         if (!current(started)) return
       }
-      if (value) install(value, message)
+      if (value) install(value, message, true, historical && value.state === 'FROZEN' && apiStatus !== 'ARCHIVED')
       else {
         setDraft(null)
         setForm(null)
         setPendingCreate(null)
+        setCanCreate(apiStatus !== 'ARCHIVED')
         setState('empty')
         setNotice(message)
       }
@@ -134,9 +139,10 @@ export function WorkingDraftPanel({
       const activeDraft = await readCurrentSource(apiId)
       if (!current(started)) return
       if (activeDraft) {
-        install(activeDraft, activeDraft.id === pending.id
-          ? '已按原编号查到工作草稿。'
-          : '发现当前共享工作草稿的编号与本次请求不同。它只证明当前存在共享来源，不能证明本次建立请求已完成；已显示服务端当前来源。')
+        if (activeDraft.id === pending.id) install(activeDraft, '已按原编号查到工作草稿。')
+        else install(activeDraft,
+          '发现当前共享工作草稿的编号与本次请求不同。它只证明当前存在共享来源，不能证明本次建立请求已完成；当前来源暂时只读展示，请继续核对原编号。',
+          false, false)
         return
       }
       setPendingCreate(pending)
@@ -176,11 +182,12 @@ export function WorkingDraftPanel({
   }
 
   async function create() {
-    if (busy || state !== 'empty' || apiStatus === 'ARCHIVED' || !csrf || (!pendingCreate && !window.crypto?.randomUUID)
+    if (busy || !(state === 'empty' || (state === 'ready' && canCreate)) || apiStatus === 'ARCHIVED' || !csrf || (!pendingCreate && !window.crypto?.randomUUID)
       || !isCurrentIdentity() || window.location.hash !== address) return
     const pending = pendingCreate ?? { id: crypto.randomUUID(), baseVersionNumber: versionNumber }
     const started = ++sequence.current
     setPendingCreate(pending)
+    setCanCreate(false)
     setBusy(true)
     setError('')
     setNotice('')
@@ -195,7 +202,8 @@ export function WorkingDraftPanel({
       if (!current(started)) return
       if (failure instanceof WorkingDraftCsrfError
         || isWorkingDraftRejection(failure, 403, 'CSRF_TOKEN_INVALID')) {
-        setState('empty')
+        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
+        setCanCreate(apiStatus !== 'ARCHIVED')
         setError('验证信息已过期。本次没有自动重提；请重新获取验证信息后，再明确建立工作草稿。')
         await refreshToken()
       } else if (await handleIdentityFailure(failure, started)) {
@@ -208,15 +216,18 @@ export function WorkingDraftPanel({
         || isWorkingDraftRejection(failure, 413, 'DRAFT_BODY_TOO_LARGE')
         || isWorkingDraftRejection(failure, 415, 'UNSUPPORTED_MEDIA_TYPE')) {
         setPendingCreate(null)
-        setState('empty')
+        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
+        setCanCreate(apiStatus !== 'ARCHIVED')
         setError('服务端拒绝了建立请求，请检查请求格式后重新读取。')
       } else if (isWorkingDraftRejection(failure, 409, 'DRAFT_ID_EXISTS', 'WORKING_DRAFT_ID_CONFLICT')) {
         setPendingCreate(null)
-        setState('empty')
+        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
+        setCanCreate(apiStatus !== 'ARCHIVED')
         setError('本次建立请求与已有来源编号冲突。没有覆盖或自动换号；请重新读取当前工作草稿。')
       } else if (isWorkingDraftRejection(failure, 503, 'WORKING_DRAFT_CREATE_FAILED')) {
-        setState('empty')
-        setError('服务端已确认本次未建立工作草稿。请重新读取当前状态，再由你明确发起新操作。')
+        setState(draft?.state === 'FROZEN' && apiStatus !== 'ARCHIVED' ? 'ready' : 'empty')
+        setCanCreate(apiStatus !== 'ARCHIVED')
+        setError('服务端已确认本次未建立工作草稿。可使用原编号与基准，由你明确重试。')
       } else {
         await reconcileCreate(pending, started)
       }
@@ -285,7 +296,7 @@ export function WorkingDraftPanel({
     return () => { sequence.current += 1; active.current?.abort() }
   }, [apiId, address, apiStatus, versionNumber, sourceDraftId])
 
-  const editable = state === 'ready' && draft?.state === 'EDITABLE' && apiStatus !== 'ARCHIVED'
+  const editable = state === 'ready' && draft?.state === 'EDITABLE' && apiStatus !== 'ARCHIVED' && !pendingCreate
   const readOnly = state === 'ready' && draft !== null && draft.state !== 'EDITABLE'
   const csrfReady = hasValidCsrfToken(csrf)
 
@@ -296,13 +307,14 @@ export function WorkingDraftPanel({
         <p className="text-sm text-muted-foreground">所有管理员共享当前工作来源；保存不会改变线上发布版本。</p>
       </div>
       <div className="flex flex-wrap gap-2">
+        {pendingCreate && state === 'ready' && <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void reconcileCreate(pendingCreate, ++sequence.current)}>继续核对原编号</Button>}
         {(state === 'failed' || state === 'unknown-create' || state === 'unknown-save') &&
           <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => {
             if (state === 'unknown-create' && pendingCreate) void reconcileCreate(pendingCreate, ++sequence.current)
             else if (state === 'unknown-save' && draft) void reconcileSave(++sequence.current, draft.id)
             else void readLatest()
           }}>{state.startsWith('unknown') ? '继续核对结果' : '重新读取'}</Button>}
-        {state === 'empty' && apiStatus !== 'ARCHIVED' &&
+        {(state === 'empty' || (state === 'ready' && canCreate)) && apiStatus !== 'ARCHIVED' &&
           <Button type="button" size="sm" disabled={busy || !csrfReady} onClick={() => void create()}>{pendingCreate ? '使用原编号重试建立' : '建立工作草稿'}</Button>}
       </div>
     </div>
@@ -338,7 +350,8 @@ export function WorkingDraftPanel({
           <div className="min-w-0"><dt className="text-muted-foreground">所属 API</dt><dd className="break-all font-mono text-foreground">{draft.apiId}</dd></div>
         </dl>
         {notice && <Callout variant="neutral" role="status" title={notice} />}
-        {error && <Callout variant="error" role="alert" title={error} />}
+        {error && <Callout variant="error" role="alert" title={error} />
+        {pendingCreate && <Callout variant="warning" role="status" title="原建立请求仍待核对。">当前显示的是另一个管理员的共享来源。此来源暂时只读展示；继续核对原编号前，不会允许修改或重复建立。</Callout>}
       </Card>
 
       <WorkingDraftEditor form={form} editable={editable} busy={busy} onChange={setForm} />

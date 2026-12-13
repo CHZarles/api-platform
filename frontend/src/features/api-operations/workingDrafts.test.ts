@@ -166,3 +166,25 @@ test.each([
     expect(String(failure)).not.toContain('untrusted')
   }
 })
+
+
+test('specific-source GET rejects a valid DTO for a different source ID', async () => {
+  mock(response({ ...value, id: '8f86a16c-4598-48bc-9762-28ec7fbd80e8' }))
+  await expect(getWorkingDraft(apiId, draftId)).rejects.toMatchObject({ kind: 'unverified-result' })
+})
+
+test('save receipt comparison normalizes omitted nested input-field members like JSON serialization', async () => {
+  const baseline = { ...value, revision: 2 }
+  const input: WorkingConfigurationInput = {
+    ...config,
+    inputFields: [{ location: 'QUERY', name: 'sku', type: 'STRING', required: undefined }],
+  }
+  const saved: WorkingConfiguration = {
+    ...config,
+    inputFields: [{ location: 'QUERY', name: 'sku', type: 'STRING' }],
+  }
+  const result = { ...baseline, revision: 3, configuration: saved }
+  const fetchMock = mock(response(result))
+  expect(await saveWorkingDraft(baseline, input, csrf)).toEqual(result)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})

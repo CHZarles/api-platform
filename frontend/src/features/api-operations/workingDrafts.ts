@@ -197,7 +197,7 @@ function problemFailure(status: number, body: unknown, requestId: string,
   throw new WorkingDraftRejection({ code: known[1], message: known[2], request_id: requestId }, known[0])
 }
 
-async function readWorkingDraft(path: string, apiId: string, signal?: AbortSignal): Promise<WorkingDraft> {
+async function readWorkingDraft(path: string, apiId: string, expectedDraftId?: string, signal?: AbortSignal): Promise<WorkingDraft> {
   let response: Response
   let body: unknown
   let requestId: string
@@ -213,17 +213,19 @@ async function readWorkingDraft(path: string, apiId: string, signal?: AbortSigna
     body = await readJson(response)
   } catch { return unverifiedRead() }
   if (!response.ok) return problemFailure(response.status, body, requestId, readRejections, unverifiedRead)
-  return workingDraft(body, apiId, unverifiedRead)
+  const value = workingDraft(body, apiId, unverifiedRead)
+  if (expectedDraftId !== undefined && value.id !== expectedDraftId) return unverifiedRead()
+  return value
 }
 
 export async function getCurrentWorkingDraft(apiId: string, signal?: AbortSignal): Promise<WorkingDraft> {
   if (!isManagedApiId(apiId)) return invalidInput()
-  return readWorkingDraft('/api/admin/apis/' + apiId + '/working-draft', apiId, signal)
+  return readWorkingDraft('/api/admin/apis/' + apiId + '/working-draft', apiId, undefined, signal)
 }
 
 export async function getWorkingDraft(apiId: string, draftId: string, signal?: AbortSignal): Promise<WorkingDraft> {
   if (!isManagedApiId(apiId) || !isManagedApiId(draftId)) return invalidInput()
-  return readWorkingDraft('/api/admin/apis/' + apiId + '/working-drafts/' + draftId, apiId, signal)
+  return readWorkingDraft('/api/admin/apis/' + apiId + '/working-drafts/' + draftId, apiId, draftId, signal)
 }
 
 export async function createWorkingDraft(apiId: string, id: string, baseVersionNumber: number, csrf: Token): Promise<WorkingDraft> {
@@ -254,8 +256,14 @@ export async function createWorkingDraft(apiId: string, id: string, baseVersionN
 }
 
 function normalizeConfiguration(value: WorkingConfigurationInput): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(value).filter(([key, item]) =>
+  const normalized = Object.fromEntries(Object.entries(value).filter(([key, item]) =>
     item !== undefined && item !== null && !(key === 'description' && item === '')))
+  if (Array.isArray(normalized.inputFields)) {
+    normalized.inputFields = normalized.inputFields.map(field => Object.fromEntries(
+      Object.entries(field).filter(([, item]) => item !== undefined && item !== null),
+    ))
+  }
+  return normalized
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
