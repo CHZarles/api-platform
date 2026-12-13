@@ -370,3 +370,49 @@ test('目录文档将调用路径置于技术编号与参数之前，不额外�
   expect(screen.getByRole('button', { name: '复制路径' })).toBeTruthy()
   expect(fetchMock.mock.calls).toEqual([[`/api/catalog/${apiId}`, undefined]])
 })
+
+test('同一 API 重新读取当前 V2 文档：路径稳定、旧配置撤下、示例保持原文', async () => {
+  window.history.replaceState(null, '', `#/catalog/${apiId}`)
+  const next = deferred()
+  const v2 = {
+    ...detail,
+    name: '库存查询新版本',
+    versionNumber: 2,
+    inputFields: [{ location: 'QUERY', name: 'warehouse', type: 'STRING', required: false }],
+    responseExample: ' { "count":9007199254740993 } ',
+  }
+  const fetchMock = vi.fn().mockResolvedValueOnce(json(detail)).mockReturnValueOnce(next.promise)
+  vi.stubGlobal('fetch', fetchMock)
+  const user = userEvent.setup()
+  const { recoverSession, reloadIdentity } = mount()
+  await screen.findByText(detail.name)
+  expect(within(screen.getByText('版本号', { exact: true }).parentElement!).getByText('1', { exact: true })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: '重新读取 API 文档' }))
+  expect(screen.queryByText(detail.name, { exact: true })).toBeNull()
+  expect(screen.queryByRole('button', { name: '复制路径' })).toBeNull()
+  await act(async () => next.resolve(json(v2)))
+  await screen.findByText(v2.name, { exact: true })
+  expect(within(screen.getByText('版本号', { exact: true }).parentElement!).getByText('2', { exact: true })).toBeTruthy()
+  expect(screen.getByText(detail.invocationPath, { exact: true })).toBeTruthy()
+  expect(screen.getByText('warehouse', { exact: true })).toBeTruthy()
+  expect(screen.getByText('false', { exact: true })).toBeTruthy()
+  expect(screen.getByText(v2.responseExample, { normalizer: value => value }).textContent).toBe(v2.responseExample)
+  expect(screen.queryByText(detail.name, { exact: true })).toBeNull()
+  expect(fetchMock.mock.calls).toEqual([[ `/api/catalog/${apiId}`, undefined ], [ `/api/catalog/${apiId}`, undefined ]])
+  expect(window.location.hash).toBe(`#/catalog/${apiId}`)
+  expect(recoverSession).not.toHaveBeenCalled()
+  expect(reloadIdentity).not.toHaveBeenCalled()
+})
+
+test.each([0, 2147483648, '2'])('无效当前版本 %s 不展示旧文档或复制入口', async versionNumber => {
+  window.history.replaceState(null, '', `#/catalog/${apiId}`)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(detail)).mockResolvedValueOnce(json({ ...detail, versionNumber })))
+  const { recoverSession, reloadIdentity } = mount()
+  await screen.findByText(detail.name)
+  await userEvent.setup().click(screen.getByRole('button', { name: '重新读取 API 文档' }))
+  await screen.findByText('暂时无法读取 API 目录，请重试。')
+  expect(screen.queryByText(detail.name, { exact: true })).toBeNull()
+  expect(screen.queryByRole('button', { name: '复制路径' })).toBeNull()
+  expect(recoverSession).not.toHaveBeenCalled()
+  expect(reloadIdentity).not.toHaveBeenCalled()
+})

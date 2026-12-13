@@ -24,7 +24,7 @@ test('目录读取只 GET 当前地址，完整文档保留示例原文与 false
 test.each([
   ['完整配置', { ...detail, configuration: { upstreamBaseUrl: 'secret' } }],
   ['错误编号', { ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}` }],
-  ['错误版本', { ...detail, versionNumber: 2 }],
+  ['错误版本', { ...detail, versionNumber: 0 }],
   ['错误方法', { ...detail, method: 'POST' }],
   ['缺少字段数组', { apiId, invocationPath: detail.invocationPath, versionNumber: 1, name: '库存查询', method: 'GET' }],
   ['空说明', { ...detail, description: null }],
@@ -100,3 +100,25 @@ test.each([
 function jsonPage(ids: string[], nextAfter: string | null) {
   return Response.json({ items: ids.map(apiId => ({ apiId, name: '库存查询' })), nextAfter })
 }
+
+// V12 当前文档版本值域扩大，其他白名单与路径约束保持不变。
+test.each([1, 2, 2147483647])('目录接受正整数当前发布版本 %s 且保留原文', async versionNumber => {
+  const version = { ...detail, versionNumber }
+  const fetchMock = vi.fn().mockResolvedValue(Response.json(version))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await getCatalogApi(apiId)).toEqual(version)
+  expect(fetchMock.mock.calls).toEqual([[`/api/catalog/${apiId}`, undefined]])
+})
+
+test.each([undefined, null, -1, 0, 1.5, 2147483647.5, 2147483648, 9007199254740992, '2', true, {}, [2]])('目录拒绝非法版本值 %s', async versionNumber => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...detail, versionNumber })))
+  await expect(getCatalogApi(apiId)).rejects.toThrow('Invalid catalog detail')
+})
+
+test.each([
+  { ...detail, versionNumber: 2, invocationPath: `/api/invoke/${otherId}` },
+  { ...detail, versionNumber: 2, configuration: { upstreamBaseUrl: 'not-public' } },
+])('合法 V2 不能绕过稳定路径或公共白名单', async body => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
+  await expect(getCatalogApi(apiId)).rejects.toThrow('Invalid catalog detail')
+})
