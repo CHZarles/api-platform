@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import { WorkingDraftPanel } from './WorkingDraftPanel'
@@ -154,4 +154,38 @@ test('CSRF rejection refreshes the token but does not automatically resubmit the
   await screen.findByText(/验证信息已过期/)
   expect(mocks.save).toHaveBeenCalledTimes(1)
   expect(props.refreshToken).toHaveBeenCalledTimes(1)
+})
+
+
+test('reads the latest published working source as FROZEN when no active source exists', async () => {
+  mocks.current.mockRejectedValue(new WorkingDraftRejection({
+    code: 'WORKING_DRAFT_NOT_FOUND', message: 'fixture', request_id: 'r',
+  }, 404))
+  mocks.specific.mockResolvedValue({ ...source, state: 'FROZEN', revision: 1 })
+  mount({ versionNumber: 2 })
+  await screen.findByText('FROZEN')
+  expect(mocks.specific).toHaveBeenCalledWith(apiId, draftId, expect.anything())
+  expect(screen.queryByRole('button', { name: '保存工作草稿' })).toBeNull()
+})
+
+test('archived API renders a retained READ_ONLY source without create or save controls', async () => {
+  mocks.current.mockResolvedValue({ ...source, state: 'READ_ONLY' })
+  mount({ apiStatus: 'ARCHIVED' })
+  await screen.findByText('READ_ONLY')
+  expect(screen.queryByRole('button', { name: '建立工作草稿' })).toBeNull()
+  expect(screen.queryByRole('button', { name: '保存工作草稿' })).toBeNull()
+  expect((screen.getByLabelText('API 名称') as HTMLInputElement).disabled).toBe(true)
+})
+
+test('late save result after route change cannot update the previous API panel', async () => {
+  let finish!: (value: WorkingDraft) => void
+  mocks.current.mockResolvedValue(source)
+  mocks.save.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  mount()
+  await screen.findByText('EDITABLE')
+  await userEvent.setup().click(screen.getByRole('button', { name: '保存工作草稿' }))
+  await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
+  window.history.replaceState(null, '', '/#/apis/8f86a16c-4598-48bc-9762-28ec7fbd80e8')
+  await act(async () => finish({ ...source, revision: 1 }))
+  expect(screen.queryByText('已保存工作草稿。')).toBeNull()
 })
