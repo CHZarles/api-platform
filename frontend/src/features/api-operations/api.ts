@@ -60,6 +60,22 @@ const readRejections: readonly (readonly [number, string, string])[] = [
   [503, 'ADMIN_API_READ_FAILED', '暂时无法读取 API 当前状态。'],
 ]
 
+const archiveRejections: readonly (readonly [number, string, string])[] = [
+  [400, 'INVALID_REQUEST', 'API 管理地址有误。'],
+  [401, 'AUTHENTICATION_REQUIRED', '登录已失效，请重新登录。'],
+  [401, 'SESSION_EXPIRED', '登录已过期，请重新登录。'],
+  [403, 'CSRF_TOKEN_INVALID', '页面验证信息已过期，请重新获取后重新确认。'],
+  [403, 'PASSWORD_CHANGE_REQUIRED', '请先完成密码修改。'],
+  [403, 'ADMIN_REQUIRED', '当前账号不能管理 API。'],
+  [404, 'ADMIN_API_NOT_FOUND', '本次未查到此 API。'],
+  [409, 'API_NOT_UNPUBLISHED', '请先下架 API，再进行归档。'],
+  [503, 'SESSION_READ_FAILED', '暂时无法读取登录状态。'],
+  [503, 'ACCOUNT_STATUS_READ_FAILED', '暂时无法读取账号状态。'],
+  [503, 'ADMIN_API_READ_FAILED', '暂时无法读取 API 当前状态。'],
+  [503, 'API_ARCHIVE_FAILED', '服务端已确认本次归档未完成。'],
+  [503, 'API_ARCHIVE_OUTCOME_UNKNOWN', '暂时无法确认归档结果。'],
+]
+
 const writeRejections: readonly (readonly [number, string, string])[] = [
   [400, 'INVALID_REQUEST', 'API 管理地址有误。'],
   [401, 'AUTHENTICATION_REQUIRED', '登录已失效，请重新登录。'],
@@ -156,5 +172,39 @@ export async function unpublishManagedApi(id: string, csrf: Token): Promise<Mana
   if (!response.ok) return problemFailure(response.status, body, requestId, writeRejections, unknownWrite)
   const value = statusValue(body, id, unknownWrite)
   if (value.status !== 'UNPUBLISHED') return unknownWrite()
+  return value
+}
+
+
+export class AdminApiArchiveError extends Error {
+  readonly kind = 'outcome-unknown' as const
+  constructor() { super('暂时无法确认归档结果。') }
+}
+
+function unknownArchive(): never { throw new AdminApiArchiveError() }
+
+// Archiving is a distinct lifecycle command. It is available only after a
+// current management GET reports UNPUBLISHED; this adapter never retries.
+export async function archiveManagedApi(id: string, csrf: Token): Promise<ManagedApi> {
+  if (!isManagedApiId(id)) throw new AdminApiReadError('invalid-input')
+  if (!hasValidCsrfToken(csrf)) throw new AdminApiCsrfError()
+  let response: Response
+  let body: unknown
+  let requestId: string
+  try {
+    response = await fetchOnce('/api/admin/apis/' + id + '/archive', {
+      method: 'POST',
+      headers: { Accept: 'application/json', [csrf.headerName]: csrf.token },
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    })
+    requestId = responseMetadata(response)
+    if (!requestId) return unknownArchive()
+    requireJsonMedia(response)
+    if (response.ok) requireExpectedStatus(response, 200)
+    body = await readJson(response)
+  } catch { return unknownArchive() }
+  if (!response.ok) return problemFailure(response.status, body, requestId, archiveRejections, unknownArchive)
+  const value = statusValue(body, id, unknownArchive)
+  if (value.status !== 'ARCHIVED') return unknownArchive()
   return value
 }

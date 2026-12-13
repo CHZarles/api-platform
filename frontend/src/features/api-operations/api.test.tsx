@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { AdminApiCsrfError, getManagedApi, hasValidCsrfToken, isAdminApiRejection, unpublishManagedApi } from './api'
+import { AdminApiArchiveError, AdminApiCsrfError, archiveManagedApi, getManagedApi, hasValidCsrfToken, isAdminApiRejection, unpublishManagedApi } from './api'
 
 const apiId = '7f86a16c-4598-48bc-9762-28ec7fbd80e8'
 const sourceDraftId = 'c7553ff1-950a-4649-88f9-c6ca58352157'
@@ -172,4 +172,77 @@ test.each([null, {}, { headerName: '', token: 'secret' }, { headerName: 'X-CSRF-
   expect(hasValidCsrfToken(token)).toBe(false)
   await expect(unpublishManagedApi(apiId, token as never)).rejects.toBeInstanceOf(AdminApiCsrfError)
   expect(fetchMock).not.toHaveBeenCalled()
+})
+
+
+test('archive sends one explicit empty-body POST with CSRF and validates the confirmed 200 ARCHIVED DTO', async () => {
+  const result = { ...value, status: 'ARCHIVED' }
+  const fetchMock = mock(response(result))
+  expect(await archiveManagedApi(apiId, csrf)).toEqual(result)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  const [path, options] = fetchMock.mock.calls[0]
+  expect(path).toBe('/api/admin/apis/' + apiId + '/archive')
+  expect(options).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+  expect(options.body).toBeUndefined()
+  const headers = new Headers(options.headers)
+  expect(headers.get('Accept')).toBe('application/json')
+  expect(headers.get(csrf.headerName)).toBe(csrf.token)
+  expect(headers.has('Content-Type')).toBe(false)
+})
+
+test('invalid API ID or CSRF token never sends the archive command', async () => {
+  const fetchMock = mock()
+  await expect(archiveManagedApi(apiId.toUpperCase(), csrf)).rejects.toMatchObject({ kind: 'invalid-input' })
+  await expect(archiveManagedApi(apiId, {} as never)).rejects.toBeInstanceOf(AdminApiCsrfError)
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+test.each([
+  ['wrong status', { ...value, status: 'UNPUBLISHED' }],
+  ['wrong API ID', { ...value, apiId: sourceDraftId, status: 'ARCHIVED' }],
+  ['wrong path', { ...value, invocationPath: '/api/invoke/' + sourceDraftId, status: 'ARCHIVED' }],
+  ['extra member', { ...value, status: 'ARCHIVED', extra: true }],
+])('archive treats %s as an unknown write result', async (_label, body) => {
+  const fetchMock = mock(response(body))
+  await expect(archiveManagedApi(apiId, csrf)).rejects.toBeInstanceOf(AdminApiArchiveError)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  () => response({ ...value, status: 'ARCHIVED' }, 201),
+  () => response({ ...value, status: 'ARCHIVED' }, 200, { 'Cache-Control': 'private' }),
+  () => response({ ...value, status: 'ARCHIVED' }, 200, { 'X-Request-ID': '' }),
+  () => response({ ...value, status: 'ARCHIVED' }, 200, { 'Content-Type': 'text/plain' }),
+  () => new Response('not json', { status: 200, headers }),
+  () => response({ code: 'API_ARCHIVE_OUTCOME_UNKNOWN', message: 'x', request_id: 'other' }, 503),
+  () => response({ code: 'SESSION_EXPIRED', message: 'x', request_id: 'fixture-request' }, 500),
+])('archive never interprets an unverified response as success or failure', async make => {
+  const fetchMock = mock(make())
+  await expect(archiveManagedApi(apiId, csrf)).rejects.toBeInstanceOf(AdminApiArchiveError)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  [409, 'API_NOT_UNPUBLISHED'],
+  [503, 'API_ARCHIVE_FAILED'],
+  [503, 'API_ARCHIVE_OUTCOME_UNKNOWN'],
+  [503, 'ADMIN_API_READ_FAILED'],
+  [403, 'CSRF_TOKEN_INVALID'],
+  [401, 'SESSION_EXPIRED'],
+  [403, 'ADMIN_REQUIRED'],
+  [404, 'ADMIN_API_NOT_FOUND'],
+] as const)('archive classifies exact rejection pair %s %s', async (status, code) => {
+  mock(response({ code, message: 'untrusted server message', request_id: 'fixture-request' }, status))
+  try { await archiveManagedApi(apiId, csrf); throw new Error('Expected rejection') }
+  catch (failure) {
+    expect(isAdminApiRejection(failure, status, code)).toBe(true)
+    expect(String(failure)).not.toContain('untrusted server message')
+  }
+})
+
+test('archive network failure is an unknown outcome and is never retried', async () => {
+  const fetchMock = vi.fn().mockRejectedValue(new Error('untrusted network error'))
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(archiveManagedApi(apiId, csrf)).rejects.toBeInstanceOf(AdminApiArchiveError)
+  expect(fetchMock).toHaveBeenCalledTimes(1)
 })
