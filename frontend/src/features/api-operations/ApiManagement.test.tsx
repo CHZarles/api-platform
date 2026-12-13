@@ -116,9 +116,13 @@ test.each([false, true])('late old-target result or identity rejection cannot re
 })
 
 test('expired current management read returns to login without preserving management data', async () => {
-  setup(hash, 'ADMIN', () => rejection(401, 'SESSION_EXPIRED'))
-  await screen.findByRole('heading', { name: '登录', exact: true })
-  expect(screen.queryByRole('region', { name: 'API 管理详情' })).toBeNull()
+  const fetchMock = setup(hash, 'ADMIN', () => rejection(401, 'SESSION_EXPIRED'))
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === path)).toBe(true))
+  await screen.findByText('登录已过期，请重新登录', { exact: true })
+  await waitFor(() => {
+    expect(screen.getByRole('heading', { name: '登录', exact: true })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'API 管理详情' })).toBeNull()
+  })
 })
 
 test('verified historical receipt links to independent current state, never reads it implicitly', async () => {
