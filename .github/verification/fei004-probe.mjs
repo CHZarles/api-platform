@@ -234,6 +234,39 @@ async function checkConsoleLayout(reader, doc) {
 }
 
 
+async function keyDangerContrast(page, button) {
+  await expect(button).toBeEnabled()
+  async function sample(state) {
+    // Await relevant transitions; sample actual paint, never override theme/opacity.
+    await button.evaluate(async el=>{
+      const nodes=[];for(let p=el;p;p=p.parentElement)nodes.push(p)
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+      const animations=nodes.flatMap(n=>n.getAnimations()).filter(a=>a.pending||a.playState==='running')
+      await Promise.all(animations.map(a=>a.finished.catch(e=>{if(e?.name!=='AbortError')throw e})))
+    })
+    const measured=await contrast(button)
+    return {state,...measured}
+  }
+  const result=[]
+  await page.mouse.move(0,0);await button.evaluate(el=>el.blur())
+  result.push(await sample('normal'))
+  await button.hover();result.push(await sample('hover'))
+  await page.mouse.move(0,0)
+  for(let index=0;index<60;index++){
+    if(await button.evaluate(el=>el===document.activeElement))break
+    await page.keyboard.press('Tab')
+  }
+  await expect(button).toBeFocused()
+  expect(await button.evaluate(el=>el.matches(':focus-visible'))).toBe(true)
+  result.push(await sample('keyboard focus'))
+  await button.hover();await page.mouse.down()
+  try{
+    expect(await button.evaluate(el=>el.matches(':active'))).toBe(true)
+    result.push(await sample('active'))
+  }finally{await page.mouse.move(0,0);await page.mouse.up()}
+  return result
+}
+
 async function keyLayouts() {
   for(const width of [1440,390,320])for(const dark of [false,true]) {
     const tag=width+'-'+(dark?'dark':'light')
@@ -269,16 +302,17 @@ async function keyLayouts() {
         expect(await page.evaluate(()=>!document.querySelector('[aria-label="一次性完整密钥"]'))).toBe(true)
         const detail=await geometry(page,'key-detail',width,dark)
         const revoke=region.getByRole('button',{name:'撤销 Key',exact:true})
-        const revokeContrast=await contrast(revoke)
+        const revokeContrast=await keyDangerContrast(page,revoke)
         await revoke.focus();await revoke.press('Enter')
         const dialog=page.getByRole('dialog',{name:'撤销 API Key？',exact:true})
         await expect(dialog).toBeVisible()
         await capture(page,'key-revoke-confirm-'+tag)
+        const confirmContrast=await keyDangerContrast(page,dialog.getByRole('button',{name:'确认撤销',exact:true}))
         await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(revoke).toBeFocused()
         await revoke.click();await dialog.getByRole('button',{name:'确认撤销',exact:true}).click()
         await expect(region.getByText('已撤销',{exact:true})).toBeVisible()
         const revoked=await geometry(page,'key-revoked',width,dark)
-        return {empty,list,detail,revoked,createContrast,revokeContrast,noSecretScreenshots:true}
+        return {empty,list,detail,revoked,createContrast,revokeContrast,confirmContrast,noSecretScreenshots:true}
       } finally { await ctx.close() }
     })
   }
