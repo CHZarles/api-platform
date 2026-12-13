@@ -1,0 +1,345 @@
+# Temporary verification only. No merge, deployment or feature approval.
+# Product is the pinned console implementation; the probe retains all original cases and adds a separate console matrix.
+# FE-007 separate isolated V1/V2 and disabled-flag regression; no production flag change.
+name: FE-007 isolated catalog V2 compatibility
+'on':
+  push:
+    branches:
+    - frontend/verify/http-client
+permissions:
+  contents: read
+env:
+  PRODUCT_SHA: d95dc1fb65750aee4379ec07205edbd2721e2c9e
+  PRODUCT_TREE: f2f2f742d5f0d77fc95b0c9d892e6f0ff6308e4a
+  BACKEND_TREE: b2cef7cde0c6e245459bc4395486931f6364cb8d
+  PACKAGE_BLOB: 6b81548a4dfa5417831dde21a081f7a992947cfe
+  LOCK_BLOB: 005969576c6e97a00aa3d888a200ca79a79ea106
+  PROBE_BLOB: 713e1060fa26df646983ca40d8f0c95aa4d139da
+jobs:
+  real-service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+        working-directory: product/frontend
+    env:
+      RESULT_SCOPE: real-service
+      DB_NAME: fei004-repairs-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+    - name: Prepare isolated evidence directories
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/fei004-repairs/raw/real-service" "$RUNNER_TEMP/fei004-repairs/artifacts/real-service"
+        {
+          echo "RAW_DIR=$RUNNER_TEMP/fei004-repairs/raw/real-service"
+          echo "ARTIFACT_DIR=$RUNNER_TEMP/fei004-repairs/artifacts/real-service"
+        } >> "$GITHUB_ENV"
+    - uses: actions/checkout@v4
+      id: checkout
+      with:
+        ref: ${{ env.PRODUCT_SHA }}
+        path: product
+        persist-credentials: false
+    - uses: actions/checkout@v4
+      id: harness
+      with:
+        ref: ${{ github.sha }}
+        path: harness
+        sparse-checkout: .github/verification
+        persist-credentials: false
+    - uses: actions/setup-node@v4
+      with:
+        node-version-file: product/frontend/.nvmrc
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '21'
+    - name: Verify pinned source, runtime and dependency blobs
+      id: source
+      working-directory: product
+      run: |
+        mkdir -p "$RAW_DIR"
+        test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+        test "$(git rev-parse HEAD^{tree})" = "$PRODUCT_TREE"
+        test "$(git rev-parse HEAD:backend)" = "$BACKEND_TREE"
+        test "$(git hash-object frontend/package.json)" = "$PACKAGE_BLOB"
+        test "$(git hash-object frontend/package-lock.json)" = "$LOCK_BLOB"
+        test "$(node -p 'process.versions.node')" = "$(cat frontend/.nvmrc)"
+        test "$(node -p 'process.versions.node.split(".")[0]')" = 22
+        test "$(npm --version)" = 10.9.8
+        python - <<'PYCODE'
+        import json, os, subprocess
+        from pathlib import Path
+        get = lambda *args: subprocess.check_output(args, text=True).strip()
+        manifest = {
+            'productSha': get('git', 'rev-parse', 'HEAD'), 'productTree': get('git', 'rev-parse', 'HEAD^{tree}'),
+            'workflowSha': os.environ['GITHUB_SHA'], 'scope': os.environ['RESULT_SCOPE'],
+            'node': get('node', '--version'), 'npm': get('npm', '--version'),
+            'packageBlob': get('git', 'hash-object', 'frontend/package.json'),
+            'lockBlob': get('git', 'hash-object', 'frontend/package-lock.json'),
+            'backendTree': get('git', 'rev-parse', 'HEAD:backend'),
+            'runId': os.environ['GITHUB_RUN_ID'], 'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'],
+            'm1Decision': 'Not made by this verification workflow',
+        }
+        Path(os.environ['RAW_DIR'], 'source.json').write_text(json.dumps(manifest, indent=2))
+        print(json.dumps(manifest))
+        PYCODE
+    - name: Verify pinned extended probe and prepare fresh PostgreSQL 16
+      id: environment
+      working-directory: product
+      run: |
+        probe="$GITHUB_WORKSPACE/harness/.github/verification/fei004-probe.mjs"
+        test -f "$probe"
+        test "$(git hash-object "$probe")" = "$PROBE_BLOB"
+        printf '{"probeBlob":"%s","originalRun":"48798674239","expectedOriginalResults":71,"expectedConsoleResults":26}\n' "$PROBE_BLOB" > "$RAW_DIR/probe-source.json"
+        java -version > "$RAW_DIR/java-version.txt" 2>&1
+        for port in 15432 18080 4173; do test -z "$(ss -H -ltn "sport = :$port")"; done
+        dbpass=$(openssl rand -hex 24)
+        adminpass=$(openssl rand -hex 24)
+        echo "::add-mask::$dbpass"
+        echo "::add-mask::$adminpass"
+        {
+          echo 'DATABASE_URL=jdbc:postgresql://127.0.0.1:15432/identity'
+          echo 'DATABASE_USERNAME=identity'
+          echo "DATABASE_PASSWORD=$dbpass"
+          echo 'BOOTSTRAP_ADMIN_USERNAME=admin'
+          echo "BOOTSTRAP_ADMIN_PASSWORD=$adminpass"
+          echo 'SESSION_COOKIE_SECURE=false'
+          echo 'E2E_ADMIN_USERNAME=admin'
+          echo "E2E_ADMIN_PASSWORD=$adminpass"
+          echo 'API_PROXY_TARGET=http://127.0.0.1:18080'
+          echo 'E2E_SESSION_FAULTS=false'
+          echo 'API_REPUBLICATION_ENABLED=false'
+        } >> "$GITHUB_ENV"
+        docker run --name "$DB_NAME" -d -p 127.0.0.1:15432:5432 -e POSTGRES_DB=identity -e POSTGRES_USER=identity -e POSTGRES_PASSWORD="$dbpass" postgres:16-alpine > "$RAW_DIR/database-container.txt"
+        docker image inspect postgres:16-alpine --format '{{json .RepoDigests}}' > "$RAW_DIR/postgres-image.json"
+        for attempt in $(seq 1 60); do
+          if docker exec "$DB_NAME" pg_isready -U identity -d identity >/dev/null 2>&1; then break; fi
+          sleep 2
+        done
+        docker exec "$DB_NAME" pg_isready -U identity -d identity > "$RAW_DIR/postgres-readiness.txt"
+        docker exec "$DB_NAME" psql -U identity -d identity -Atc 'SHOW server_version' > "$RAW_DIR/postgres-version.txt"
+        [[ "$(cat "$RAW_DIR/postgres-version.txt")" == 16.* ]]
+    - name: Install locked frontend and Chromium
+      id: install
+      run: |
+        mkdir -p "$RAW_DIR"
+        npm ci > "$RAW_DIR/npm-ci.log" 2>&1
+        npx --no-install playwright install --with-deps chromium > "$RAW_DIR/browser-install.log" 2>&1
+        npx --no-install playwright --version > "$RAW_DIR/playwright-version.txt"
+        node --input-type=module -e "import { chromium } from '@playwright/test'; const browser = await chromium.launch(); console.log(browser.version()); await browser.close()" > "$RAW_DIR/chromium-version.txt"
+    - name: Start pinned backend and verify every migration V1 through V12
+      id: backend
+      working-directory: product/backend
+      run: |
+        prepared=0
+        for attempt in $(seq 1 4); do
+          if timeout 90s ./mvnw --batch-mode --version > "$RAW_DIR/maven-preflight-$attempt.log" 2>&1; then
+            grep -F 'Apache Maven 3.9.16' "$RAW_DIR/maven-preflight-$attempt.log"
+            prepared=1
+            break
+          fi
+          echo "Maven wrapper download/preflight attempt $attempt failed"
+          sleep 3
+        done
+        test "$prepared" = 1
+        setsid ./mvnw --batch-mode spring-boot:run -Dspring-boot.run.arguments='--server.port=18080 --server.address=127.0.0.1' > "$RAW_DIR/backend.log" 2>&1 &
+        pid="$!"
+        echo "$pid" > "$RUNNER_TEMP/fei004-repairs-backend.pid"
+        ready=0
+        for attempt in $(seq 1 180); do
+          if curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null 2>&1; then ready=1; break; fi
+          if ! kill -0 "$pid" 2>/dev/null; then echo "Pinned backend process exited before readiness"; exit 1; fi
+          sleep 3
+        done
+        test "$ready" = 1
+        docker exec "$DB_NAME" psql -U identity -d identity -Atc "SELECT COALESCE(json_agg(t ORDER BY installed_rank), '[]'::json) FROM (SELECT installed_rank, version, description, type, script, checksum, success FROM flyway_schema_history) t" > "$RAW_DIR/migrations.json"
+        python - <<'PYCODE'
+        import json, os
+        from pathlib import Path
+        rows = json.loads(Path(os.environ['RAW_DIR'], 'migrations.json').read_text())
+        versioned = [row for row in rows if row['version'] is not None]
+        assert [row['version'] for row in versioned] == [str(number) for number in range(1, 13)]
+        assert all(row['success'] is True for row in rows)
+        print('FEI004_REPAIRS_MIGRATIONS V1..V12 all successful on fresh PostgreSQL 16')
+        PYCODE
+    - name: Real V1 to V2 to disabled-flag V2 browser compatibility
+      id: v2
+      if: ${{ !cancelled() && steps.backend.outcome == 'success' && steps.install.outcome == 'success' }}
+      run: |
+        probe="$GITHUB_WORKSPACE/harness/.github/verification/catalog-version-probe.mjs"
+        test "$(git hash-object "$probe")" = "811fce65af6baa04f3e8e2bd17d3a4e00f7c1a2d"
+        backend_pid="$RUNNER_TEMP/fei004-repairs-backend.pid"
+        stop_backend() {
+          kill -TERM -- "-$(cat "$backend_pid")" 2>/dev/null || true
+          for attempt in $(seq 1 60); do
+            test -z "$(ss -H -ltn 'sport = :18080')" && return 0
+            sleep 1
+          done
+          return 1
+        }
+        start_backend() {
+          local flag="$1"
+          (cd ../backend && exec setsid env API_REPUBLICATION_ENABLED="$flag" ./mvnw --batch-mode spring-boot:run -Dspring-boot.run.arguments='--server.port=18080 --server.address=127.0.0.1') > "$RAW_DIR/backend-version-$flag.log" 2>&1 &
+          echo "$!" > "$backend_pid"
+          for attempt in $(seq 1 180); do
+            curl -fsS http://127.0.0.1:18080/api/auth/csrf >/dev/null 2>&1 && return 0
+            sleep 3
+          done
+          return 1
+        }
+        test -z "$(ss -H -ltn 'sport = :4173')"
+        setsid npm run dev -- --host 127.0.0.1 --port 4173 --strictPort > "$RAW_DIR/version-vite.log" 2>&1 &
+        vitepid=$!
+        echo "$vitepid" > "$RUNNER_TEMP/fei004-repairs-version-vite.pid"
+        trap 'kill -TERM -- "-$vitepid" 2>/dev/null || true' EXIT
+        for attempt in $(seq 1 60); do
+          curl -fsS http://127.0.0.1:4173/ >/dev/null 2>&1 && break
+          sleep 1
+        done
+        curl -fsS http://127.0.0.1:4173/ >/dev/null
+        stop_backend
+        start_backend true
+        node "$probe" enabled "$RAW_DIR/version-public-state.json" > "$RAW_DIR/version-enabled.log" 2>&1
+        grep '^CATALOG_VERSION_ACCEPTANCE ' "$RAW_DIR/version-enabled.log"
+        stop_backend
+        start_backend false
+        node "$probe" disabled "$RAW_DIR/version-public-state.json" > "$RAW_DIR/version-disabled.log" 2>&1
+        grep '^CATALOG_VERSION_ACCEPTANCE ' "$RAW_DIR/version-disabled.log"
+        python - <<'PYCODE'
+        import os,json
+        from pathlib import Path
+        root=Path(os.environ['RAW_DIR'])
+        results=[]
+        for mode in ('enabled','disabled'):
+            lines=[x.removeprefix('CATALOG_VERSION_ACCEPTANCE ') for x in (root/f'version-{mode}.log').read_text().splitlines() if x.startswith('CATALOG_VERSION_ACCEPTANCE ')]
+            assert len(lines)==1
+            result=json.loads(lines[0])
+            assert result['stage']==mode and len(result['checks'])==3
+            results.append(result)
+        (root/'catalog-version-summary.json').write_text(json.dumps(results,indent=2))
+        PYCODE
+    - name: Verify product source and dependency blobs stayed unchanged
+      id: source_clean
+      if: ${{ always() && steps.source.outcome == 'success' }}
+      working-directory: product
+      run: |
+        test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+        test "$(git rev-parse HEAD^{tree})" = "$PRODUCT_TREE"
+        git diff --exit-code HEAD
+        git diff --cached --exit-code
+        test -z "$(git status --porcelain --untracked-files=all)"
+        test "$(git hash-object frontend/package.json)" = "$PACKAGE_BLOB"
+        test "$(git hash-object frontend/package-lock.json)" = "$LOCK_BLOB"
+        echo '{"trackedAndUntrackedSourceClean":true,"dependencyBlobsUnchanged":true}' > "$RAW_DIR/source-clean.json"
+    - name: Stop isolated services and verify listening sockets are gone
+      id: cleanup
+      if: always()
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p "$RAW_DIR"
+        set +e
+        for file in "$RUNNER_TEMP"/fei004-repairs-*.pid; do
+          test -f "$file" || continue
+          pid=$(cat "$file")
+          if [[ "$pid" =~ ^[0-9]+$ ]]; then kill -TERM -- "-$pid" 2>/dev/null || true; fi
+        done
+        ports="15432 18080 4173"
+        for signal in TERM KILL; do
+          for port in $ports; do
+            for pid in $(ss -H -ltnp "sport = :$port" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | sort -u); do
+              kill -"$signal" "$pid" 2>/dev/null || true
+            done
+          done
+          for attempt in $(seq 1 10); do
+            remaining=0
+            for port in $ports; do test -z "$(ss -H -ltn "sport = :$port")" || remaining=1; done
+            test "$remaining" = 0 && break
+            sleep 1
+          done
+        done
+        docker rm -f "$DB_NAME" >/dev/null 2>&1 || true
+        rc=0
+        for port in $ports; do test -z "$(ss -H -ltn "sport = :$port")" || rc=1; done
+        if docker inspect "$DB_NAME" >/dev/null 2>&1; then rc=1; fi
+        printf '{"cleanupExitCode":%s,"ports":[15432,18080,4173],"databaseExpectedAbsent":true}\n' "$rc" > "$RAW_DIR/cleanup.json"
+        echo "FEI004_REPAIRS_CLEANUP exit=$rc"
+        exit "$rc"
+    - name: Publish sanitized evidence and explicit execution outcomes
+      if: always()
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p "$RAW_DIR" "$ARTIFACT_DIR"
+        python - <<'PYCODE'
+        import base64, json, os, re, shutil
+        from pathlib import Path
+        raw, target = Path(os.environ['RAW_DIR']), Path(os.environ['ARTIFACT_DIR'])
+        secrets = [os.environ.get(key, '') for key in ('DATABASE_PASSWORD', 'BOOTSTRAP_ADMIN_PASSWORD', 'E2E_ADMIN_PASSWORD')]
+        uuid = re.compile(r'(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b')
+        field = re.compile(r"""(?ix)(["']?(?:password|temporaryPassword|newPassword|csrfToken|csrf_token|x-csrf-token|authorization|set-cookie|cookie)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;]+)""")
+        def text(value):
+            value = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', value)
+            for secret in secrets:
+                if secret: value = value.replace(secret, '[redacted]')
+            # Test passwords are random UUIDs; redact all UUID text in logs/reports too.
+            return field.sub(lambda match: match.group(1) + '"[redacted]"', uuid.sub('[synthetic-uuid]', re.sub(r'apk_[A-Za-z0-9_-]{43}', '[redacted-api-key]', value)))
+        def scrub(value):
+            if isinstance(value, dict):
+                value = dict(value)
+                # Playwright text attachments may be base64-encoded in the JSON reporter.
+                if isinstance(value.get('body'), str) and (value.get('contentType', '').startswith('text/') or value.get('contentType') == 'application/json'):
+                    decoded = base64.b64decode(value['body'], validate=True).decode('utf-8')
+                    if value.get('contentType') == 'application/json': decoded = json.dumps(scrub(json.loads(decoded)), ensure_ascii=False)
+                    else: decoded = text(decoded)
+                    value['body'] = base64.b64encode(decoded.encode()).decode()
+                return {key: ('[redacted]' if key.lower() in {'password', 'temporarypassword', 'newpassword', 'csrftoken', 'csrf_token', 'authorization', 'cookie', 'set-cookie'} else scrub(item)) for key, item in value.items()}
+            if isinstance(value, list): return [scrub(item) for item in value]
+            if isinstance(value, str): return text(value)
+            return value
+        for path in raw.rglob('*'):
+            if not path.is_file() or path.is_symlink(): continue
+            relative = path.relative_to(raw)
+            output = target / relative
+            if path.suffix not in {'.json', '.log', '.txt', '.md', '.png'}: continue
+            output.parent.mkdir(parents=True, exist_ok=True)
+            if path.suffix == '.png':
+                if not path.read_bytes().startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError('Invalid PNG evidence')
+                shutil.copyfile(path, output)
+            elif path.suffix == '.json':
+                try: value = scrub(json.loads(path.read_text()))
+                except json.JSONDecodeError:
+                    # Preserve malformed/partial report as text; never label it valid JSON.
+                    output.with_suffix('.invalid-json.txt').write_text(text(path.read_text(errors='replace')))
+                else: output.write_text(json.dumps(value, ensure_ascii=False, indent=2))
+            else: output.write_text(text(path.read_text(errors='replace')))
+        execution = {
+            'scope': os.environ['RESULT_SCOPE'], 'productSha': os.environ['PRODUCT_SHA'],
+            'workflowSha': os.environ['GITHUB_SHA'],
+            'steps': {key.removeprefix('OUTCOME_').lower(): value for key, value in os.environ.items() if key.startswith('OUTCOME_')},
+            'limitations': [
+                'Component tests, real-service E2E, original UI probes and route-fixture contrast checks remain distinct evidence.',
+                'Fixture contrast uses mocked API reads and existing Claude CSS; no theme-switch UI or real-backend claim.',
+                'Flat-background sampled text contrast and Chromium only; not a complete WCAG audit.',
+                'Optional backend session-fault fixture remains disabled.',
+                'This workflow does not approve feature delivery, merging or deployment.',
+            ],
+        }
+        (target / 'execution.json').write_text(json.dumps(execution, indent=2))
+        print(json.dumps(execution))
+        PYCODE
+      env:
+        OUTCOME_SOURCE: ${{ steps.source.outcome }}
+        OUTCOME_ENVIRONMENT: ${{ steps.environment.outcome }}
+        OUTCOME_INSTALL: ${{ steps.install.outcome }}
+        OUTCOME_BACKEND: ${{ steps.backend.outcome }}
+        OUTCOME_V2: ${{ steps.v2.outcome }}
+        OUTCOME_SOURCE_CLEAN: ${{ steps.source_clean.outcome }}
+        OUTCOME_CLEANUP: ${{ steps.cleanup.outcome }}
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: fe007-catalog-v2
+        path: ${{ env.ARTIFACT_DIR }}/
+        if-no-files-found: warn
+        retention-days: 14
