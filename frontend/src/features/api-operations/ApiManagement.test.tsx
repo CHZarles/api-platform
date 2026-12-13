@@ -55,7 +55,7 @@ test('admin deep link shows current V2 without waiting for CSRF; refresh shows d
   await screen.findByText('V2', { exact: true })
   expect(within(management()).getByText('提供中', { exact: true })).toBeTruthy()
   expect(within(management()).getByText(current.invocationPath, { exact: true })).toBeTruthy()
-  expect(within(management()).queryByRole('link', { name: '查看首次发布回执' })).toBeNull()
+  expect(within(management()).queryByRole('link', { name: '查看首次发布结果' })).toBeNull()
   expect(within(management()).getByRole('link', { name: '查看调用文档' })).toBeTruthy()
   await userEvent.setup().click(within(management()).getByRole('button', { name: '重新读取状态' }))
   await screen.findByText('已下架', { exact: true })
@@ -98,7 +98,7 @@ test('only exact not-found is missing; read failure removes previous state and a
   await screen.findByText('本次未查到此 API。')
   await user.click(screen.getByRole('button', { name: '重新读取状态' }))
   await screen.findByText('V1', { exact: true })
-  expect(screen.getByRole('link', { name: '查看首次发布回执' }).getAttribute('href')).toBe('#/drafts/' + sourceDraftId + '/publication')
+  expect(screen.getByRole('link', { name: '查看首次发布结果' }).getAttribute('href')).toBe('#/drafts/' + sourceDraftId + '/publication')
 })
 
 test.each([false, true])('late old-target result or identity rejection cannot replace current target (%s)', async staleError => {

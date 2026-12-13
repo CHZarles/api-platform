@@ -464,7 +464,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
     : page.kind === 'detail' ? '草稿详情'
     : page.kind === 'check' ? '核对草稿'
     : page.kind === 'publish' ? '首次发布检查'
-    : page.kind === 'publication' ? '发布回执'
+    : page.kind === 'publication' ? '发布结果'
     : 'API 草稿'
   // 读到内容后，页头用草稿名称做主标题，步骤名退为上方的小标签。
   const pageName = (page.kind === 'detail' || page.kind === 'edit-load') && page.result.kind === 'ready'

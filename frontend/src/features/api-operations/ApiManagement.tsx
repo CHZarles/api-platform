@@ -45,13 +45,13 @@ function CurrentStatus({ value }: { value: ManagedApi }) {
         <p className="text-xl font-semibold text-foreground">{statusLabel}</p>
         <Badge variant="neutral">{value.status}</Badge>
         <p className="text-xs leading-5 text-muted-foreground">
-          {online ? '服务端当前显示为已发布，不代表上游健康或调用成功。' : value.status === 'UNPUBLISHED' ? '不再接受新的调用，原调用路径保留用于核对。' : 'API 已归档，目录与新调用均不可用；历史来源和回执仍可查阅。'}
+          {online ? '服务端当前显示为已发布，不代表上游健康或调用成功。' : value.status === 'UNPUBLISHED' ? '不再接受新的调用，原调用路径保留用于核对。' : 'API 已归档，目录与新调用均不可用；历史发布结果仍可查阅。'}
         </p>
       </Card>
       <Card className="min-w-0 space-y-2">
         <h3 className="text-sm font-medium text-muted-foreground">当前发布版本</h3>
         <p className="text-xl font-semibold tabular-nums text-foreground">V{value.versionNumber}</p>
-        <p className="text-xs leading-5 text-muted-foreground">管理接口返回的当前版本，不是首次发布回执的推断。</p>
+        <p className="text-xs leading-5 text-muted-foreground">管理接口返回的当前版本，不是根据首次发布结果推断。</p>
       </Card>
     </div>
     <Card className="min-w-0 space-y-3">
@@ -67,8 +67,8 @@ function CurrentStatus({ value }: { value: ManagedApi }) {
         <dd className="min-w-0 break-all font-mono text-xs leading-5 text-foreground">{field}</dd>
       </div>)}</dl>
       {value.versionNumber === 1
-        ? <Button asChild variant="secondary" size="sm"><a href={'#/drafts/' + value.sourceDraftId + '/publication'}>查看首次发布回执</a></Button>
-        : <p className="text-xs leading-5 text-muted-foreground">首次发布回执仍属于历史 V1，不代表当前版本的配置。</p>}
+        ? <Button asChild variant="secondary" size="sm"><a href={'#/drafts/' + value.sourceDraftId + '/publication'}>查看首次发布结果</a></Button>
+        : <p className="text-xs leading-5 text-muted-foreground">首次发布结果对应历史 V1，不代表当前版本的配置。</p>}
     </Card>
   </div>
 }
@@ -328,7 +328,7 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
       <DialogContent aria-labelledby="archive-title">
         <DialogHeader>
           <DialogTitle id="archive-title">确认归档 API</DialogTitle>
-          <DialogDescription>归档仅适用于已下架 API。归档后不会恢复服务，也不能在当前版本恢复或删除；API 编号、调用地址、历史版本和发布回执将保留供管理员查阅。</DialogDescription>
+          <DialogDescription>归档仅适用于已下架 API。归档后不会恢复服务，也不能在当前版本恢复或删除；API 编号、调用地址、历史版本和发布结果将保留供管理员查阅。</DialogDescription>
         </DialogHeader>
         <div className="rounded-lg border border-border bg-muted/40 p-3">
           <p className="text-xs text-muted-foreground">API 编号</p>
