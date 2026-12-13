@@ -3,6 +3,7 @@ import { AuthError, changePassword, createAccount, csrfToken, currentIdentity, s
 import { UserManagement } from './UserManagement'
 import { ApiDraftManagement } from './ApiDraftManagement'
 import { ApiCatalog } from './ApiCatalog'
+import { ApiKeys, isKeyAddress } from './features/api-keys/ApiKeys'
 import { isCatalogRejection } from './apiCatalogs'
 import { AppShell } from './components/AppShell'
 import { AuthLayout } from './components/AuthLayout'
@@ -18,6 +19,7 @@ function errorMessage(error: unknown, fallback: string) {
 
 export default function App() {
   const generation = useRef(0)
+  const keyScope = useRef(0)
   const [hash, setHash] = useState(() => window.location.hash)
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [checking, setChecking] = useState(true)
@@ -39,9 +41,12 @@ export default function App() {
   const [accountsRevision, setAccountsRevision] = useState(0)
   const restricted = identity?.mustChangePassword === true
   const admin = identity?.user.role === 'ADMIN' && !restricted
-  const catalogOpen = identity !== null && !restricted && (!admin || hash.startsWith('#/catalog'))
-  const usersOpen = admin && !hash.startsWith('#/drafts') && !hash.startsWith('#/catalog')
+  const keyAddress = isKeyAddress(hash)
+  const keysOpen = identity?.user.role === 'USER' && !restricted && keyAddress
+  const catalogOpen = identity !== null && !restricted && !keyAddress && (!admin || hash.startsWith('#/catalog'))
+  const usersOpen = admin && !keyAddress && !hash.startsWith('#/drafts') && !hash.startsWith('#/catalog')
   const renderedGeneration = generation.current
+  const renderedKeyScope = keyScope.current
 
   async function loadToken(signedIn: boolean, afterRefresh = false, startedGeneration = generation.current) {
     if (generation.current !== startedGeneration) return
@@ -247,6 +252,8 @@ export default function App() {
 
   async function logout() {
     if (!csrf || busy) return
+    // Invalidate Key callbacks at logout initiation, even when the server outcome is unknown.
+    keyScope.current += 1
     const startedGeneration = generation.current
     setBusy(true)
     setError('')
@@ -341,7 +348,7 @@ export default function App() {
   )
 
   if (identity && !restricted && !checking) return <AppShell identity={identity}
-    activeSection={catalogOpen ? 'catalog' : usersOpen ? 'users' : 'drafts'}
+    activeSection={keysOpen ? 'keys' : catalogOpen || keyAddress ? 'catalog' : usersOpen ? 'users' : 'drafts'}
     logoutDisabled={!csrf || busy || passwordNeedsCheck} onLogout={() => void logout()}>
     <div className="space-y-6">
       {accountDialogOpen ? null : feedback}
@@ -350,9 +357,18 @@ export default function App() {
         externalBusy={busy} onWriteBlockedChange={setManagementBlocked}
         recoverSession={failure => recoverSession(failure, renderedGeneration)} refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice}
         headerAction={createAccountDialog} />}
-      {catalogOpen && <ApiCatalog key={`catalog-${renderedGeneration}-${identity.user.id}`}
+      {catalogOpen && <ApiCatalog key={`catalog-${renderedGeneration}-${identity.user.id}`} canManageKeys={identity.user.role === 'USER'}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
         reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }} />}
+      {admin && keyAddress && <Callout title="当前账号不能管理个人 API Key。" role="alert" variant="error">
+        <a className="underline" href="#/catalog">返回 API 目录</a>
+      </Callout>}
+      {keysOpen && busy && <p role="status" className="text-sm text-muted-foreground">正在处理账户操作…</p>}
+      {keysOpen && !busy && <ApiKeys key={`keys-${renderedGeneration}-${identity.user.id}-${renderedKeyScope}`} csrf={csrf}
+        isCurrentIdentity={() => generation.current === renderedGeneration && keyScope.current === renderedKeyScope}
+        recoverSession={failure => recoverSession(failure, renderedGeneration)}
+        reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}
+        refreshToken={() => loadToken(true, true, renderedGeneration)} clearNotice={clearManagementNotice} />}
       {admin && hash.startsWith('#/drafts') && <ApiDraftManagement key={`drafts-${renderedGeneration}`} csrf={csrf} externalBusy={busy}
         recoverSession={failure => recoverSession(failure, renderedGeneration)}
         reloadIdentity={async () => { if (generation.current === renderedGeneration) await restoreIdentity() }}

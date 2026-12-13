@@ -3,6 +3,7 @@ import {
   RiArrowRightSLine,
   RiBookShelfLine,
   RiFileCodeLine,
+  RiKey2Line,
   RiLogoutBoxRLine,
   RiMenuLine,
   RiTeamLine,
@@ -13,7 +14,7 @@ import { Button, Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger
 
 type Props = {
   identity: Identity
-  activeSection: 'users' | 'drafts' | 'catalog'
+  activeSection: 'users' | 'drafts' | 'catalog' | 'keys'
   logoutDisabled: boolean
   onLogout: () => void
   children: ReactNode
@@ -21,9 +22,12 @@ type Props = {
 
 type NavItem = { section: Props['activeSection']; label: string; href: string; icon: ElementType }
 
-// 按角色生成导航入口：管理员可见全部管理项，普通用户仅保留目录。
+// 管理员可见管理项；正常普通用户可访问目录和个人 Key。
 function navItems(identity: Identity): NavItem[] {
-  if (identity.user.role !== 'ADMIN') return [{ section: 'catalog', label: 'API 目录', href: '#/catalog', icon: RiBookShelfLine }]
+  if (identity.user.role !== 'ADMIN') return [
+    { section: 'catalog', label: 'API 目录', href: '#/catalog', icon: RiBookShelfLine },
+    { section: 'keys', label: 'API Keys', href: '#/keys', icon: RiKey2Line },
+  ]
   return [
     { section: 'drafts', label: 'API 草稿管理', href: '#/drafts', icon: RiFileCodeLine },
     { section: 'users', label: '用户管理', href: '#/users', icon: RiTeamLine },

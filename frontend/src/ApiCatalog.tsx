@@ -10,7 +10,7 @@ type CatalogView =
   | { kind: 'detail'; apiId: string; result: Result<CatalogDetail> | { kind: 'notFound' } }
   | { kind: 'invalid' }
   | { kind: 'revoked' }
-type Props = { recoverSession: (failure: unknown) => Promise<boolean>; reloadIdentity: () => Promise<void> }
+type Props = { recoverSession: (failure: unknown) => Promise<boolean>; reloadIdentity: () => Promise<void>; canManageKeys?: boolean }
 
 // 子路由只识别目录地址，错误地址不向管理端探测。
 function route(): CatalogView {
@@ -24,7 +24,7 @@ function route(): CatalogView {
 }
 
 // 文档页先提供精确调用路径，再展示参数与原始示例；技术编号放到次级区域。
-function Documentation({ detail }: { detail: CatalogDetail }) {
+function Documentation({ detail, canManageKeys }: { detail: CatalogDetail; canManageKeys: boolean }) {
   const [copyState, setCopyState] = useState<'idle' | 'pending' | 'success' | 'failed'>('idle')
   const copyGeneration = useRef(0)
   const copying = useRef(false)
@@ -115,6 +115,11 @@ function Documentation({ detail }: { detail: CatalogDetail }) {
             </div>)}
           </dl>
         </Card>
+        {canManageKeys && <Card className="space-y-3">
+          <h3 className="text-sm font-semibold">接入准备</h3>
+          <p className="text-xs leading-5 text-muted-foreground">使用个人 API Key 进行身份认证，在你的应用中发起调用。</p>
+          <Button asChild variant="secondary" className="w-full"><a href="#/keys">管理 API Keys</a></Button>
+        </Card>}
         <p className="rounded-lg bg-muted/50 px-3.5 py-2.5 text-xs leading-5 text-muted-foreground">当前仅供查阅，本页面不直接发起 API 调用。</p>
       </aside>
     </div>
@@ -122,7 +127,7 @@ function Documentation({ detail }: { detail: CatalogDetail }) {
 }
 
 // 每次读取独占一个代次，换页、重试及卸载立即废弃旧回调。
-export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
+export function ApiCatalog({ recoverSession, reloadIdentity, canManageKeys = false }: Props) {
   const generation = useRef(0)
   const [view, setView] = useState<CatalogView>(route)
   const detail = view.kind === 'detail' && view.result.kind === 'ready' ? view.result.value : null
@@ -221,7 +226,7 @@ export function ApiCatalog({ recoverSession, reloadIdentity }: Props) {
             </div>
           </Card>)}
         {view.kind === 'detail' && view.result.kind === 'notFound' && <Callout variant="error" role="alert" title="本次未查到此 API。" />}
-        {detail && <Documentation key={detail.apiId} detail={detail} />}
+        {detail && <Documentation key={detail.apiId} detail={detail} canManageKeys={canManageKeys} />}
       </>}
   </section>
 }
