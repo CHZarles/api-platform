@@ -40,6 +40,31 @@ test('admin explicitly unpublishes API from management detail and ordinary catal
       if (request.method() === 'POST' && new URL(request.url()).pathname === path + '/unpublish') unpublishPosts += 1
     })
 
+    const ordinary = 'unpublish-reader-' + randomUUID(), pass = randomUUID()
+    expect((await admin.post('/api/admin/users', { headers, data: { username: ordinary, password: pass } })).status()).toBe(201)
+    const catalog = await reader.newPage()
+    await catalog.goto('/#/catalog')
+    await catalog.getByLabel('用户名', { exact: true }).fill(ordinary)
+    await catalog.getByLabel('密码', { exact: true }).fill(pass)
+    await catalog.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(catalog.getByRole('region', { name: 'API 目录' }).getByText(apiId, { exact: true })).toBeVisible()
+    const keyCsrf = await (await reader.request.get('/api/auth/csrf')).json()
+    const keyId = randomUUID()
+    const createdKey = await reader.request.post('/api/keys', {
+      headers: { [keyCsrf.headerName]: keyCsrf.token }, data: { id: keyId },
+    })
+    expect(createdKey.status()).toBe(201)
+    const keyResult = await createdKey.json()
+    expect(keyResult.key.id).toBe(keyId)
+    expect(typeof keyResult.secret === 'string' && /^apk_[A-Za-z0-9_-]{43}$/.test(keyResult.secret)).toBe(true)
+    secret = keyResult.secret
+    const beforeUnpublish = await reader.request.get('/api/invoke/' + apiId, {
+      headers: { Authorization: 'Bearer ' + secret },
+    })
+    expect(beforeUnpublish.status()).toBe(200)
+    expect(beforeUnpublish.headers()['x-api-response-source']).toBe('upstream')
+    expect(upstreamCalls).toBe(1)
+
     await page.goto('/#/drafts/' + id + '/publication')
     await page.getByLabel('用户名', { exact: true }).fill(username)
     await page.getByLabel('密码', { exact: true }).fill(password)
@@ -59,33 +84,10 @@ test('admin explicitly unpublishes API from management detail and ordinary catal
     expect(current.status()).toBe(200)
     expect((await current.json()).status).toBe('UNPUBLISHED')
 
-    const ordinary = 'unpublish-reader-' + randomUUID(), pass = randomUUID()
-    expect((await admin.post('/api/admin/users', { headers, data: { username: ordinary, password: pass } })).status()).toBe(201)
-    const catalog = await reader.newPage()
-    await catalog.goto('/#/catalog')
-    await catalog.getByLabel('用户名', { exact: true }).fill(ordinary)
-    await catalog.getByLabel('密码', { exact: true }).fill(pass)
-    await catalog.getByRole('button', { name: '登录', exact: true }).click()
     await expect(catalog.getByRole('region', { name: 'API 目录' }).getByText(apiId, { exact: true })).toHaveCount(0)
     const hidden = await reader.request.get('/api/catalog/' + apiId)
     expect(hidden.status()).toBe(404)
     expect((await hidden.json()).code).toBe('CATALOG_API_NOT_FOUND')
-    const keyCsrf = await (await reader.request.get('/api/auth/csrf')).json()
-    const keyId = randomUUID()
-    const createdKey = await reader.request.post('/api/keys', {
-      headers: { [keyCsrf.headerName]: keyCsrf.token }, data: { id: keyId },
-    })
-    expect(createdKey.status()).toBe(201)
-    const keyResult = await createdKey.json()
-    expect(keyResult.key.id).toBe(keyId)
-    expect(keyResult.secret).toMatch(/^apk_[A-Za-z0-9_-]{43}$/)
-    secret = keyResult.secret
-    const beforeUnpublish = await reader.request.get('/api/invoke/' + apiId, {
-      headers: { Authorization: 'Bearer ' + secret },
-    })
-    expect(beforeUnpublish.status()).toBe(200)
-    expect(beforeUnpublish.headers()['x-api-response-source']).toBe('upstream')
-    expect(upstreamCalls).toBe(1)
     const afterUnpublish = await reader.request.get('/api/invoke/' + apiId, {
       headers: { Authorization: 'Bearer ' + secret },
     })
