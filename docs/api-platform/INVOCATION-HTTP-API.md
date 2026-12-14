@@ -177,11 +177,13 @@ Authorization: Bearer <完整 Key>
 
 实际 Servlet、安全链及代理可能在应用前拒绝编码路径。实现前先用真实 HTTP 验证选定表示，不为放行路径值而全局关闭防火墙，也不承诺绕过入口设施拒绝的请求。
 
+2026-12-14 的本地真实 Servlet 与安全链探针中，原始加号、UTF-8 中文、编码后的数组、对象和空格到达 Key 过滤器；`%25`、`%252F`、`%2E`、`%3B` 在此前被拒绝，返回非 `API_KEY_INVALID` 的 401。编码的斜杠、反斜杠和无效 UTF-8 返回 400。这是入口兼容证据，不是成功受理或上游执行证据。不能由支持五种类型推出该类型的所有值均可穿过部署入口；路径字段名称也受入口限制，包含百分号或分号的名称当前无法通过该表示调用。收紧发布名称范围属于额外对外限制，尚未作为已确认规则。
+
 依据为 [RFC 3986 的路径定义](https://www.rfc-editor.org/rfc/rfc3986#section-3.3)和 [RFC 9110 的 DELETE 语义](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.5)。RFC 不替本平台选择具名段格式或五种类型的序列化方式。
 
 ### 错误与执行顺序
 
-入口方法、Key 格式、apiId、Accept 和传输检查仍先于受理事务。原始 PATH 解码或具名段结构错误返回 `400 INVALID_INVOCATION_REQUEST`。完整配置读取后先比较方法，再检查未知字段，随后汇总已定义字段缺失或类型错误，返回 `422 INVOCATION_INPUT_INVALID`。请求方法不匹配时返回该版本的单个方法 Allow。所有拒绝零上游；坏模板、字段关系或事务结束失败仍返回 `503 INVOCATION_READ_FAILED`，不能改为 404 或输入错误。
+入口方法、Key 格式、apiId、Accept 和传输检查仍先于受理事务。原始 PATH 解码、具名段结构错误或解码后重复名称返回 `400 INVALID_INVOCATION_REQUEST`。完整配置读取后先比较方法，再检查未知字段，未知字段同样返回该 400；随后汇总已定义字段缺失或类型错误，返回 `422 INVOCATION_INPUT_INVALID`。请求方法不匹配时返回该版本的单个方法 Allow。所有拒绝零上游；坏模板、字段关系或事务结束失败仍返回 `503 INVOCATION_READ_FAILED`，不能改为 404 或输入错误。
 
 对包含 PATH 定义的版本，字段错误增加 `location`，值为 `PATH`、`QUERY` 或 `BODY`。PATH 字段的 `field` 使用 `path.` 加公开名称；QUERY、BODY 维持公开名称。以 `location` 和 `field` 一起定位，同名跨位置字段互不混淆。不含 PATH 定义的既有版本维持原错误结构。错误只引用版本定义的公开字段，不回显未知名称、输入值或展开后的目标。
 
