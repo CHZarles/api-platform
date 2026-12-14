@@ -187,6 +187,8 @@ class AccountStatusApiTests {
             }
             assertProblem(administrator.statusRequest(id, "{\"enabled\":false}", "text/plain", null),
                     415, "UNSUPPORTED_MEDIA_TYPE");
+            assertProblem(administrator.statusRequest(id, "enabled=false", "application/x-www-form-urlencoded", null),
+                    415, "UNSUPPORTED_MEDIA_TYPE");
         }
     }
 

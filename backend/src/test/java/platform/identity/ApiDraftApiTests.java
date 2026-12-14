@@ -132,9 +132,9 @@ class ApiDraftApiTests {
             assertProblem(rows, 422, "DRAFT_NOT_PUBLISHABLE");
             assertThat(mapper.readTree(rows.body()).path("errors").valueStream().map(error -> error.path("field").asText()).toList()).containsExactly(
                     "inputFields[0].location", "inputFields[0].name", "inputFields[0].type", "inputFields[0].required",
-                    "inputFields[1].location", "inputFields[2].location", "inputFields[4].name");
+                    "inputFields[1].required", "inputFields[2].location", "inputFields[4].name", "upstreamPath");
             assertThat(mapper.readTree(rows.body()).path("errors").valueStream().map(error -> error.path("code").asText()).toList())
-                    .containsExactly("REQUIRED", "REQUIRED", "REQUIRED", "REQUIRED", "UNSUPPORTED_LOCATION", "UNSUPPORTED_LOCATION", "DUPLICATE_NAME");
+                    .containsExactly("REQUIRED", "REQUIRED", "REQUIRED", "REQUIRED", "INVALID_FORMAT", "UNSUPPORTED_LOCATION", "DUPLICATE_NAME", "INVALID_FORMAT");
             assertThat(jdbc.queryForObject("SELECT count(*) FROM api_config_version", Long.class)).isZero();
             assertThat(admin.write(path, "PUT", completeContent().put("revision", 1).toString()).statusCode()).isEqualTo(200);
             assertThat(admin.write(path + "/publication", "POST", "{\"revision\":2}").statusCode()).isEqualTo(200);
@@ -873,7 +873,7 @@ class ApiDraftApiTests {
                     {"\"name\":1", "name", "INVALID_TYPE"}, {"\"name\":\"" + "名".repeat(129) + "\"", "name", "OUT_OF_RANGE"},
                     {"\"description\":false", "description", "INVALID_TYPE"}, {"\"description\":\"" + "x".repeat(4097) + "\"", "description", "OUT_OF_RANGE"},
                     {"\"description\":\"\\u0000\"", "description", "INVALID_FORMAT"}, {"\"description\":\"\\ud800\"", "description", "INVALID_FORMAT"},
-                    {"\"method\":\"DELETE\"", "method", "INVALID_FORMAT"}, {"\"upstreamAuth\":\"BEARER\"", "upstreamAuth", "INVALID_FORMAT"},
+                    {"\"method\":\"TRACE\"", "method", "INVALID_FORMAT"}, {"\"upstreamAuth\":\"BEARER\"", "upstreamAuth", "INVALID_FORMAT"},
                     {"\"timeoutSeconds\":\"30\"", "timeoutSeconds", "INVALID_TYPE"}, {"\"timeoutSeconds\":1e1", "timeoutSeconds", "INVALID_TYPE"},
                     {"\"timeoutSeconds\":1.0", "timeoutSeconds", "INVALID_TYPE"}, {"\"timeoutSeconds\":0", "timeoutSeconds", "OUT_OF_RANGE"},
                     {"\"timeoutSeconds\":121", "timeoutSeconds", "OUT_OF_RANGE"}, {"\"timeoutSeconds\":999999999999", "timeoutSeconds", "OUT_OF_RANGE"},
@@ -940,7 +940,7 @@ class ApiDraftApiTests {
             for (String base : java.util.List.of("", "http://user:pass@example.com", "http://host/path", "http://host?x=1", "http://host#x", "ftp://host", "http://host:0", "http://host:65536", "http://host:", "http://host:abc", "http:///")) {
                 assertProblem(admin.write(PATH, "POST", "{\"id\":\"" + UUID.randomUUID() + "\",\"name\":\"原点\",\"upstreamBaseUrl\":\"" + base + "\"}"), 400, "VALIDATION_FAILED");
             }
-            for (String path : java.util.List.of("", "relative", "//host/path", "/a b", "/a?b", "/a#b", "/{id}", "/bad%2", "/bad%GG")) {
+            for (String path : java.util.List.of("", "relative", "//host/path", "/a b", "/a?b", "/a#b", "/x{id}", "/{id}.json", "/{{id}}", "/{}", "/{id", "/bad%2", "/bad%GG")) {
                 assertProblem(admin.write(PATH, "POST", "{\"id\":\"" + UUID.randomUUID() + "\",\"name\":\"路径\",\"upstreamPath\":\"" + path + "\"}"), 400, "VALIDATION_FAILED");
             }
             assertThat(admin.get("/api/invoke/" + id).statusCode()).isGreaterThanOrEqualTo(400);

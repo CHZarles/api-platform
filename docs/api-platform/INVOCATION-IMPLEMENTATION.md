@@ -1,6 +1,6 @@
 # API 调用实施设计
 
-本页说明 GET、[POST JSON 调用](#post-json-调用设计计划)及 [PUT/PATCH 扩展](#putpatch-json-调用设计)。GET 业务范围与 G-A1 至 G-A9 见[需求分析](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)，请求与错误见[调用 HTTP 契约](INVOCATION-HTTP-API.md)。失败、并发及真实升级验收须分别记录，不能从首条正常流程推断全部完成。交付状态由 Issue #6 和[开发日志](../../CHANGELOG.md)维护。
+本页说明调用边界、版本受理和上游执行。[D6-Q2](#路径参数与-delete-实施设计待确认)扩展 PATH 与 DELETE，已确认、尚未完成最终验收。GET 业务范围与 G-A1 至 G-A9 见[需求分析](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)，请求与错误见[调用 HTTP 契约](INVOCATION-HTTP-API.md)。失败、并发及真实升级验收分别记录，不能从首条正常流程推断全部完成。交付状态由 Issue #6 和[开发日志](../../CHANGELOG.md)维护。
 
 ## 设计选择与数据结构
 
@@ -11,10 +11,11 @@
 | 类型 | 字段与不变量 |
 | --- | --- |
 | `KeyDigest` | 32 字节 SHA-256；构造和访问均复制数组，诊断字符串隐藏内容。不保存完整 Key。 |
-| `QueryValue` | 一次严格解码后的名称和值；有序列表保留重复项，不能先放入 Map 丢失重复证据。仅存在本请求，不写日志。 |
-| `InputField` | 已解码版本字段的名称、五种枚举类型、必填标记；位置由方法确定，GET 为 QUERY，JSON 正文方法为 BODY。 |
-| `PublishedInvocation` | `apiId`、`versionNumber`、受限方法枚举、完整目标 URI、字段列表、`timeoutSeconds`。只能由存储边界验证后构造，字段列表不可变。 |
-| `InvocationPayload` | 两种封闭输入 GetQuery、JsonBody。后者保存已验证方法、原始 UTF-8 字节及顶层 token 索引。PUT/PATCH 的扩展范围与进度见下方设计。 |
+| `ApiInputs.InputField` | 显式位置、名称、五种枚举类型、必填标记。位置与名称共同标识字段；发布、目录及受理读取共用方法与位置规则。 |
+| `PathTemplate` | 解析后的字面段、占位段及不同名称集合。字面段保持原始 UTF-8 含义与已有百分号编码，不规范化 Unicode 或路径层级。只以已编码单段替换占位符。 |
+| `PublishedInvocation` | `apiId`、`versionNumber`、受限方法枚举、原点、模板、字段列表和 `timeoutSeconds`。存储边界完整验证，模板与 PATH 定义对应；字段列表不可变。 |
+| `InvocationPayload` | 已解析方法、独立冻结的 PATH 与 QUERY 映射，以及可选 `JsonBody`。解码时先检测重复，不能让 Map 覆盖重复输入。 |
+| `JsonBody` | 已验证的正文方法、原始 UTF-8 字节及顶层 token 索引。构造时复制字节，访问时再次复制；诊断隐藏材料。 |
 | `AdmittedCall` | `keyId`、`ownerId`、`PublishedInvocation`、最终上游 URI及可选 JSON 正文。只存一次受理使用的快照，无凭证、角色、密码状态或会话认证版本。Key 和用户编号仅供内部关联，不放响应。 |
 | `UpstreamResponse` | 终态状态码、原始 JSON 字节或 204 空正文。已通过媒体和 JSON 检查，不能容纳未验证的网络流。 |
 | `InvocationProblem` | HTTP 状态、稳定错误码、可选字段错误；消息不拼接原始请求、上游正文或异常文本。 |
@@ -29,10 +30,10 @@
 | --- | --- |
 | `InvocationSecurityConfig` | `invocationChain(HttpSecurity)` 注册优先于网页链的调用专用链。`/api/invoke` 及其子路径只进入此链；无请求缓存、表单或 Basic 登录、CSRF、会话认证持久化。使用无会话 SecurityContextRepository，授权放行到唯一的受理入口。 |
 | `ApiKeyHeaderFilter` | `doFilterInternal` 从固定方法枚举解析请求方法，再解析唯一 Bearer 头，将方法和 `KeyDigest` 存入请求属性；不访问网页登录上下文。过滤器只注册于调用链，不作为 Servlet 全局过滤器重复执行。 |
-| `ApiInvocationController` | `invoke(HttpServletRequest, HttpServletResponse)` 在 HTTP 边界检查路径、Accept，构造 GET 查询或携带方法的 JSON 输入；调用 `admit`，再调用 `execute`，最后写响应。同一后备映射处理不规范子路径，错误不进入网页 `/error`。调用范围的异常处理器映射边界、数据库、网络及未预期异常；不改变其他控制器的异常处理。 |
+| `ApiInvocationController` | `invoke(HttpServletRequest, HttpServletResponse)` 从原始 URI 检查编号和具名段、Accept，再按方法构造分位置输入；调用 `admit`，再调用 `execute`，最后写响应。同一后备映射处理应用可见的不规范子路径。调用范围的异常处理器映射边界、数据库、网络及未预期异常；不改变其他控制器的异常处理。入口设施更早拒绝的请求不承诺应用错误结构。 |
 | `ApiKeyVerifier` | `digest(String secret)` 做规范格式检查并计算 SHA-256。`findActiveOwner(KeyDigest)` 在调用者的事务内按摘要查询 Key 与已启用账号，返回内部标识或统一凭证拒绝。不复用带 USER、mustChangePassword 或 authVersion 检查的 PersonalKeyAuthority。 |
 | `InvocationAdmission` | `admit(KeyDigest, UUID, InvocationPayload)` 拥有受理短事务，取得现有锁、复核 Key、装载完整版本、比较方法、调用纯输入校验并返回快照；只有事务模板正常结束后才交付 AdmittedCall。 |
-| `InvocationInput` | `validateAndEncode` 处理 GET 查询，`validateBody` 检查 JSON 字段。只处理值和类型，无数据库、HTTP 客户端或可变全局状态。存储解码与传输解码分别留在各自边界。 |
+| `InvocationInput` | `decodePath` 与 `decode` 分别按路径和查询规则解码一次；`validateAndEncode` 按位置检查字段，汇总错误，展开模板并单独追加查询。无数据库、HTTP 客户端或可变全局状态。存储解码与传输解码分别留在各自边界。 |
 | `UpstreamClient` | `execute(AdmittedCall)` 按绑定版本执行一次对应方法，处理截止时间、媒体和 JSON 校验，返回原字节；不访问数据库，不记录正文，不重试。客户端及执行器由 Spring 管理生命周期并在关闭时释放。 |
 | 既有 `WebConfig` | 保留所有原路由行为，仅为调用路径生成服务端 request_id，并预设平台来源头和 no-store。它仍先于安全过滤器执行；上游结果只在完成检查后切换来源头。 |
 | 既有 `SessionConfig` | `httpSessionIdResolver(CookieSerializer)` 对调用路径返回空会话编号且不回写 Cookie，其余路径委托原 CookieHttpSessionIdResolver。隔离 MVC 事件和 FlashMap 等框架的隐式 getSession(false)，无需全局关闭这些网页行为。 |
@@ -73,7 +74,7 @@ WHERE a.api_id = ? AND a.status='PUBLISHED';
 受理顺序如下。
 
 1. 获取事务锁。等待超时或数据库故障返回读取失败，无上游请求。
-2. 在锁内查询有效 Key 与启用账号，再查询尚未下架的已提交版本。校验存储的 GET/QUERY 或 POST/BODY、NONE、目标 URI、超时范围、字段类型与名称唯一性；不补缺失默认值，不把坏快照当成未发布。
+2. 在锁内查询有效 Key 与启用账号，再查询尚未下架的已提交版本。校验方法与位置组合、NONE、原点、模板与字段对应、超时范围、字段类型及同位置名称唯一性；不补缺失默认值，不把坏快照当成未发布。
 3. 按版本字段校验本请求输入。合法时构造不可变 AdmittedCall；任何拒绝都在本事务结束后返回。
 4. TransactionTemplate 正常返回后记为已受理。结束异常一律不启动上游，即使没有业务写入也不把回调里的预备成功当成最终受理。
 5. 释放锁和数据库连接后才开始网络请求。之后不重新检查网页身份或角色，也不因随后撤销、禁用而取消本次已受理调用。
@@ -227,6 +228,8 @@ Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要
 <a id="post-json-调用设计计划"></a>
 ## POST JSON 调用设计
 
+本节保留 POST 基线的设计依据。D6-Q2 已调整输入与模板结构，最新类型以[数据结构](#设计选择与数据结构)和[PATH 扩展](#路径参数与-delete-实施设计待确认)为准，不重新引入下面的旧输入类型。
+
 需求与 P-A1 至 P-A6 见[产品范围](PRODUCT-SCOPE.md#post-json-api-调用需求)。HTTP 可见行为由 [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)及[配置与目录契约](API-HTTP-API.md#post-配置与目录扩展计划)持有，迁移由 [V14 设计](API-DATABASE-DESIGN.md#v14-post-方法设计计划)持有。本节说明实现职责及完整验收要求，实际通过范围由 Issue #6 记录。
 
 ### 结构选择
@@ -335,7 +338,71 @@ sequenceDiagram
 
 测试专用同步点、代理和样本继续留在后端测试范围，不要求正式前端采用自用客户端。执行进度与结果由 Issue #6 和 CHANGELOG 维护，不代表生产部署或正式前端已验收。
 
+<a id="路径参数与-delete-实施设计待确认"></a>
+## 路径参数与 DELETE 实施设计
+
+本节解释已确认 [D6-Q2 输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认)对后端的影响。用户于 2026-12-14 接受具名路径、编码限制和 DELETE 空正文；本节不是实现完成记录。
+
+### 结构选择与数据
+
+不为 DELETE 建立另一条受理或执行管线。路径参数先接入现有四方法，再在同一模型开放 DELETE。不能只给方法枚举添加 DELETE，否则现有 `GetQuery` 仍会把空正文查询输入固定为 GET。
+
+| 结构 | 计划职责 |
+| --- | --- |
+| 输入字段 | 在 `name`、类型、必填之外保留 `location`。以位置和名称共同标识字段，避免 PATH 与 BODY 同名时覆盖。 |
+| 路径模板 | 保存已校验的字面段和占位符，不先构造成含 `{}` 的 URI。由发布检查和受理读取共用一个纯解析器。 |
+| 来访材料 | 分别持有 PATH、QUERY 和 BODY 材料。请求方法显式绑定；JSON 方法保留原始正文字节。敏感值不进入自动诊断字符串。 |
+| 已发布配置 | 绑定原点、路径模板、位置明确的字段、生效超时和版本。不允许调用者替换原点或静态模板。 |
+| `AdmittedCall` | 在同一受理事务内完成字段校验和目标构造，固定最终 URI、方法、正文及实际版本。上游客户端不再根据当前配置重新展开路径。 |
+
+PATH 使用现有 `upstream_path` 和 `input_fields_json` 文本列，不需要新表或新列。DELETE 随后需要新迁移扩大草稿与版本表的两个方法 CHECK；V1 至 V15 不变。PATH 虽然不改表，旧实例仍不能读取新模板或发布字段，升级必须先停旧实例，不能以没有迁移为由声称可混服。
+
+### 类职责与保存边界
+
+- `DraftValidation` 检查所填模板语法，继续允许部分草稿。模板与字段暂不匹配不阻止保存，在发布时检查完整性、位置组合、名称对应及 PATH 必填。首次发布和工作来源保留各自现有字段错误前缀。
+- `DraftSnapshots`、工作来源验证和受理快照读取复用完整规则。损坏已发布配置返回读取失败，不补字段、降为固定路径或当作未发布。
+- `ApiCatalogService` 读取公开的 PATH 字段，但保持现有投影白名单，不为生成平台路径读取或暴露上游模板。目录中 `invocationPath` 对 PATH API 表示稳定基础路径，已由 D6-Q2 确认。
+- `ApiInvocationController` 和调用安全链处理原始平台路径，保留 Key 及 HTTP 格式检查顺序，避免 MVC 隐式解码丢失路径边界。路径解码与 QUERY 解码分开，不能错误地把 `+` 当空格。
+- `spring.mvc.formcontent.filter.enabled=false` 禁止 MVC 的表单预读取，否则 DELETE 表单正文会在空正文检查前被消费。原生 POST 登录表单保持支持；账号、Key 和调用的 JSON 或空正文校验通过实际请求回归，不使用 Content-Length 推断正文为空。
+- `InvocationInput` 分位置校验材料，再把路径值编码为单个段。静态路径转义保持原文，查询单独构造，不对展开后 URI 做相对解析或规范化。
+- `PathTemplate` 的静态段只把非 ASCII 原文转为 UTF-8 百分号字节，保留已有转义和连续斜杠。不能对完整非 ASCII URI 使用会执行 NFC 规范化的 `toASCIIString`，否则分解形式的资源路径可能改变。
+- `InvocationAdmission` 继续在现有短事务锁内复核 Key、启用账号及当前在线版本，完整校验快照，比较方法并绑定目标。事务结束失败仍优先于预备拒绝或成功；网络请求在事务外。
+- `UpstreamClient` 使用已受理目标。后续 DELETE 使用无 entity 的实际 DELETE 请求，保留总截止时间、204、JSON 错误、凭证隔离和不重试。
+
+### 时序与可验证单位
+
+```mermaid
+sequenceDiagram
+    actor Caller as Key 调用者
+    participant Edge as 调用边界
+    participant Admit as InvocationAdmission
+    participant DB as PostgreSQL
+    participant Client as UpstreamClient
+    participant Upstream as 模拟上游
+    Caller->>Edge: 平台路径中的具名值，按方法提交其他输入
+    Edge->>Edge: 方法、Key 格式、原始路径及传输格式检查
+    Edge->>Admit: 摘要、apiId、分位置材料
+    Admit->>DB: 现有管理锁，复核资格，读取在线版本
+    Admit->>Admit: 校验完整模板和字段，绑定本次最终目标
+    Admit->>DB: 正常结束短事务
+    Admit-->>Edge: 不可变 AdmittedCall
+    Edge->>Client: 使用已绑定目标，不重新读取版本
+    Client->>Upstream: 一次实际方法请求
+    Upstream-->>Client: 状态及 JSON 或 204
+    Client-->>Edge: 截止时间内完整校验的结果
+    Edge-->>Caller: 原状态与正文，来源及绑定版本头
+```
+
+1. D6-Q2 已确认。先用真实 Servlet 和安全链验证原始路径、UTF-8、百分号和拒绝路径的行为，并同步管理、调用、目录、领域及数据库权威文档。字段错误和拒绝顺序见调用契约。
+2. 建立 GET 模板的真实 HTTP 契约，确认现有实现在模板保存或发布处失败。实现保存、发布、独立目录重读及 Key 调用，断言实际资源路径、原查询值、一次上游和凭证隔离。
+3. 验证 PATH 与 POST/PUT/PATCH 正文共存、五种类型、具名顺序无关、重复及未知字段、缺失、空值、特殊字符、坏快照。拒绝路径为零上游，原固定路径及原正文字节保持。
+4. 建立 DELETE 红测，再开放方法和新迁移。首条完整行为不带查询或正文；另测已定义可选查询。检查上游实际 DELETE、204、JSON 4xx/5xx、故障及无重试。
+5. 复用锁同步点验证发布提交与回滚、模板换版、撤销、禁用、下架和归档。已受理调用按原模板结束；暂停上游不占用管理锁。
+6. 用真实旧 JAR 写入既有四方法、部分 PATH 定义草稿及来源历史，再停机升级，验证新模板、DELETE 方法约束、迁移失败重试与重启。生成脱敏 HTTP 示例，正式前端及生产部署另行交付。
+
 ## PUT/PATCH JSON 调用设计
+
+本节记录 PUT/PATCH 基线扩展。D6-Q2 的统一输入模型替代下表的 `GetQuery` 结构，其余正文语义、原字节与不重试规则继续有效。
 
 [U-Q1 与 U-A1 至 U-A6](PRODUCT-SCOPE.md#putpatch-json-api-调用需求) 已确认并完成本地后端验收。对外行为分别由[调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划)、[配置契约](API-HTTP-API.md#putpatch-配置与目录扩展计划)和 [V15 设计](API-DATABASE-DESIGN.md#v15-putpatch-方法设计计划)持有。实际交付和部署状态由 #6 记录。
 

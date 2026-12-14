@@ -7,6 +7,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.apache.hc.client5.http.classic.methods.HttpDelete;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
 import org.apache.hc.client5.http.classic.methods.HttpPatch;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
@@ -51,6 +52,7 @@ class UpstreamClient implements DisposableBean {
             case POST -> new HttpPost(call.target());
             case PUT -> new HttpPut(call.target());
             case PATCH -> new HttpPatch(call.target());
+            case DELETE -> new HttpDelete(call.target());
         };
         call.body().ifPresent(body -> {
             request.setEntity(new ByteArrayEntity(body.bytes(), ContentType.APPLICATION_JSON));

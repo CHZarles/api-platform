@@ -6,7 +6,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
-import platform.api.invocation.InvocationModels.InvocationMethod;
+import platform.api.ApiInputs.InvocationMethod;
 import platform.identity.auth.web.ErrorResponses;
 import tools.jackson.databind.ObjectMapper;
 

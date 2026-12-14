@@ -6,7 +6,10 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import platform.api.ApiInputs.*;
+import platform.api.PathTemplate;
 import platform.identity.auth.web.ErrorResponses.FieldError;
 import tools.jackson.core.JsonToken;
 import static platform.api.invocation.InvocationModels.*;
@@ -18,23 +21,37 @@ final class InvocationInput {
     // 调用模块只使用静态纯函数。
     private InvocationInput() { }
 
-    // 原始查询严格解码一次，列表保留重复字段证据。
-    static List<QueryValue> decode(String raw) {
-        if (raw == null || raw.isEmpty()) return List.of();
-        var values = new ArrayList<QueryValue>();
+    // 先按原始斜杠分段，名称和值各解码一次，不接受重复名称。
+    static Map<String, String> decodePath(String raw) {
+        if (raw == null) return Map.of();
+        String[] parts = raw.split("/", -1);
+        if (parts.length % 2 != 0) throw InvocationProblem.invalidRequest();
+        var values = new HashMap<String, String>();
+        for (int index = 0; index < parts.length; index += 2) {
+            String name = component(parts[index], Location.PATH);
+            String value = component(parts[index + 1], Location.PATH);
+            if (!PathTemplate.validSegment(name) || !PathTemplate.validSegment(value)
+                    || values.putIfAbsent(name, value) != null) throw InvocationProblem.invalidRequest();
+        }
+        return Map.copyOf(values);
+    }
+
+    // 原始查询严格解码一次，在解码后检查重复字段。
+    static Map<String, String> decode(String raw) {
+        if (raw == null || raw.isEmpty()) return Map.of();
+        var values = new HashMap<String, String>();
         for (String item : raw.split("&", -1)) {
             if (item.isEmpty()) throw InvocationProblem.invalidRequest();
             int separator = item.indexOf('=');
-            values.add(new QueryValue(component(separator < 0 ? item : item.substring(0, separator)),
-                    component(separator < 0 ? "" : item.substring(separator + 1))));
+            String name = component(separator < 0 ? item : item.substring(0, separator), Location.QUERY);
+            String value = component(separator < 0 ? "" : item.substring(separator + 1), Location.QUERY);
+            if (values.putIfAbsent(name, value) != null) throw InvocationProblem.invalidRequest();
         }
-        var names = new java.util.HashSet<String>();
-        for (var value : values) if (!names.add(value.name())) throw InvocationProblem.invalidRequest();
-        return List.copyOf(values);
+        return Map.copyOf(values);
     }
 
     // 百分号按字节解码，最后统一检查 UTF-8。
-    private static String component(String raw) {
+    private static String component(String raw, Location location) {
         var bytes = new ByteArrayOutputStream();
         for (int index = 0; index < raw.length();) {
             char character = raw.charAt(index);
@@ -47,7 +64,7 @@ final class InvocationInput {
                 index += 3;
             } else {
                 int point = raw.codePointAt(index);
-                bytes.writeBytes((character == '+' ? " " : new String(Character.toChars(point))).getBytes(StandardCharsets.UTF_8));
+                bytes.writeBytes((character == '+' && location == Location.QUERY ? " " : new String(Character.toChars(point))).getBytes(StandardCharsets.UTF_8));
                 index += Character.charCount(point);
             }
         }
@@ -55,43 +72,38 @@ final class InvocationInput {
         catch (CharacterCodingException failure) { throw InvocationProblem.invalidRequest(); }
     }
 
-    // 只按发布顺序编码出现的字段，不补默认值或改写 JSON 文本。
-    static URI validateAndEncode(PublishedInvocation published, List<QueryValue> values) {
-        var supplied = new HashMap<String, String>();
-        for (var value : values) {
-            if (supplied.putIfAbsent(value.name(), value.value()) != null) throw InvocationProblem.invalidRequest();
-        }
-        var defined = published.fields().stream().map(InputField::name).collect(java.util.stream.Collectors.toSet());
-        if (!defined.containsAll(supplied.keySet())) throw InvocationProblem.invalidRequest();
+    // 分位置拒绝未知字段，按发布顺序汇总错误和查询，最后绑定上游原点。
+    static URI validateAndEncode(PublishedInvocation published, InvocationPayload payload) {
+        var body = payload.body().map(JsonBody::fields).orElse(Map.of());
+        var secondary = published.fields().stream().filter(field -> field.location() != Location.PATH)
+                .map(InputField::name).collect(Collectors.toSet());
+        if (!published.template().names().containsAll(payload.path().keySet())
+                || !secondary.containsAll(body.keySet()) || !secondary.containsAll(payload.query().keySet()))
+            throw InvocationProblem.invalidRequest();
         var errors = new ArrayList<FieldError>();
-        var encoded = new ArrayList<String>();
+        var path = new HashMap<String, String>();
+        var query = new ArrayList<String>();
         for (var field : published.fields()) {
-            String value = supplied.get(field.name());
-            if (value == null) {
-                if (field.required()) errors.add(new FieldError(field.name(), "REQUIRED", "请提供此字段。"));
-            } else {
-                if (!matches(field.type(), value)) errors.add(new FieldError(field.name(), "INVALID_TYPE", "此字段的类型有误。"));
-                encoded.add(encode(field.name()) + "=" + encode(value));
+            String name = field.name();
+            boolean inPath = field.location() == Location.PATH;
+            boolean inBody = field.location() == Location.BODY;
+            String value = (inPath ? payload.path() : payload.query()).get(name);
+            boolean missing = inBody ? !body.containsKey(name) : value == null;
+            if (missing && !field.required()) continue;
+            if (missing || !(inBody ? matches(field.type(), body.get(name)) : matches(field.type(), value))) {
+                errors.add(new FieldError(inPath ? "path." + name : name, missing ? "REQUIRED" : "INVALID_TYPE",
+                        missing ? "请提供此字段。" : "此字段的类型有误。",
+                        published.template().names().isEmpty() ? null : field.location().name()));
+            } else if (inPath) {
+                path.put(name, encode(value));
+            } else if (!inBody) {
+                query.add(encode(name) + "=" + encode(value));
             }
         }
         if (!errors.isEmpty()) throw new InvocationProblem(422, "INVOCATION_INPUT_INVALID", errors);
-        return URI.create(published.target().toASCIIString() + (encoded.isEmpty() ? "" : "?" + String.join("&", encoded)));
-    }
-
-    // 未知顶层名称优先拒绝，其余错误只定位公开字段，不检查嵌套模式。
-    static void validateBody(PublishedInvocation published, JsonBody body) {
-        var defined = published.fields().stream().map(InputField::name).collect(java.util.stream.Collectors.toSet());
-        if (!defined.containsAll(body.fields().keySet())) throw InvocationProblem.invalidRequest();
-        var errors = new ArrayList<FieldError>();
-        for (var field : published.fields()) {
-            var token = body.fields().get(field.name());
-            if (token == null) {
-                if (field.required()) errors.add(new FieldError(field.name(), "REQUIRED", "请提供此字段。"));
-            } else if (!matches(field.type(), token)) {
-                errors.add(new FieldError(field.name(), "INVALID_TYPE", "此字段的类型有误。"));
-            }
-        }
-        if (!errors.isEmpty()) throw new InvocationProblem(422, "INVOCATION_INPUT_INVALID", errors);
+        URI origin = published.origin();
+        return URI.create(origin.getScheme() + "://" + origin.getRawAuthority() + published.template().expand(path)
+                + (query.isEmpty() ? "" : "?" + String.join("&", query)));
     }
 
     // STRING 保留任意原文，其他类型须为完整且类型正确的 JSON。
