@@ -359,7 +359,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 `upstreamPath` 扩为绝对路径模板。固定路径保持原规则；占位符使用完整段 `{名称}`，不接受嵌套或未闭合大括号、空名称和部分段替换。百分号编码的大括号仍是静态路径数据，不解码为占位符。模板名称与 PATH 字段名称精确比较，名称不得包含路径分隔符、大括号或控制字符。保存只检查已填值的格式，不要求模板与字段当时已经匹配；部分行、缺项和 `[]` 继续可保存。
 
-发布时 GET 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY，DELETE 允许 PATH、QUERY。其他组合使用现有 `inputFields[n].location / UNSUPPORTED_LOCATION`。每个占位符必须有同名 PATH 定义，每个 PATH 定义必须被模板引用；同一占位符可重复引用。PATH 必须 `required:true`。同位置名称不得重复，不同位置可以同名。
+发布时 GET 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY，DELETE 允许 PATH、QUERY。其他组合使用现有 `inputFields[n].location / UNSUPPORTED_LOCATION`，字段消息为“此方法不支持该字段位置。”，替代原来不包含 PATH 的方法说明。HTTP 状态、错误码和字段路径不变。每个占位符必须有同名 PATH 定义，每个 PATH 定义必须被模板引用；同一占位符可重复引用。PATH 必须 `required:true`。同位置名称不得重复，不同位置可以同名。
 
 模板与字段不匹配、不能用于模板的 PATH 名称在发布时返回 `422 DRAFT_NOT_PUBLISHABLE`。关系错误定位 `upstreamPath / INVALID_FORMAT`；PATH 不必填定位 `inputFields[n].required / INVALID_FORMAT`；名称重复沿用 `inputFields[n].name / DUPLICATE_NAME`。模板自身语法错误在保存时返回 `400 VALIDATION_FAILED`，定位 `upstreamPath / INVALID_FORMAT`。工作来源在上述字段路径前加 `configuration.`，不改变首次发布的字段路径。发布期间不访问上游。
 

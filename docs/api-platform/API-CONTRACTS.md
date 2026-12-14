@@ -14,6 +14,7 @@
 | 使用 Key 调用已发布 GET、POST、PUT 或 PATCH API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
 | POST JSON 调用，本地后端验收通过，交付由 #6 跟踪 | [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划) · [配置与目录变化](API-HTTP-API.md#post-配置与目录扩展计划) |
 | PUT/PATCH JSON 调用，本地后端验收通过，交付由 #6 跟踪 | [PUT/PATCH 调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划) · [配置扩展](API-HTTP-API.md#putpatch-配置与目录扩展计划) |
+| PATH 与 DELETE，D6-Q2 已确认，实现及验收进行中 | [具名路径与输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认) · [保存、发布与目录](API-HTTP-API.md#path-与-delete-配置扩展) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 
