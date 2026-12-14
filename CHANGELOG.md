@@ -2,6 +2,8 @@
 
 ## 2026-12-14
 
+- Record the confirmed path-parameter-first direction for Issue #6 and withdraw the query-only DELETE proposal. Draft the public path transport, input encoding, component responsibilities, storage impact and staged acceptance. The named path suffix and input restrictions remain proposals pending user confirmation. No runtime, migration or frontend changes; no new runtime verification claimed.
+
 - Correct two remaining backend capability summaries after PR #73: first publication and upstream request construction support GET/POST/PUT/PATCH. Documentation only; no runtime, contract or migration changes. Check the wording against final code and preserve existing verification evidence.
 
 - Implement the confirmed U-Q1 PUT/PATCH backend slice for Issue #6. Reuse a method-bound `JsonBody` for POST/PUT/PATCH, existing admission and upstream handling, and expand draft, publication and catalog methods. Add V15's two named method constraints without changing V1–V14. Preserve each publication endpoint's existing field-error paths, GET/POST behavior, raw JSON, credential isolation and no retries. Generate redacted PUT/PATCH examples from real HTTP contracts. No frontend changes or deployment.

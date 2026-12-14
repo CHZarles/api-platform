@@ -335,6 +335,65 @@ sequenceDiagram
 
 测试专用同步点、代理和样本继续留在后端测试范围，不要求正式前端采用自用客户端。执行进度与结果由 Issue #6 和 CHANGELOG 维护，不代表生产部署或正式前端已验收。
 
+## 路径参数与 DELETE 实施设计，待确认
+
+本节解释[输入提案](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认)对后端的影响。仅推进方向已获确认，公开路径和输入细则仍待确认。本节不是实现完成记录。
+
+### 结构选择与数据
+
+不为 DELETE 建立另一条受理或执行管线。路径参数先接入现有四方法，再在同一模型开放 DELETE。不能只给方法枚举添加 DELETE，否则现有 `GetQuery` 仍会把空正文查询输入固定为 GET。
+
+| 结构 | 计划职责 |
+| --- | --- |
+| 输入字段 | 在 `name`、类型、必填之外保留 `location`。以位置和名称共同标识字段，避免 PATH 与 BODY 同名时覆盖。 |
+| 路径模板 | 保存已校验的字面段和占位符，不先构造成含 `{}` 的 URI。由发布检查和受理读取共用一个纯解析器。 |
+| 来访材料 | 分别持有 PATH、QUERY 和 BODY 材料。请求方法显式绑定；JSON 方法保留原始正文字节。敏感值不进入自动诊断字符串。 |
+| 已发布配置 | 绑定原点、路径模板、位置明确的字段、生效超时和版本。不允许调用者替换原点或静态模板。 |
+| `AdmittedCall` | 在同一受理事务内完成字段校验和目标构造，固定最终 URI、方法、正文及实际版本。上游客户端不再根据当前配置重新展开路径。 |
+
+PATH 使用现有 `upstream_path` 和 `input_fields_json` 文本列，不需要新表或新列。DELETE 随后需要新迁移扩大草稿与版本表的两个方法 CHECK；V1 至 V15 不变。PATH 虽然不改表，旧实例仍不能读取新模板或发布字段，升级必须先停旧实例，不能以没有迁移为由声称可混服。
+
+### 类职责与保存边界
+
+- `DraftValidation` 检查所填模板语法，继续允许部分草稿。模板与字段暂不匹配不阻止保存，在发布时检查完整性、位置组合、名称对应及 PATH 必填。首次发布和工作来源保留各自现有字段错误前缀。
+- `DraftSnapshots`、工作来源验证和受理快照读取复用完整规则。损坏已发布配置返回读取失败，不补字段、降为固定路径或当作未发布。
+- `ApiCatalogService` 读取公开的 PATH 字段，但保持现有投影白名单，不为生成平台路径读取或暴露上游模板。目录中 `invocationPath` 的新语义必须先获确认。
+- `ApiInvocationController` 和调用安全链处理原始平台路径，保留 Key 及 HTTP 格式检查顺序，避免 MVC 隐式解码丢失路径边界。路径解码与 QUERY 解码分开，不能错误地把 `+` 当空格。
+- `InvocationInput` 分位置校验材料，再把路径值编码为单个段。静态路径转义保持原文，查询单独构造，不对展开后 URI 做相对解析或规范化。
+- `InvocationAdmission` 继续在现有短事务锁内复核 Key、启用账号及当前在线版本，完整校验快照，比较方法并绑定目标。事务结束失败仍优先于预备拒绝或成功；网络请求在事务外。
+- `UpstreamClient` 使用已受理目标。后续 DELETE 使用无 entity 的实际 DELETE 请求，保留总截止时间、204、JSON 错误、凭证隔离和不重试。
+
+### 时序与可验证单位
+
+```mermaid
+sequenceDiagram
+    actor Caller as Key 调用者
+    participant Edge as 调用边界
+    participant Admit as InvocationAdmission
+    participant DB as PostgreSQL
+    participant Client as UpstreamClient
+    participant Upstream as 模拟上游
+    Caller->>Edge: 平台路径中的具名值，按方法提交其他输入
+    Edge->>Edge: 方法、Key 格式、原始路径及传输格式检查
+    Edge->>Admit: 摘要、apiId、分位置材料
+    Admit->>DB: 现有管理锁，复核资格，读取在线版本
+    Admit->>Admit: 校验完整模板和字段，绑定本次最终目标
+    Admit->>DB: 正常结束短事务
+    Admit-->>Edge: 不可变 AdmittedCall
+    Edge->>Client: 使用已绑定目标，不重新读取版本
+    Client->>Upstream: 一次实际方法请求
+    Upstream-->>Client: 状态及 JSON 或 204
+    Client-->>Edge: 截止时间内完整校验的结果
+    Edge-->>Caller: 原状态与正文，来源及绑定版本头
+```
+
+1. 先确认公开输入规则，并用真实 Servlet 和安全链验证原始路径、UTF-8、百分号和拒绝路径的行为。确认后同步管理、调用、目录、领域及数据库权威文档，补齐稳定字段错误定位和各拒绝顺序。
+2. 建立 GET 模板的真实 HTTP 契约，确认现有实现在模板保存或发布处失败。实现保存、发布、独立目录重读及 Key 调用，断言实际资源路径、原查询值、一次上游和凭证隔离。
+3. 验证 PATH 与 POST/PUT/PATCH 正文共存、五种类型、具名顺序无关、重复及未知字段、缺失、空值、特殊字符、坏快照。拒绝路径为零上游，原固定路径及原正文字节保持。
+4. 建立 DELETE 红测，再开放方法和新迁移。首条完整行为不带查询或正文；另测已定义可选查询。检查上游实际 DELETE、204、JSON 4xx/5xx、故障及无重试。
+5. 复用锁同步点验证发布提交与回滚、模板换版、撤销、禁用、下架和归档。已受理调用按原模板结束；暂停上游不占用管理锁。
+6. 用真实旧 JAR 写入既有四方法、部分 PATH 定义草稿及来源历史，再停机升级，验证新模板、DELETE 方法约束、迁移失败重试与重启。生成脱敏 HTTP 示例，正式前端及生产部署另行交付。
+
 ## PUT/PATCH JSON 调用设计
 
 [U-Q1 与 U-A1 至 U-A6](PRODUCT-SCOPE.md#putpatch-json-api-调用需求) 已确认并完成本地后端验收。对外行为分别由[调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划)、[配置契约](API-HTTP-API.md#putpatch-配置与目录扩展计划)和 [V15 设计](API-DATABASE-DESIGN.md#v15-putpatch-方法设计计划)持有。实际交付和部署状态由 #6 记录。
