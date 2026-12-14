@@ -264,10 +264,10 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 本节定义 Issue #6 的 POST 配置与目录变化。现行 GET 契约继续适用；POST 调用输入及错误见[调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)。验证范围由 Issue #6 记录。
 
-- 创建、整体修改和工作草稿保存的 `method` 值域扩展为 `GET`、`POST`。`inputFields` 的行结构不变，BODY 使用现有 `location:"BODY"`。保存仍允许缺项及方法与位置暂不匹配，不在保存时执行发布完整性检查。
+- 创建、整体修改和工作草稿保存接受 GET、POST、PUT、PATCH、DELETE。`inputFields` 的行结构不变，BODY 使用 `location:"BODY"`。保存仍允许缺项及方法与位置暂不匹配，不在保存时执行发布完整性检查。
 - 首次及再次发布按方法验证位置：GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY。`inputFields:[]` 合法。不匹配位置返回 `422 DRAFT_NOT_PUBLISHABLE` 和 `UNSUPPORTED_LOCATION`。同位置重名、缺项、身份、CSRF、修订及结果未知规则不变。
 - 发布回执和来源读取如实返回 `method:"POST"` 及 BODY 字段。路径、响应成员、版本编号、字段顺序、默认超时标记和示例原文不变，重复发布仍返回原来源回执。
-- 目录列表仍只有 `apiId`、`name` 和原分页。详情的 `method` 扩展为 `GET`、`POST`，字段位置与该方法对应，`invocationPath` 仍为 `/api/invoke/{apiId}`。不新增或公开上游地址、认证、超时配置或完整管理对象。目录只读不发起调用。
+- 目录列表仍只有 `apiId`、`name` 和原分页。详情包含当前版本的方法及字段定义，完整值域见[目录数据结构](#目录数据结构)，基础 `invocationPath` 为 `/api/invoke/{apiId}`。不公开上游地址、认证、超时配置或完整管理对象。目录只读不发起调用。
 - 不支持的方法或损坏字段仍是读取失败。已发布快照中的方法与位置不匹配同样是读取失败，目录详情使用原 `503 CATALOG_READ_FAILED`，管理版本读取沿用原读取故障。未发布草稿只按保存格式读取，方法与位置不匹配的合法草稿仍可原样读回和修正，不提前套用发布门槛。不能补 QUERY 或忽略 BODY。
 
 旧客户端读取已有 GET 对象时，响应形状和值不变。但只识别 GET/QUERY 的客户端不能据此宣称支持 POST。客户端应按本契约处理新的方法与字段位置，再接入 POST；未支持时明确报告不支持，不能猜测 GET 或自动提交 POST。此处只定义对外数据，不规定正式前端页面、角色或开发计划。

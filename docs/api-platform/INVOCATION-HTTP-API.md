@@ -82,7 +82,7 @@
 <a id="post-json-调用契约计划"></a>
 ## POST JSON 调用契约
 
-本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，固定路径、NONE 上游认证，凭证、会话隔离、Accept、响应来源、版本头及上游响应规则沿用本页。
+本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，可按[PATH 规则](#路径参数与-delete-输入设计待确认)追加具名段。上游认证为 NONE，凭证、会话隔离、Accept、响应来源、版本头及响应规则沿用本页。
 
 以下是设计示例，不是已执行的 REST Docs。假设该 API 已发布 POST 配置，定义必填 `sku:STRING`、`quantity:NUMBER`。
 
@@ -113,7 +113,7 @@ Content-Type: application/json
 执行顺序如下，所有拒绝都不请求上游。
 
 1. 检查入口方法是否属于 GET、POST、PUT、PATCH、DELETE，再解析唯一 Key 头及凭证格式。
-2. 检查规范路径和 Accept。GET 沿用原查询解码和空正文检查；JSON 正文方法依次检查无非空查询串、媒体类型与编码、实际字节上限、严格 UTF-8 及 JSON 结构。
+2. 检查规范路径和 Accept。GET/DELETE 检查查询解码和空正文；JSON 正文方法依次检查无非空查询串、媒体类型与编码、实际字节上限、严格 UTF-8 及 JSON 结构。
 3. 进入原受理短事务。锁内复核 Key 和启用账号，读取在线版本并完整校验存储配置。不存在或已下架、归档仍返回原 404；快照或事务故障仍返回原 503。
 4. 比较请求方法与版本方法，再按该版本的字段校验输入。事务正常结束后才返回拒绝或已受理快照。事务结束异常优先于预备的 405、422 或成功，返回读取失败。
 5. 已受理快照交给上游客户端。只执行一次对应方法，原始 JSON 正文在同一总截止时间内发送并读取完整响应。
