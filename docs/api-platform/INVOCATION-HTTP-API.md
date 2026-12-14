@@ -23,7 +23,7 @@
 - 按发布时的字段顺序构造上游查询。每个名称和值按 UTF-8 编码，再使用 RFC 3986 非保留字符集编码为一个查询组件。空格写 `%20`，字面加号写 `%2B`。已经解码的 `%` 写 `%25`，不做第二次解码。
 - 类型检查不重写查询值。数字原文、空白、数组和对象文本均按解码后的原值编码转发，不把 `1.00` 变成 `1`，不重排对象成员。
 
-非空 GET 请求体拒绝，不因缺少 Content-Length 而跳过检查；读取最多一个字节即可判断非空，不解析为表单或 JSON。Content-Type 不作为空正文 GET 的必填项。
+GET/DELETE 的非空请求体拒绝，不因缺少 Content-Length 而跳过检查；读取最多一个字节即可判断非空，不解析为表单或 JSON。Content-Type 不作为空正文的必填项。
 
 ## 返回与错误归属
 
@@ -37,7 +37,7 @@
 | 上游 `401`、`405`、`206` | 返回 `502 UPSTREAM_RESPONSE_INVALID`，来源为 `platform`；不复制上游挑战、Allow、Content-Range 或正文。保留本次已受理版本头，只请求一次上游。 |
 | 平台拒绝或调用故障 | 使用 `application/json`，沿用 `code`、`message`、`request_id`，并设置 `X-API-Response-Source: platform`。输入错误可以带既有 `errors` 数组。 |
 
-需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均为格式错误。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
+需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。Content-Encoding 只能缺省或为 identity，平台不自动解压。非 identity 编码、无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均返回 `502 UPSTREAM_RESPONSE_INVALID`。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
 
 状态限制由用户在 HTTP 方法审计中确认：平台不提供上游认证挑战、方法能力或范围请求协议，继续禁止复制上游头。因此不能透传依赖这些强制头的 `401`、`405`、单段 `206`。此规则收窄旧契约的状态透传范围；旧客户端若依赖这些状态，应改按 `502 UPSTREAM_RESPONSE_INVALID` 处理，不把它解释为平台 Key 失效或方法不匹配，也不自动重发。合法空 `205` 仍按现有非 JSON 错误处理，本次不新增其支持。
 
@@ -51,7 +51,7 @@
 
 | HTTP / code | 含义 |
 | --- | --- |
-| `405 INVOCATION_METHOD_NOT_ALLOWED` | 调用入口不支持此方法；未受理。 |
+| `405 INVOCATION_METHOD_NOT_ALLOWED` | 入口不支持此方法，或方法不匹配当前版本；未受理。Allow 按[方法与错误顺序](#方法与错误顺序)返回。 |
 | `401 API_KEY_INVALID` | 缺少、畸形、不存在或已撤销的 Key，或归属账号未启用。统一响应，不泄露是哪一步不符合资格。带 `WWW-Authenticate: Bearer`，不带提交值。 |
 | `400 INVALID_INVOCATION_REQUEST` | 路径编号、查询编码、重复或未知字段、非空正文有误。 |
 | `406 INVOCATION_NOT_ACCEPTABLE` | Accept 不接受 JSON。 |
@@ -65,7 +65,7 @@
 | `500 INVOCATION_FAILED` | 未预期的平台故障。返回固定消息和请求编号，不暴露异常或承诺上游未执行。 |
 
 1. 先检查方法，再解析 Key 头及其格式。未通过时不读配置或调用上游。
-2. 校验路径编号和 Accept。GET 检查查询编码和空正文，JSON 正文方法按[正文契约](#post-正文)检查传输及 JSON。随后进入[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)，锁内复核 Key 与账号、完整读取版本，再比较方法并校验字段。
+2. 校验路径编号、具名段和 Accept。GET/DELETE 检查查询编码和空正文，JSON 正文方法按[正文契约](#post-正文)检查传输及 JSON。随后进入[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)，锁内复核 Key 与账号、完整读取版本，再比较方法并校验字段。
 3. 事务确认结束后才执行上游调用。超时、连接失败或回执丢失不自动重试。平台错误与上游 JSON 错误按来源头区分，不仅依赖正文里的 `code`。
 
 版本读取或受理结束失败优先于预备结果，不将连接中断或回调返回当作受理成功。无法匹配规范调用路径的子路径由调用范围的后备处理返回 `400 INVALID_INVOCATION_REQUEST`，避免错误分派到网页认证链。Servlet 容器或防火墙在应用处理前拒绝的畸形 HTTP，不承诺上述 JSON 响应结构，但不得触发上游请求。
@@ -196,7 +196,7 @@ Authorization: Bearer <完整 Key>
 
 `GET /api/catalog/{apiId}` 的详情白名单包含字符串 `invocationPath`，值为 `/api/invoke/{apiId}`，由已读取的 API 编号确定，不依赖上游地址、Host 或代理头。不新增目录表，也不访问上游。
 
-它是相对于平台站点的真实路径，客户端将其与部署站点地址组合，不把管理路径或上游地址当作调用地址。不存在、已下架或尚未提交的版本不返回目录详情。曾经读取到调用路径不保证 API 仍可用，每次调用须通过当前受理检查。
+它是相对于平台站点的基础调用路径。无 PATH 字段时可直接组合部署站点地址使用；有 PATH 字段时，先按[具名路径规则](#路径参数与-delete-输入设计待确认)追加名称和值。不能把管理路径或上游地址当作调用地址。不存在、已下架或尚未提交的版本不返回目录详情。曾经读取到调用路径不保证 API 仍可用，每次调用须通过当前受理检查。
 
 <a id="api-主实体迁移的兼容边界计划"></a>
 ## API 主实体迁移的兼容边界

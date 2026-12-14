@@ -28,7 +28,7 @@
 | `description` | 可选字符串，最多 4,096 个码点。保留换行。 |
 | `method` | 接受 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`。 |
 | `upstreamBaseUrl` | 可选绝对 HTTP 或 HTTPS 原点，含主机，可含 1 至 65535 的显式端口及结尾 `/`。允许域名、IPv4 与方括号 IPv6。按 URI 语法解析，scheme 忽略大小写，保留原文。用户名密码、查询、片段和非根路径不属于原点。路径另填。允许本机、内网及云元数据地址，保存和读取都不解析 DNS、不探测目标。[ADR-0003](adr/0003-administrator-owned-upstream-review.md) |
-| `upstreamPath` | 可选绝对路径或完整段占位模板，以 `/` 开头。接受 URI path 字符和合法百分号编码，拒绝原始空格、查询、片段及以 `//` 开头的网络路径引用。可单独填写 `/`。占位符使用 `{名称}`，语法与发布关系见[PATH 规则](#path-与-delete-配置扩展)。 |
+| `upstreamPath` | 可选绝对路径或完整段占位模板，以 `/` 开头，不得以 `//` 开头。字面段接受 URI path 字符和合法百分号编码，拒绝原始空格、查询和片段。可单独填写 `/`。占位符使用 `{名称}`，名称不套用字面段限制，语法与发布关系见[PATH 规则](#path-与-delete-配置扩展)。 |
 | `inputFields` | 可选数组，最多 100 项，保持顺序。每项是对象，只接受下表四个成员。保存时不要求补齐成员。`[]` 和缺项可区分。 |
 | `upstreamAuth` | 只接受 `NONE`。没有凭证输入项，也没有凭证字段进入存储或响应。 |
 | `timeoutSeconds` | 可选 JSON 整数字面量，1 至 120（含边界）。不接受字符串、指数和小数表示。 |
@@ -166,7 +166,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 1. 按[公共身份顺序](IDENTITY-HTTP-API.md#错误及处理顺序)处理会话、写请求 CSRF、待改密和管理员角色。再检查路径与查询。POST 依次检查 JSON 媒体类型与 UTF-8、256 KiB 上限、严格 JSON 对象及唯一允许成员 `revision`。沿用 `415 UNSUPPORTED_MEDIA_TYPE`、`413 DRAFT_BODY_TOO_LARGE`、`400 INVALID_REQUEST` 和 `400 VALIDATION_FAILED`。缺少 `revision` 为 `REQUIRED`，显式 `null` 或非整数为 `INVALID_TYPE`。含未知成员即使来源已发布也拒绝。
 2. 发布事务复核权限后，优先返回已有版本，包括 `revision` 合法但过时的重复请求。没有版本才判断来源存在、修订匹配和已保存配置的完整性。
-3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并检查[发布门槛](API-DOMAIN-MODEL.md#发布门槛)。失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失时，在对应顶层成员报 `REQUIRED`。`inputFields:[]` 合法。行内缺项定位到 `inputFields[i]` 下的具体成员，报 `REQUIRED`；`false` 表示已填写。GET 的非 QUERY 位置、POST 的非 BODY 位置报 `UNSUPPORTED_LOCATION`。同位置名称从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。
+3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并检查[发布门槛](API-DOMAIN-MODEL.md#发布门槛)。失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失时，在对应顶层成员报 `REQUIRED`。`inputFields:[]` 合法。行内缺项定位到 `inputFields[i]` 下的具体成员，报 `REQUIRED`；`false` 表示已填写。GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY，其他位置报 `UNSUPPORTED_LOCATION`。同位置名称从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。
 
 ```json
 {"code":"DRAFT_NOT_PUBLISHABLE","message":"请补齐草稿并保存后再发布。","request_id":"example-request","errors":[{"field":"inputFields[0].required","code":"REQUIRED","message":"请选择此查询字段是否必填。"}]}
@@ -315,7 +315,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | 成员 | 返回约束 |
 | --- | --- |
 | `apiId`、`versionNumber` | 必有。`apiId` 与路径相同，`versionNumber` 是当前已提交配置的正整数版本（1 至 2147483647）。同一次详情的全部文档字段取自该版本。 |
-| `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的真实调用路径，不包含 Key、上游地址或版本选择参数。 |
+| `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的基础调用路径；有 PATH 字段时须追加具名段。不包含 Key、上游地址或版本选择参数。 |
 | `name`、`method` | 必有，取自同一版本；方法为 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`。 |
 | `description` | 已保存时返回原文，未保存时省略，不用空串补值。 |
 | `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY。类型沿用发布契约，`required` 必为布尔值，PATH 必为 true。 |

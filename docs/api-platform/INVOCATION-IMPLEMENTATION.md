@@ -49,7 +49,7 @@ FROM api_key k JOIN platform_user u ON u.id = k.owner_id
 WHERE k.secret_digest = ? AND k.revoked_at IS NULL AND u.enabled;
 
 SELECT a.api_id, v.version_number, v.method, v.upstream_base_url, v.upstream_path,
-       v.input_fields_json, v.upstream_auth, v.timeout_seconds
+       v.input_fields_json, v.upstream_auth, v.timeout_seconds, v.timeout_defaulted
 FROM platform_api a JOIN api_config_version v
   ON v.api_id=a.api_id AND v.version_number=a.current_version_number
 WHERE a.api_id = ? AND a.status='PUBLISHED';
@@ -60,7 +60,7 @@ WHERE a.api_id = ? AND a.status='PUBLISHED';
 受理顺序如下。
 
 1. 取锁，复核 Key 和账号启用状态。
-2. 读取并完整解码当前在线版本，检查方法、NONE 认证、原点、模板、字段关系和超时。损坏快照返回读取失败，不补默认值或换版本。
+2. 读取并完整解码当前在线版本，检查方法、NONE 认证、原点、模板、字段关系和超时。标记为默认的超时必须为 30 秒。损坏快照返回读取失败，不补默认值或换版本。
 3. 比较请求方法，再检查未知字段及已定义字段，构造最终 URI 和正文快照。
 4. 事务正常结束后交付拒绝或 `AdmittedCall`。事务结束异常覆盖预备结果，返回 `503 INVOCATION_READ_FAILED`，零上游请求。
 5. 释放锁与连接后才开始网络请求。后续撤销、禁用、下架或归档不取消已受理调用。
