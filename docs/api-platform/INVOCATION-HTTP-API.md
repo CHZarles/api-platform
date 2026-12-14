@@ -129,6 +129,20 @@ Content-Type: application/json
 
 GET API 的现有 GET 行为不变；对 GET API 发 POST 将经过 POST 格式与 Key 校验后返回版本方法 405，属于新增 POST 支持造成的错误顺序变化。旧调用方如发送错误方法，应按 HTTP 状态及 `Allow` 处理，不能依赖旧 `Allow: GET` 判定整个平台只支持 GET。
 
+## PUT/PATCH JSON 调用契约（计划）
+
+用户已确认 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求)。本节为待实现扩展，当前已交付实例仍只支持 GET/POST。
+
+新增 `PUT /api/invoke/{apiId}`、`PATCH /api/invoke/{apiId}`，请求方法须与当前已提交且在线的发布版本相同。两者使用与 POST 相同的[正文规则](#post-正文)：具体 JSON 媒体类型、仅 UTF-8 和 identity 编码、实际 262144 字节上限、64 层、严格根对象及字段校验。无字段定义提交 `{}`，不接受空正文、根数组或非空查询串。不新增 JSON Patch 或 JSON Merge Patch 媒体协议，也不由平台执行补丁语义。
+
+入口方法集合扩为 GET、POST、PUT、PATCH。HEAD、OPTIONS、DELETE 和其他方法仍在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，`Allow: GET, POST, PUT, PATCH`。已开放但不匹配版本的方法，在正常输入格式检查、Key 资格及完整快照解码后，返回同一 405 和该版本单个方法的 Allow。快照或受理事务失败优先返回 `503 INVOCATION_READ_FAILED`，不上游。
+
+PUT/PATCH 复用 POST 的格式检查顺序、字段错误、受理事务、原字节发送、总超时、上游响应与版本头。受理前拒绝无 API/版本头；受理后故障保留绑定版本。平台 Key、Cookie 和 CSRF 不转发。不因 PUT 的幂等语义重试，不提供补丁执行、结果查询或业务幂等机制。
+
+例如发布方法 PUT、字段 `sku:STRING` 和 `quantity:NUMBER` 后，提交 `{"sku":"A-100","quantity":3}`，上游收到一次 PUT 和同一正文。PATCH 使用相同字段规则但转发 PATCH。上游返回 `200` 或 JSON `422` 时保留对应状态和 JSON；媒体、格式、缺失、类型及未知字段错误沿用 POST 的 415、413、400、422 边界。
+
+旧 GET/POST 的合法调用不变。此前不支持的 PUT/PATCH 改为上述解析与资格检查；旧调用方不能继续依赖它们无条件返回入口 405，或依赖固定的旧入口 Allow 值。目录接入只扩大方法枚举，正式前端独立安排支持。
+
 ## 目录接入
 
 `GET /api/catalog/{apiId}` 的详情白名单包含字符串 `invocationPath`，值为 `/api/invoke/{apiId}`，由已读取的 API 编号确定，不依赖上游地址、Host 或代理头。不新增目录表，也不访问上游。

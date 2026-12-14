@@ -13,6 +13,7 @@
 | 个人 Key 创建、元数据和撤销 | [API Key HTTP 接口](API-KEY-HTTP-API.md) |
 | 使用 Key 调用已发布 GET 或 POST API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
 | POST JSON 调用，本地后端验收通过，交付由 #6 跟踪 | [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划) · [配置与目录变化](API-HTTP-API.md#post-配置与目录扩展计划) |
+| PUT/PATCH JSON 调用，U-Q1 已确认，待实现 | [PUT/PATCH 调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划) · [配置扩展](API-HTTP-API.md#putpatch-配置与目录扩展计划) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 

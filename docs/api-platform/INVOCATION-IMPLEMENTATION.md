@@ -334,3 +334,60 @@ sequenceDiagram
 `ApiPostInvocationPackagedIT.postSurvivesFailedMigrationUpgradeAndRestartFromV13` 从固定提交 `c8400acb744839e82d021f5867358b5bbc7394ff` 构建真实 V13 JAR，写样本后完全停止旧进程，再验证 V14 双约束之间的失败回滚、重新升级和重启。旧 Cookie、Key、GET、草稿、归档只读来源和历史回执保持，新 POST 在升级与重启后按原字节调用。证据输出到 `backend/target/post-invocation-package-fixture/verification.txt`，包含实际 JAR 摘要。`checkoutHead` 只是构建时所在提交，工作区未提交变更须结合实际 JAR 和 Issue 记录判断。
 
 测试专用同步点、代理和样本继续留在后端测试范围，不要求正式前端采用自用客户端。执行进度与结果由 Issue #6 和 CHANGELOG 维护，不代表生产部署或正式前端已验收。
+
+## PUT/PATCH JSON 调用设计
+
+[U-Q1 与 U-A1 至 U-A6](PRODUCT-SCOPE.md#putpatch-json-api-调用需求) 已确认，当前为待实现设计。对外行为分别由[调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划)、[配置契约](API-HTTP-API.md#putpatch-配置与目录扩展计划)和 [V15 设计](API-DATABASE-DESIGN.md#v15-putpatch-方法设计计划)持有。
+
+### 结构与类职责
+
+采用“一个携带方法的 JSON 正文值”，不为 PUT/PATCH 各建正文类型或复制解析器。三者的数据、边界及字段规则相同，重复类型会增加迁移和测试分支。GET 查询继续单独建模，不建立插件注册表或通用代理框架。
+
+| 类型或组件 | 变化 |
+| --- | --- |
+| `InvocationMethod` | GET、POST、PUT、PATCH；用穷尽分支判断是否有 JSON 正文。GET 为否，其余三者为是，未来增加方法必须重新选择。 |
+| `InvocationPayload` | 仍只有 `GetQuery` 和正文两种形状。将 `PostJson` 一次性改为 `JsonBody(InvocationMethod method, byte[] bytes, Map<String, JsonToken> fields)`，构造拒绝 GET，保留不可变字段、字节防御复制及诊断脱敏。 |
+| `PublishedInvocation`、`AdmittedCall` | 版本快照结构不变。正文改为 `Optional<JsonBody>`，约束存在性与版本方法一致，正文方法等于版本方法，正文目标没有查询。GET 仍通过最终 URI 携带查询。 |
+| `InvocationJson`、`InvocationInput` | 将 POST 专用方法改为共享 `readBody(method, bytes)`、`validateBody(version, body)`，完整迁移全部调用者，无旧名包装。仍只保留顶层 token 与原字节，不增加数值树或重新序列化。 |
+| 安全链与控制器 | 固定入口集合扩为四方法。控制器在原顺序中解析受限枚举，GET 走原查询路径，其余使用同一媒体和正文检查；无动态目标或调用者头注入。 |
+| `InvocationAdmission` | 锁序和事务不变。完整解码四种存储方法，GET 对应 QUERY，其余对应 BODY；方法比较先于字段校验。事务结束成功后才交付绑定快照。 |
+| `UpstreamClient` | 从快照方法穷尽构造 `HttpGet`、`HttpPost`、`HttpPut`、`HttpPatch`。正文分支共同附原字节与固定 application/json，继续共用截止时间、取消、无重试及响应检查。 |
+| 草稿、发布、来源与目录 | 只扩大方法白名单和方法对应位置。仍从现有保存、发布和存储读取边界验证，不新增服务、表或来源类型。 |
+| `InvocationProblem` | 入口 405 Allow 扩为固定四方法，版本不匹配只返回已验证版本方法，其他错误不变。 |
+
+### 交互时序
+
+```mermaid
+sequenceDiagram
+    actor User as Key 调用者
+    participant Edge as 原安全链与控制器
+    participant Admit as 原受理服务
+    participant DB as PostgreSQL
+    participant Upstream as 模拟上游
+    User->>Edge: PUT 或 PATCH、Key、JSON
+    Edge->>Edge: 方法、凭证格式、路径、Accept、严格正文
+    Edge->>Admit: apiId、摘要、携带方法的 JsonBody
+    Admit->>DB: 原管理锁内复核身份并读取完整在线版本
+    Admit->>Admit: 比较方法并校验该版本字段
+    alt 存储或事务结束失败
+        Admit-->>Edge: 503，无已受理对象
+        Edge-->>User: 平台错误，零上游
+    else 事务正常结束
+        Admit->>DB: 结束事务并释放锁
+        Admit-->>Edge: 预备拒绝或绑定版本的 AdmittedCall
+        opt 已受理
+            Edge->>Upstream: 一次绑定方法及原正文，不携平台凭证
+            Upstream-->>Edge: 原状态及完整 JSON
+            Edge-->>User: 状态、JSON、受理版本及来源头
+        end
+    end
+```
+
+### 数据与验证顺序
+
+沿用 POST 的账号、Key、五种字段、大数、媒体、256 KiB、64 层、上游故障与事务同步点。优先参数化现有真实 HTTP 测试，使 PUT/PATCH 分别运行；不复制安全链或建立第二套模拟平台。无字段样本 `{}` 和现有 GET/POST 是必要正向对照，所有拒绝均断言零上游。
+
+1. 将首条 POST 真实 HTTP 契约扩为三种 JSON 方法，保留独立发布、重读目录、Key 调用和原字节断言。新增 PUT/PATCH 在现有实现保存草稿处失败，先记录红阶段。
+2. 实现 V15 及上述类型与方法扩展，定向验证配置、目录、GET/POST 和新方法，使首条契约转绿。
+3. 复用故障、方法错误和同步夹具，覆盖 U-A2 至 U-A5，包括发布提交/回滚、方法换版、已受理请求与管理操作。新增真实 V14 升级/回滚/重试/重启测试，保留旧 V13 验收。
+4. 串行执行完整构建、核对真实 JAR、既有迁移和生成示例，再独立评审与交付。运行结果只记入 #6 和 CHANGELOG，不把设计表格当作已通过验收。
