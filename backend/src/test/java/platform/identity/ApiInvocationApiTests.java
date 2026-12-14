@@ -11,10 +11,13 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -43,7 +46,7 @@ class ApiInvocationApiTests {
     private record ObservedRequest(String method, String path, String rawQuery,
                                    boolean authorizationPresent, boolean cookiePresent, boolean csrfPresent) { }
 
-    private record ObservedPost(ObservedRequest request, String contentType, byte[] body) { }
+    private record ObservedBody(ObservedRequest request, String contentType, byte[] body) { }
 
     // 只连接本类的临时 PostgreSQL，并由正式初始化流程创建管理员。
     @DynamicPropertySource
@@ -172,14 +175,15 @@ class ApiInvocationApiTests {
         }
     }
 
-    // 普通用户从目录取得 POST 路径，仅凭个人 Key 下单，双向 JSON 原字节透传且上游只执行一次。
-    @Test
-    void ordinaryUserInvokesPublishedPostWithOnlyApiKeyAndReceivesOriginalUpstreamBytes() throws Exception {
+    // 普通用户从目录取得调用路径，仅凭个人 Key 提交 JSON，双向透传原字节且上游只执行一次。
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void ordinaryUserInvokesPublishedJsonWithOnlyApiKeyAndReceivesOriginalUpstreamBytes(String method) throws Exception {
         byte[] order = " {\n  \"sku\": \"上海-A100\", \"quantity\": 2, \"gift\": true\n} \n".getBytes(StandardCharsets.UTF_8);
         byte[] receipt = " {\n  \"orderId\": \"订单-2026\", \"created\": true\n} \n".getBytes(StandardCharsets.UTF_8);
         String upstreamPath = "/orders";
         var requests = new AtomicInteger();
-        var observed = new AtomicReference<ObservedPost>();
+        var observed = new AtomicReference<ObservedBody>();
         var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         try {
             upstream.createContext("/", exchange -> {
@@ -191,7 +195,7 @@ class ApiInvocationApiTests {
                             headers.containsKey("Authorization") || headers.containsKey("Proxy-Authorization"),
                             headers.containsKey("Cookie") || headers.containsKey("Cookie2"),
                             headers.containsKey("X-CSRF-TOKEN") || headers.containsKey("X-XSRF-TOKEN"));
-                    observed.set(new ObservedPost(request, headers.getFirst("Content-Type"),
+                    observed.set(new ObservedBody(request, headers.getFirst("Content-Type"),
                             exchange.getRequestBody().readAllBytes()));
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(201, receipt.length);
@@ -218,7 +222,7 @@ class ApiInvocationApiTests {
                          {"location":"BODY","name":"gift","type":"BOOLEAN","required":false}]
                         """);
                 var draft = mapper.createObjectNode().put("id", draftId).put("name", "创建订单")
-                        .put("description", "按商品和数量创建订单").put("method", "POST")
+                        .put("description", "按商品和数量创建订单").put("method", method)
                         .put("upstreamBaseUrl", origin).put("upstreamPath", upstreamPath).put("upstreamAuth", "NONE")
                         .put("timeoutSeconds", 5).put("requestExample", "{\"sku\":\"A-100\",\"quantity\":1}")
                         .put("responseExample", "{\"orderId\":\"保存的示例\"}");
@@ -230,7 +234,7 @@ class ApiInvocationApiTests {
                 String apiId = version.path("apiId").asText();
                 assertThat(apiId).isNotBlank().isNotEqualTo(draftId);
                 assertThat(version.path("versionNumber").asInt()).isEqualTo(1);
-                assertThat(version.path("configuration").path("method").asText()).isEqualTo("POST");
+                assertThat(version.path("configuration").path("method").asText()).isEqualTo(method);
                 assertThat(version.path("configuration").path("inputFields")).isEqualTo(fields);
 
                 var login = ordinary.login(username);
@@ -242,7 +246,7 @@ class ApiInvocationApiTests {
                 JsonNode catalog = mapper.readTree(detail.body());
                 assertThat(catalog.path("apiId").asText()).isEqualTo(apiId);
                 assertThat(catalog.path("versionNumber").asInt()).isEqualTo(1);
-                assertThat(catalog.path("method").asText()).isEqualTo("POST");
+                assertThat(catalog.path("method").asText()).isEqualTo(method);
                 assertThat(catalog.path("inputFields")).isEqualTo(fields);
                 String invocationPath = catalog.path("invocationPath").asText();
                 assertThat(invocationPath).isEqualTo("/api/invoke/" + apiId);
@@ -260,7 +264,7 @@ class ApiInvocationApiTests {
                 var invocation = HttpRequest.newBuilder(URI.create("http://localhost:" + port + invocationPath))
                         .timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + secret)
                         .header("Accept", "application/json").header("Content-Type", "application/json")
-                        .POST(HttpRequest.BodyPublishers.ofByteArray(order)).build();
+                        .method(method, HttpRequest.BodyPublishers.ofByteArray(order)).build();
                 assertThat(caller.cookieHandler()).isEmpty();
                 assertThat(requests.get()).isZero();
 
@@ -275,11 +279,12 @@ class ApiInvocationApiTests {
                 assertThat(response.headers().firstValue("X-Request-ID").orElseThrow()).isNotBlank();
                 assertThat(response.headers().allValues("Set-Cookie")).isEmpty();
                 assertThat(requests.get()).isEqualTo(1);
-                assertThat(observed.get().request()).isEqualTo(new ObservedRequest("POST", upstreamPath,
+                assertThat(observed.get().request()).isEqualTo(new ObservedRequest(method, upstreamPath,
                         null, false, false, false));
                 assertThat(observed.get().contentType()).isEqualTo("application/json");
                 assertThat(observed.get().body()).containsExactly(order);
-                InvocationDocumentation.documentPost("invoke-post-success", response, order, secret);
+                InvocationDocumentation.documentBody("invoke-" + method.toLowerCase(Locale.ROOT) + "-success",
+                        response, order, secret);
             }
         } finally {
             upstream.stop(0);

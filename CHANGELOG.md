@@ -4,6 +4,8 @@
 
 - Accept U-Q1 for backend PUT/PATCH invocation in Issue #6. Extend the existing authority documents with the confirmed JSON object rules, scope, examples, acceptance conditions, HTTP compatibility, shared body model, class responsibilities, sequence and V15 constraint design. Keep implementation, migration execution and acceptance pending. No frontend changes or deployment.
 
+- Extend the existing real HTTP JSON invocation contract to POST, PUT and PATCH, preserving the GET control. Before production changes, GET and POST pass while PUT and PATCH fail at draft creation with 400 instead of 201. All four tests execute with two expected assertion failures, no errors or skips. Later publication, catalog and upstream assertions remain unverified for the new methods. Evidence is `/tmp/api-platform-put-patch-red.log`.
+
 ## 2026-12-13
 
 - Implement and complete local backend acceptance for the first POST JSON invocation slice of Issue #6. Add V14 method checks without changing V1–V13, allow POST/BODY publication and catalog reads, validate bounded strict UTF-8 JSON without numeric conversion, and send original bytes through the existing admission and upstream client. Preserve GET, credential isolation, committed-version binding and no-retry behavior. Generate a credential-redacted POST example from the real HTTP contract.
