@@ -26,9 +26,9 @@
 | `id` | 必填，由客户端生成，与业务名称无关。 |
 | `name` | 必填字符串，1 至 128 个码点，至少一个非空白字符。空白按 Unicode `White_Space` 判定。 |
 | `description` | 可选字符串，最多 4,096 个码点。保留换行。 |
-| `method` | 接受 `GET`、`POST`、`PUT`、`PATCH`。 |
+| `method` | 接受 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`。 |
 | `upstreamBaseUrl` | 可选绝对 HTTP 或 HTTPS 原点，含主机，可含 1 至 65535 的显式端口及结尾 `/`。允许域名、IPv4 与方括号 IPv6。按 URI 语法解析，scheme 忽略大小写，保留原文。用户名密码、查询、片段和非根路径不属于原点。路径另填。允许本机、内网及云元数据地址，保存和读取都不解析 DNS、不探测目标。[ADR-0003](adr/0003-administrator-owned-upstream-review.md) |
-| `upstreamPath` | 可选固定绝对路径，以 `/` 开头。接受 URI 的 path 字符和合法百分号编码，拒绝原始空格、查询、片段、`{`、`}` 和以 `//` 开头的网络路径引用。可单独填写 `/`。 |
+| `upstreamPath` | 可选绝对路径或完整段占位模板，以 `/` 开头。接受 URI path 字符和合法百分号编码，拒绝原始空格、查询、片段及以 `//` 开头的网络路径引用。可单独填写 `/`。占位符使用 `{名称}`，语法与发布关系见[PATH 规则](#path-与-delete-配置扩展)。 |
 | `inputFields` | 可选数组，最多 100 项，保持顺序。每项是对象，只接受下表四个成员。保存时不要求补齐成员。`[]` 和缺项可区分。 |
 | `upstreamAuth` | 只接受 `NONE`。没有凭证输入项，也没有凭证字段进入存储或响应。 |
 | `timeoutSeconds` | 可选 JSON 整数字面量，1 至 120（含边界）。不接受字符串、指数和小数表示。 |
@@ -265,7 +265,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 本节定义 Issue #6 的 POST 配置与目录变化。现行 GET 契约继续适用；POST 调用输入及错误见[调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)。验证范围由 Issue #6 记录。
 
 - 创建、整体修改和工作草稿保存的 `method` 值域扩展为 `GET`、`POST`。`inputFields` 的行结构不变，BODY 使用现有 `location:"BODY"`。保存仍允许缺项及方法与位置暂不匹配，不在保存时执行发布完整性检查。
-- 首次发布及再次发布只允许 GET/QUERY 或 POST/BODY 的组合，`inputFields:[]` 对两者都合法。不匹配位置报 `inputFields[i].location` 的 `UNSUPPORTED_LOCATION`，仍使用 `422 DRAFT_NOT_PUBLISHABLE`。同位置重名、缺项、身份、CSRF、修订及发布结果未知规则不变。
+- 首次及再次发布按方法验证位置：GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY。`inputFields:[]` 合法。不匹配位置返回 `422 DRAFT_NOT_PUBLISHABLE` 和 `UNSUPPORTED_LOCATION`。同位置重名、缺项、身份、CSRF、修订及结果未知规则不变。
 - 发布回执和来源读取如实返回 `method:"POST"` 及 BODY 字段。路径、响应成员、版本编号、字段顺序、默认超时标记和示例原文不变，重复发布仍返回原来源回执。
 - 目录列表仍只有 `apiId`、`name` 和原分页。详情的 `method` 扩展为 `GET`、`POST`，字段位置与该方法对应，`invocationPath` 仍为 `/api/invoke/{apiId}`。不新增或公开上游地址、认证、超时配置或完整管理对象。目录只读不发起调用。
 - 不支持的方法或损坏字段仍是读取失败。已发布快照中的方法与位置不匹配同样是读取失败，目录详情使用原 `503 CATALOG_READ_FAILED`，管理版本读取沿用原读取故障。未发布草稿只按保存格式读取，方法与位置不匹配的合法草稿仍可原样读回和修正，不提前套用发布门槛。不能补 QUERY 或忽略 BODY。
@@ -316,9 +316,9 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | --- | --- |
 | `apiId`、`versionNumber` | 必有。`apiId` 与路径相同，`versionNumber` 是当前已提交配置的正整数版本（1 至 2147483647）。同一次详情的全部文档字段取自该版本。 |
 | `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的真实调用路径，不包含 Key、上游地址或版本选择参数。 |
-| `name`、`method` | 必有，取自同一版本；已交付方法为 `GET`、`POST`、`PUT`、`PATCH`。PATH 和 DELETE 的目标扩展见下节，实际可用状态以 #6 为准。 |
+| `name`、`method` | 必有，取自同一版本；方法为 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`。 |
 | `description` | 已保存时返回原文，未保存时省略，不用空串补值。 |
-| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；固定路径 GET 的位置为 QUERY，POST/PUT/PATCH 为 BODY，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。PATH 和 DELETE 的目标组合见下节。 |
+| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY。类型沿用发布契约，`required` 必为布尔值，PATH 必为 true。 |
 | `requestExample`、`responseExample` | 已保存时返回原始字符串，未保存时省略。保留空白、顺序、大数和 JSON 标量；不解析后重新序列化。文本 `"null"` 不是未提供。 |
 
 上述成员是当前返回白名单。目录不返回来源编号、来源修订、上游原点、上游路径、上游认证配置、超时来源或完整配置对象。调用路径用法见[调用目录接入](INVOCATION-HTTP-API.md#目录接入)。C-Q2 限制结构化管理字段，不扫描或重写管理员已发布的说明和示例文本。示例不构成真实调用请求或上游响应保证。
@@ -353,7 +353,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 ## PATH 与 DELETE 配置扩展
 
-本节定义已确认 D6-Q2 的目标契约，实际可用状态由 #6 记录。先开放现有四方法的 PATH，之后开放 DELETE。认证、草稿修订、来源冻结、发布回执、结果未知恢复及目录白名单均沿用现有规则。
+本节定义具名 PATH 和 DELETE 的保存、发布及目录规则。认证、草稿修订、来源冻结、发布回执、结果未知恢复及目录白名单沿用现有规则。
 
 ### 保存与发布
 
@@ -402,7 +402,7 @@ V11 基础切片为内部存储及事务兼容迁移，当时未增加字段、�
 <a id="putpatch-配置与目录扩展计划"></a>
 ## PUT/PATCH 配置与目录扩展
 
-用户已确认 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求)，本地后端验收与实际交付由 #6 记录。草稿 `method` 增加 PUT、PATCH，其余字段、形状、编号、修订、权限、CSRF 和恢复规则不变。保存允许方法与位置尚未适配的部分配置；首次或再次发布时，PUT/PATCH 的每个输入字段必须为 BODY，否则返回 `422 DRAFT_NOT_PUBLISHABLE`。错误路径沿用各端点的输入结构：首次发布为 `inputFields[n].location`，工作来源再次发布为 `configuration.inputFields[n].location`，不按 HTTP 方法添加前缀。空字段数组 `[]` 合法。
+PUT/PATCH 的输入字段允许 PATH、BODY，不支持 QUERY。保存可保留不完整配置，首次或再次发布时按位置验证，不支持的位置返回 `422 DRAFT_NOT_PUBLISHABLE`。错误路径沿用各端点的结构：首次发布为 `inputFields[n].location`，工作来源为 `configuration.inputFields[n].location`，不按方法添加前缀。空字段数组 `[]` 合法。编号、修订、权限、CSRF 和恢复规则不变。
 
 初始草稿、工作来源、冻结来源、来源发布回执和目录详情读取均识别新方法。目录只扩大原 `method` 枚举，BODY 行结构和 `invocationPath` 保持原样，不暴露上游地址或认证。发布不请求上游，不修改历史版本或其他 API。方法改变只在明确发布新版本后生效，默认关闭的再次发布开关不变。
 

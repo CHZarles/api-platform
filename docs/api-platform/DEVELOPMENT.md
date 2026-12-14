@@ -138,11 +138,13 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 | 工作来源真实锁竞争、失权、回滚与结果未知 | `ApiWorkingDraftConcurrencyApiTests,ApiWorkingDraftFaultApiTests` | [完整验收范围](API-CONFIGURATION-IMPLEMENTATION.md#可执行验收设计) |
 | 独立登录身份读取目录 | `ApiCatalogApiTests` | [目录规则](API-DOMAIN-MODEL.md#目录阅读规则计划) |
 | 个人 Key 创建、元数据与撤销 | `ApiKeyApiTests,ApiKeyMaterialTests` | [Key 模型](API-KEY-DOMAIN-MODEL.md) · [实施设计](API-KEY-IMPLEMENTATION.md) |
-| GET/POST/PUT/PATCH 调用、输入与失败边界、受理交错 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
+| 五方法调用、PATH、输入与失败边界、受理交错 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
+| 路由方法、Allow、HEAD/OPTIONS 与网页挑战 | `HttpMethodApiTests,AccountRoleApiTests` | [方法清单与整改](HTTP-METHOD-AUDIT.md) |
 | 下架与已受理调用 | `ApiUnpublicationApiTests` | [下架设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员下架计划) |
 | V9 升级 V10 并重启 | `LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart` | [迁移要求](API-DATABASE-DESIGN.md#旧应用升级计划) |
 | 真实 V13 升级 V14、方法约束回滚及 POST 重启 | Failsafe：`-Dit.test=ApiPostInvocationPackagedIT clean verify` | [POST 实施与升级验收](INVOCATION-IMPLEMENTATION.md#post-json-调用设计计划) |
 | 真实 V14 升级 V15、约束回滚及四方法重启 | Failsafe：`-Dit.test=ApiPutPatchInvocationPackagedIT clean verify` | [PUT/PATCH 实施与升级验收](INVOCATION-IMPLEMENTATION.md#putpatch-json-调用设计) |
+| 真实 V15 升级 V16、约束回滚及 PATH/DELETE 重启 | Failsafe：`-Dit.test=ApiPathDeletePackagedIT clean verify` | [V16 存储与升级](API-DATABASE-DESIGN.md#path-与-v16-delete-方法设计) |
 
 例如，单独复验下架时运行 `./mvnw -Dtest=ApiUnpublicationApiTests test`。这些是定向入口；交付所需完整回归使用上方 `clean verify`，不能以一个选择器替代全部验证。
 
@@ -164,7 +166,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 迁移由 Flyway 在启动时执行，已执行的迁移文件不修改。需要变更表结构时新增迁移。[ADR-0008](adr/0008-flyway-migrations.md)
 
-当前实现分支包含 V1 至 V15。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，初始及工作来源、内部修订、配置版本和生命周期记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。本页描述代码与验证步骤，生产迁移状态由部署记录确定。
+主分支包含 V1 至 V16。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，初始及工作来源、内部修订、配置版本和生命周期记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。本页描述代码与验证步骤，生产迁移状态由部署记录确定。
 
 升级时按跨越的版本执行：
 
@@ -182,6 +184,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 - 升级 V14：排空在途请求和管理事务并停旧实例，再扩展草稿与版本的方法约束。旧 V13 只能读取 GET 配置，不能与 POST 新数据混服。先验证原 GET，再由支持 GET/POST、QUERY/BODY 的客户端接入 POST；再次发布默认值不变。[V14 升级要求](API-DATABASE-DESIGN.md#v14-post-方法设计计划)
 - 升级 V15：排空请求及管理事务并停旧实例，再将两表方法约束扩为 GET/POST/PUT/PATCH。旧 V14 只识别 GET/POST，不得与新方法混服。先验证旧数据，再由支持新方法的客户端接入 PUT/PATCH；再次发布默认值不变。[V15 升级要求](API-DATABASE-DESIGN.md#v15-putpatch-方法设计计划)
+- 升级 V16：排空请求及管理事务并停旧实例，再扩展两表约束以支持 DELETE。PATH 不新增列，但旧应用不能读取新模板和字段定义，同样不得混服。先验证旧数据和四方法，再验证 PATH、DELETE 与重启；客户端独立接入新枚举及输入规则。[V16 升级要求](API-DATABASE-DESIGN.md#path-与-v16-delete-方法设计)
 
 旧 Cookie 或旧响应兼容测试不代表可以混用新旧应用部署。
 
