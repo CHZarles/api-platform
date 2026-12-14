@@ -58,13 +58,15 @@
 | H2 | 高 | MVC 方法错误经 `/error` 重新认证，已登录请求得到 401，缺失 Allow，客户端可能误判会话失效 | `HttpRoutingErrors` 直接映射 405，按 MVC 注册生成 Allow，包含隐式 HEAD/OPTIONS |
 | H3 | 中 | 已登录访问未知 API 路径，404 也经错误分派变成 401 | 对 API 的 `NoResourceFoundException` 直接返回 404 `ENDPOINT_NOT_FOUND`；匿名路径仍按认证策略拒绝 |
 | H4 | 中 | `frontend/src/apiCatalogs.ts`、`apiDrafts.ts` 只接受 GET，目录和已发布配置的新方法可能无法展示；发出的管理请求方法与契约一致 | 由前端任务 [#77](https://github.com/CHZarles/api-platform/issues/77) 独立处理；不以 GET 前端测试通过宣称支持五方法 |
-| H5 | 中 | 网页 `ErrorResponses` 及管理拒绝返回 401 却没有 WWW-Authenticate；RFC 9110 §15.5.2 要求至少一个挑战。调用入口的 `InvocationProblem` 已正确发送 Bearer | 待决定网页会话挑战策略；不能以 Bearer 冒充网页支持该认证方式 |
-| H6 | 中 | `UpstreamClient.read` 透传上游 401/405 JSON，却丢弃 WWW-Authenticate/Allow；单段 206 丢失 Content-Range。真实 HTTP 三项探针均复现 | 与“不复制上游头、原状态及 JSON 返回”契约存在冲突，待决定支持的状态范围和受控响应头策略，不静默改为其他状态 |
+| H5 | 中 | 网页 `ErrorResponses` 及管理拒绝返回 401 却没有 WWW-Authenticate；RFC 9110 §15.5.2 要求至少一个挑战。调用入口的 `InvocationProblem` 已正确发送 Bearer | 用户确认私有 Session 挑战；公共错误写入和锁内拒绝均补头，Key 入口保留 Bearer，不开放新认证方式 |
+| H6 | 中 | `UpstreamClient.read` 透传上游 401/405 JSON，却丢弃 WWW-Authenticate/Allow；单段 206 丢失 Content-Range。真实 HTTP 三项探针均复现 | 用户确认将这三种上游状态映射为 502 `UPSTREAM_RESPONSE_INVALID`，不转发其正文或头，保留已受理版本和不重试 |
 | H7 | 中 | Key 路由显式声明 JSON，客户端不接受 JSON 时应得 406，实际也经 `/error` 变成 401 | `HttpRoutingErrors` 直接返回 406 `NOT_ACCEPTABLE`；错误信封显式 JSON，防止重复协商再次失败 |
 
-H1—H3、H7 的真实 HTTP 回归由 `HttpMethodApiTests` 覆盖。H4—H6 不是已经修复的能力，完整审计验收仍需解决其契约与交付归属。
+H1—H3、H7 的真实 HTTP 回归由 `HttpMethodApiTests` 覆盖。H5 另由锁内复核、登录、失效和到期响应断言覆盖；H6 覆盖五方法与三状态的组合。H4 仍待前端独立交付，完整审计不能因后端回归通过而将其视为完成。
 
-205 单独核验：上游发送 JSON 时，实际 Servlet 响应会抑制正文，没有向调用方输出 205 正文，不能仅凭控制器写操作判定协议缺陷。合法空 205 因现有“JSON 或特殊 204”契约而返回 502，属于明确的支持范围；本次不自行扩展。206 是另一问题：它是仍被透传、却缺强制响应头的状态。
+兼容性变化：网页 401 只增加私有 Session 挑战头，状态和错误码不变；上游 401/405/206 改为平台 502，属于用户明确接受的状态透传范围收窄。依据分别见[网页挑战契约](IDENTITY-HTTP-API.md#公共响应)与[上游响应契约](INVOCATION-HTTP-API.md#返回与错误归属)。Session 挑战不冒充标准化的 Cookie 认证方案，不能据此宣称所有 HTTP 客户端可自动完成网页登录。
+
+205 单独核验：上游发送 JSON 时，实际 Servlet 响应会抑制正文，没有向调用方输出 205 正文，不能仅凭控制器写操作判定协议缺陷。合法空 205 因现有“JSON 或特殊 204”契约而返回 502，属于明确的支持范围；本次不自行扩展。原先 206 被透传却缺少强制头的问题由 H6 的状态限制解决。
 
 ## 历史与客户端核对
 

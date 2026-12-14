@@ -1179,6 +1179,38 @@ class ApiInvocationBoundaryTests {
         }
     }
 
+    // 缺少网关支持的状态协议不能按原状态透传，也不能泄露上游头或重试。
+    @ParameterizedTest
+    @MethodSource("unsupportedUpstreamStatuses")
+    void unsupportedUpstreamStatusBecomesPlatformFailure(String method, int status) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
+            upstream.reply = exchange -> {
+                byte[] payload = "{\"private\":\"upstream-secret\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("WWW-Authenticate", "Bearer realm=\"private-upstream\"");
+                exchange.getResponseHeaders().set("Allow", "GET");
+                exchange.getResponseHeaders().set("Content-Range", "bytes 0-" + (payload.length - 1) + "/" + payload.length);
+                exchange.getResponseHeaders().set("Set-Cookie", "SESSION=upstream-secret");
+                respond(exchange, status, "application/json", payload);
+            };
+            var response = invokeSkuOnce(fixture, method, upstream);
+            assertProblem(response, 502, "UPSTREAM_RESPONSE_INVALID", true);
+            assertThat(response.headers().allValues("X-API-ID")).containsExactly(fixture.apiId());
+            assertThat(response.headers().allValues("X-API-Version")).containsExactly("1");
+            for (String header : List.of("WWW-Authenticate", "Allow", "Content-Range"))
+                assertThat(response.headers().allValues(header)).isEmpty();
+            assertThat(new String(response.body(), StandardCharsets.UTF_8)).doesNotContain("upstream-secret", "private-upstream");
+            assertThat(upstream.calls.get()).isOne();
+            if (method.equals("GET")) InvocationDocumentation.document("invoke-unsupported-status-" + status,
+                    response, fixture.secret());
+        }
+    }
+
+    // 三种特殊状态在五种已支持的方法上使用同一响应边界。
+    private static Stream<Arguments> unsupportedUpstreamStatuses() {
+        return Stream.of("GET", "POST", "PUT", "PATCH", "DELETE")
+                .flatMap(method -> Stream.of(401, 405, 206).map(status -> Arguments.of(method, status)));
+    }
+
     // 上游业务失败保留原始 JSON 和状态，响应头不能冒充平台可信元数据。
     @ParameterizedTest
     @ValueSource(strings = {"GET", "POST", "PUT", "PATCH", "DELETE"})

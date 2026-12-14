@@ -8,6 +8,8 @@
 
 不支持的方法及未知路由见[路由与方法错误](API-CONTRACTS.md#路由与方法错误)。登录只支持 POST，方法拒绝不处理表单或认证凭证。
 
+网页 API 的所有 `401` 响应带 `WWW-Authenticate: Session realm="api-platform"`，包括登录凭证错误、匿名访问、会话到期或失效，以及管理事务锁内复核失败。`Session` 是本平台约定的私有挑战方案，表示需通过现有表单登录取得会话 Cookie；不是标准 Cookie 认证方案，不启用 Basic/Bearer、不新增 Authorization 请求头认证，也不指示客户端自动重试。既有状态码、错误码、CSRF、Cookie 和恢复流程保持不变。Key 调用入口仍使用独立的 `Bearer` 挑战。
+
 本文接口的成功和失败响应均带 `Cache-Control: no-store` 和 `X-Request-ID`。有响应正文时使用 `application/json`。错误正文的 `request_id` 与本次响应头的值相同。客户端按稳定的 `code` 判断如何处理，向用户展示 `message`。字段错误通过 `errors` 定位，见 [ADR-0017](adr/0017-structured-logging-errors.md)。
 
 ## 用户名校验

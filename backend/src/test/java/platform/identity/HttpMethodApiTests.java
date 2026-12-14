@@ -117,6 +117,31 @@ class HttpMethodApiTests extends WorkingDraftHttpTestSupport {
         }
     }
 
+    // 网页挑战覆盖过滤器拒绝与登录失败，不接受客户端用 Bearer 绕过 Cookie 登录。
+    @Test
+    void webUnauthorizedResponsesAdvertiseOnlySessionChallenge() throws Exception {
+        try (var browser = new Browser()) {
+            for (String path : java.util.List.of("/api/auth/me", "/api/admin/users", "/api/keys")) {
+                var response = browser.get(path);
+                problem(response, 401, "AUTHENTICATION_REQUIRED");
+                assertThat(response.headers().allValues("WWW-Authenticate")).containsExactly("Session realm=\"api-platform\"");
+            }
+            var rejectedLogin = browser.send(browser.request("/api/auth/login")
+                    .header("Content-Type", "application/x-www-form-urlencoded").header("X-CSRF-TOKEN", browser.csrf())
+                    .POST(HttpRequest.BodyPublishers.ofString("username=admin&password=wrong-password")));
+            problem(rejectedLogin, 401, "INVALID_CREDENTIALS");
+            assertThat(rejectedLogin.headers().allValues("WWW-Authenticate")).containsExactly("Session realm=\"api-platform\"");
+            AuthDocumentation.document("login-session-challenge", rejectedLogin, browser.session(),
+                    "username=admin&password=wrong-password", mapper);
+            var bearer = browser.send(browser.request("/api/auth/me").header("Authorization", "Bearer fixture").GET());
+            problem(bearer, 401, "AUTHENTICATION_REQUIRED");
+            assertThat(bearer.headers().allValues("WWW-Authenticate")).containsExactly("Session realm=\"api-platform\"");
+            browser.login("admin");
+            assertThat(browser.get("/api/auth/me").headers().allValues("WWW-Authenticate")).isEmpty();
+            assertThat(browser.write("/api/auth/me", "DELETE", "").headers().allValues("WWW-Authenticate")).isEmpty();
+        }
+    }
+
     // HEAD 保留只读状态、媒体类型及长度，OPTIONS 只声明能力而不执行写入。
     @Test
     void headAndOptionsDoNotCreateDraftsOrPublications() throws Exception {

@@ -35,7 +35,7 @@ class HttpRoutingErrors {
         if (!request.getServletPath().startsWith("/api/")) throw failure;
         return ResponseEntity.status(404).contentType(MediaType.APPLICATION_JSON)
                 .body(new ErrorResponses.ErrorResponse("ENDPOINT_NOT_FOUND", "未找到此接口。",
-                ErrorResponses.requestId(request)));
+                        ErrorResponses.requestId(request)));
     }
 
     // JSON API 的协商失败使用固定错误正文，不二次协商或跳转到认证入口。
