@@ -266,6 +266,16 @@ V6、V8 未给方法 CHECK 显式命名。迁移在同一 Flyway 事务中，从
 升级时排空请求及管理事务并停旧实例，不能让只识别 GET 的 V13 程序与 POST 新数据混服。升级先验证已有 GET 及来源读取，再通过新管理客户端配置 POST；数据库升级本身不转换现有 API。客户端仅需遵循[新增契约](API-HTTP-API.md#post-配置与目录扩展计划)，不需要了解内部类或迁移 SQL。再次发布开关保持既有默认值。
 
 <a id="v15-putpatch-方法设计计划"></a>
+## PATH 与 V16 DELETE 方法设计
+
+D6-Q2 已确认，尚未据本设计宣称迁移或功能验收完成。PATH 模板使用原 `upstream_path`，字段使用原有序 `input_fields_json` 和 `location:PATH`，无新表、列、索引或请求值持久化。路径与字段的对应关系由发布和存储读取边界校验，不依赖 SQL 正则解析模板。既有业务行和历史版本不重写。
+
+DELETE 追加 V16，仅将 `api_draft.ck_api_draft_method` 和 `api_config_version.ck_api_config_version_method` 扩为 GET、POST、PUT、PATCH、DELETE。保留列长度、草稿可空和版本不可空。两项约束替换处于同一 Flyway 事务，V1 至 V15 字节不变。
+
+真实升级基线为 V15 应用提交 `8d5059d3a403a9c2931fcfa0f76d5d8613257e03`。用旧应用经 HTTP 写入四方法、部分 PATH 定义草稿、账号、会话、Key 和历史回执，完全停旧进程后升级。在新约束之间注入失败，确认旧约束、业务行及迁移历史整体回滚；移除故障后重试。新 PATH 和 DELETE、旧四方法、旧会话和 Key 在重启后均须复验。
+
+PATH 本身无迁移不代表旧程序可读取新模板。升级先排空请求和管理事务、停止所有旧实例，再开放新配置；不得新旧应用混服。数据库升级本身不转换、发布或删除 API，再次发布开关保持默认关闭。未提供生产部署或降级承诺。
+
 ## V15 PUT/PATCH 方法
 
 追加 [V15 迁移](../../backend/src/main/resources/db/migration/V15__allow_put_patch_api_methods.sql)，仅将 `api_draft` 的 `ck_api_draft_method`、`api_config_version` 的 `ck_api_config_version_method` 扩为 `method IN ('GET', 'POST', 'PUT', 'PATCH')`。V14 已显式命名约束，因此按已确定名称替换，不再扫描或猜测名称。V1 至 V14 原文保持不变。

@@ -351,6 +351,24 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 目录读取和重试不发送管理写请求，不触发上游调用，也不要求先取得 CSRF 令牌。目录被明确身份拒绝时清除当前受保护内容；身份未确认时不展示旧身份的目录。切换身份或读取目标后，旧请求的成功或错误结果不能覆盖当前结果，也不能触发新身份的恢复。恢复有效身份后重新读取，不能恢复旧写请求。
 
+## PATH 与 DELETE 配置扩展
+
+本节定义已确认 D6-Q2 的目标契约，实际可用状态由 #6 记录。先开放现有四方法的 PATH，之后开放 DELETE。认证、草稿修订、来源冻结、发布回执、结果未知恢复及目录白名单均沿用现有规则。
+
+### 保存与发布
+
+`upstreamPath` 扩为绝对路径模板。固定路径保持原规则；占位符使用完整段 `{名称}`，不接受嵌套或未闭合大括号、空名称和部分段替换。百分号编码的大括号仍是静态路径数据，不解码为占位符。模板名称与 PATH 字段名称精确比较，名称不得包含路径分隔符、大括号或控制字符。保存只检查已填值的格式，不要求模板与字段当时已经匹配；部分行、缺项和 `[]` 继续可保存。
+
+发布时 GET 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY，DELETE 允许 PATH、QUERY。其他组合使用现有 `inputFields[n].location / UNSUPPORTED_LOCATION`。每个占位符必须有同名 PATH 定义，每个 PATH 定义必须被模板引用；同一占位符可重复引用。PATH 必须 `required:true`。同位置名称不得重复，不同位置可以同名。
+
+模板与字段不匹配、不能用于模板的 PATH 名称在发布时返回 `422 DRAFT_NOT_PUBLISHABLE`。关系错误定位 `upstreamPath / INVALID_FORMAT`；PATH 不必填定位 `inputFields[n].required / INVALID_FORMAT`；名称重复沿用 `inputFields[n].name / DUPLICATE_NAME`。模板自身语法错误在保存时返回 `400 VALIDATION_FAILED`，定位 `upstreamPath / INVALID_FORMAT`。工作来源在上述字段路径前加 `configuration.`，不改变首次发布的字段路径。发布期间不访问上游。
+
+### 目录与客户端
+
+目录的 `method` 值域扩为 GET、POST、PUT、PATCH、DELETE，`inputFields` 按发布版本返回实际位置。PATH 必为必填。`invocationPath` 字符串仍为 `/api/invoke/{apiId}`；有 PATH 定义时，调用方须按[具名路径规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认)追加名称和值。没有 PATH 定义时，原路径仍可直接调用。不同版本引入 PATH 或改变字段时，调用方须重新读取并适配该版本；平台基础路径不变不代表输入永远不变。
+
+不新增上游原点、上游模板、认证或管理来源字段。公开模板由平台基础路径和公开字段定义构成，不复制上游路径。旧严格客户端可能拒绝新的方法或 PATH 字段，应独立安排接入；后端不替正式前端确认支持。
+
 ## 多版本演进的契约边界
 
 V11 基础切片为内部存储及事务兼容迁移，当时未增加字段、状态、路径或客户端依赖。以下矩阵保留该历史交付的复验范围。Issue #43 实现分支对当前版本值域和工作来源的变化见本节后半及[工作草稿契约](API-WORKING-DRAFT-HTTP-API.md)，不将 V11 的旧验收计作新功能通过。

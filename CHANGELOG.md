@@ -2,6 +2,8 @@
 
 ## 2026-12-14
 
+- Accept D6-Q2 for Issue #6: named platform path segments, private upstream templates, five-type single-segment encoding and bodyless DELETE with optional declared queries. Define publication checks, catalog base-path semantics, location-aware input errors, component responsibilities and V16 upgrade requirements. Implementation and runtime acceptance remain separate.
+
 - Record the confirmed path-parameter-first direction for Issue #6 and withdraw the query-only DELETE proposal. Draft the public path transport, input encoding, component responsibilities, storage impact and staged acceptance. The named path suffix and input restrictions remain proposals pending user confirmation. No runtime, migration or frontend changes; no new runtime verification claimed.
 
 - Correct two remaining backend capability summaries after PR #73: first publication and upstream request construction support GET/POST/PUT/PATCH. Documentation only; no runtime, contract or migration changes. Check the wording against final code and preserve existing verification evidence.
