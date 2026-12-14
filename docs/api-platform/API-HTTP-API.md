@@ -381,7 +381,7 @@ V11 基础切片为内部存储及事务兼容迁移，当时未增加字段、�
 
 ## PUT/PATCH 配置与目录扩展（计划）
 
-用户已确认 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求)，本节尚待实现。草稿 `method` 增加 PUT、PATCH，其余字段、形状、编号、修订、权限、CSRF 和恢复规则不变。保存允许方法与位置尚未适配的部分配置；首次或再次发布时，PUT/PATCH 的每个输入字段必须为 BODY，否则返回 `422 DRAFT_NOT_PUBLISHABLE`，定位 `configuration.inputFields[n].location`。空字段数组 `[]` 合法。
+用户已确认 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求)，本节尚待实现。草稿 `method` 增加 PUT、PATCH，其余字段、形状、编号、修订、权限、CSRF 和恢复规则不变。保存允许方法与位置尚未适配的部分配置；首次或再次发布时，PUT/PATCH 的每个输入字段必须为 BODY，否则返回 `422 DRAFT_NOT_PUBLISHABLE`。错误路径沿用各端点的输入结构：首次发布为 `inputFields[n].location`，工作来源再次发布为 `configuration.inputFields[n].location`，不按 HTTP 方法添加前缀。空字段数组 `[]` 合法。
 
 初始草稿、工作来源、冻结来源、来源发布回执和目录详情读取均识别新方法。目录只扩大原 `method` 枚举，BODY 行结构和 `invocationPath` 保持原样，不暴露上游地址或认证。发布不请求上游，不修改历史版本或其他 API。方法改变只在明确发布新版本后生效，默认关闭的再次发布开关不变。
 
