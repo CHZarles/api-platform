@@ -32,6 +32,9 @@ public class AuthFailureHandler implements AuthenticationFailureHandler {
                                         AuthenticationException exception) throws IOException {
         // 表单校验失败（400）：可能带字段错误列表。
         if (exception instanceof LoginValidationException validation) {
+            if (validation.getHttpStatus() == HttpServletResponse.SC_METHOD_NOT_ALLOWED) {
+                response.setHeader("Allow", "POST");
+            }
             if (validation.getErrors().isEmpty()) {
                 ErrorResponses.write(objectMapper, response, validation.getHttpStatus(),
                         validation.getCode(), validation.getMessage(), requestId(request));

@@ -1586,6 +1586,7 @@ class ApiInvocationBoundaryTests {
         assertThat(response.headers().firstValue("X-API-ID").isPresent()).isEqualTo(admitted);
         assertThat(response.headers().firstValue("X-API-Version").isPresent()).isEqualTo(admitted);
         if (status != 405) assertThat(response.headers().allValues("Allow")).isEmpty();
+        if (status == 401) assertThat(response.headers().allValues("WWW-Authenticate")).containsExactly("Bearer");
     }
 
     // 已受理结果保留原始状态与字节，绑定本次读取的配置版本。

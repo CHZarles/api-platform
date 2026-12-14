@@ -6,6 +6,8 @@
 
 ## 公共响应
 
+不支持的方法及未知路由见[路由与方法错误](API-CONTRACTS.md#路由与方法错误)。登录只支持 POST，方法拒绝不处理表单或认证凭证。
+
 本文接口的成功和失败响应均带 `Cache-Control: no-store` 和 `X-Request-ID`。有响应正文时使用 `application/json`。错误正文的 `request_id` 与本次响应头的值相同。客户端按稳定的 `code` 判断如何处理，向用户展示 `message`。字段错误通过 `errors` 定位，见 [ADR-0017](adr/0017-structured-logging-errors.md)。
 
 ## 用户名校验
