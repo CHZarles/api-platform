@@ -37,8 +37,8 @@ final class InvocationDocumentation {
         document(name, exchange, exchange.body(), new byte[0], secret);
     }
 
-    // 已断言的 POST 原正文随真实回执生成示例，不再发起调用。
-    static void documentPost(String name, HttpResponse<byte[]> exchange, byte[] requestBody, String secret) throws Exception {
+    // 已断言的 JSON 原正文随真实回执生成示例，不再发起调用。
+    static void documentBody(String name, HttpResponse<byte[]> exchange, byte[] requestBody, String secret) throws Exception {
         document(name, exchange, exchange.body(), requestBody, secret);
     }
 
