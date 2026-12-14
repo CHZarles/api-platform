@@ -70,6 +70,11 @@ public final class PathTemplate {
         return validSegment(name) && !name.contains("{") && !name.contains("}") && !name.matches("\\p{IsWhite_Space}*");
     }
 
+    // 发布和读取快照时排除调用入口会拒绝的名称，草稿仍按模板语法保存。
+    public static boolean publishableName(String name) {
+        return validName(name) && !name.contains("%") && !name.contains(";");
+    }
+
     // 发布和受理按不同名称核对定义，允许同名段重复引用。
     public Set<String> names() { return names; }
 

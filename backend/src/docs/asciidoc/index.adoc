@@ -554,7 +554,8 @@ include::{snippets}/invoke-success/http-response.adoc[]
 目录只公开调用所需的字段和基础路径 `invocationPath`。上游地址和路径模板由平台保密。
 对每个 PATH 字段，在基础路径后追加一对 `/{fieldName}/{value}`。名称区分大小写，顺序不限，每个字段必须提供一次。
 名称和值各占一个非空路径段，按 UTF-8 百分号编码。路径中的 `+` 表示加号，空格写作 `%20`。
-STRING 使用原文，其他类型使用单个匹配类型的 JSON 值。入口可能拒绝含百分号或分号的名称和值。
+PATH 字段名含 `%` 或 `;` 时可以保存草稿，但不能发布。
+STRING 使用原文，其他类型使用单个匹配类型的 JSON 值。调用入口可能拒绝含百分号或分号的值。
 
 include::{snippets}/invoke-path-get/http-request.adoc[]
 include::{snippets}/invoke-path-get/http-response.adoc[]

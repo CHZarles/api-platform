@@ -51,7 +51,7 @@ public final class ApiInputs {
             if (name.matches("\\p{IsWhite_Space}*") || name.codePointCount(0, name.length()) > 128
                     || name.indexOf(0) >= 0 || !java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(name)
                     || !identities.add(new Identity(location, name))
-                    || location == Location.PATH && (!required || !PathTemplate.validName(name)))
+                    || location == Location.PATH && (!required || !PathTemplate.publishableName(name)))
                 throw new IllegalArgumentException("Invalid field definition");
             fields.add(new InputField(location, name, InputType.valueOf(field.path("type").asText()), required));
         }

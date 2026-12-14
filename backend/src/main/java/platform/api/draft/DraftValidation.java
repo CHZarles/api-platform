@@ -102,7 +102,10 @@ final class DraftValidation {
                 if (row.type() == null) add(errors, prefix + ".type", "REQUIRED");
                 if (row.required() == null) add(errors, prefix + ".required", "REQUIRED");
                 if ("PATH".equals(row.location())) {
-                    if (row.name() != null) pathNames.add(row.name());
+                    if (row.name() != null) {
+                        pathNames.add(row.name());
+                        if (!PathTemplate.publishableName(row.name())) add(errors, prefix + ".name", "INVALID_FORMAT");
+                    }
                     if (Boolean.FALSE.equals(row.required())) add(errors, prefix + ".required", "INVALID_FORMAT");
                 }
                 if (row.location() != null && row.name() != null && !names.add(List.of(row.location(), row.name())))

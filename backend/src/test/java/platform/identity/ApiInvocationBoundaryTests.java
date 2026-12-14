@@ -260,6 +260,46 @@ class ApiInvocationBoundaryTests {
         }
     }
 
+    // 匹配模板的特殊名称可原样暂存，初始和工作草稿均在发布时定位到名称。
+    @ParameterizedTest
+    @ValueSource(strings = {"discount%", "discount;"})
+    void reservedPathNamesCanBeSavedButNotPublished(String name) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, "DELETE", PATH_FIELD, 5, "/items/{sku}")) {
+            var admin = fixture.admin();
+            String template = "/items/{" + name + "}";
+            String fields = PATH_FIELD.replace("sku", name);
+            String draft = DRAFTS + "/" + createDraft(admin, upstream.origin(), template, "DELETE", fields, 5);
+            var read = admin.get(draft + "/edit");
+            assertJson(read, 200);
+            assertThat(json(read).at("/draft/upstreamPath").asText()).isEqualTo(template);
+            assertThat(json(read).at("/draft/inputFields")).isEqualTo(mapper.readTree(fields));
+            assertInvalidPathName(admin.post(draft + "/publication", "{\"revision\":0}"), "inputFields[0].name");
+
+            String collection = "/api/admin/apis/" + fixture.apiId() + "/working-drafts";
+            String id = UUID.randomUUID().toString();
+            String working = collection + "/" + id;
+            var created = admin.post(collection, mapper.createObjectNode().put("id", id).put("baseVersionNumber", 1).toString());
+            assertJson(created, 201);
+            var content = (ObjectNode) json(created).path("configuration");
+            content.put("upstreamPath", template).set("inputFields", mapper.readTree(fields));
+            var save = mapper.createObjectNode().put("revision", 0).set("configuration", content);
+            assertJson(admin.write(working, "PUT", save.toString()), 200);
+            assertThat(json(admin.get(working)).path("configuration")).isEqualTo(content);
+            assertInvalidPathName(admin.post(working + "/publication", "{\"revision\":1}"), "configuration.inputFields[0].name");
+            assertThat(upstream.calls.get()).isZero();
+        }
+    }
+
+    // 同名占位符与字段匹配时，只报告字段名格式错误。
+    private void assertInvalidPathName(HttpResponse<byte[]> response, String field) {
+        assertJson(response, 422);
+        var failure = json(response);
+        assertThat(failure.path("code").asText()).isEqualTo("DRAFT_NOT_PUBLISHABLE");
+        assertThat(failure.path("errors").size()).isOne();
+        assertThat(failure.at("/errors/0/field").asText()).isEqualTo(field);
+        assertThat(failure.at("/errors/0/code").asText()).isEqualTo("INVALID_FORMAT");
+    }
+
     // 模板不匹配可以暂存；已发布模板损坏则先于方法或输入错误拒绝。
     @Test
     void damagedTemplateIsNotAnInputError() throws Exception {
@@ -278,6 +318,13 @@ class ApiInvocationBoundaryTests {
                 for (String fields : List.of("[]", PATH_FIELD.replace("true", "false"), PATH_FIELD.replace("true", "null"))) {
                     assertThat(jdbc.update(sql, "/private/{sku}", fields, id)).isOne();
                     assertProblem(invoke(fixture, ""), 503, "INVOCATION_READ_FAILED", false);
+                }
+                for (String name : List.of("discount%", "discount;")) {
+                    assertThat(jdbc.update(sql, "/private/{" + name + "}", PATH_FIELD.replace("sku", name), id)).isOne();
+                    assertProblem(invoke(fixture, ""), 503, "INVOCATION_READ_FAILED", false);
+                    var catalog = fixture.owner().get("/api/catalog/" + id);
+                    assertJson(catalog, 503);
+                    assertThat(json(catalog).path("code").asText()).isEqualTo("CATALOG_READ_FAILED");
                 }
             } finally {
                 jdbc.update(sql, "/private/{sku}", PATH_FIELD, id);
