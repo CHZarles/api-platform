@@ -2,6 +2,7 @@
 
 ## 2026-12-14
 
+- Refresh the API management resource after an exact `409 API_ARCHIVED` create rejection, so concurrent archival cannot leave stale create controls enabled. Add V1-empty and V2-frozen-source integration regressions; no backend or permanent CI changes.
 - Fix the FE-025 working-draft base-conflict callback and preserve pending create identity/base across management-state refreshes, including failed reads and changed versions. Keep unknown outcomes GET-only and confirmed rollback retries explicit. Update the stale CSRF assertion and add management integration regressions. Runtime verification pending; no backend, dependency, workflow or deployment changes.
 
 ## 2026-12-13

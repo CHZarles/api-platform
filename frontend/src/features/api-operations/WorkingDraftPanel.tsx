@@ -239,7 +239,11 @@ export function WorkingDraftPanel({
         setNotice('API 当前版本已变化，正在重新读取管理状态和工作来源。')
         await refreshManagement()
       } else if (isWorkingDraftRejection(failure, 409, 'API_ARCHIVED')) {
-        await readLatest(started, 'API 已归档；只读核对现有工作来源。')
+        // API lifecycle state belongs to the management resource, not the draft slot.
+        setPendingCreate(null)
+        setState('loading')
+        setNotice('API 已归档，正在重新读取管理状态和工作来源。')
+        await refreshManagement()
       } else if (isWorkingDraftRejection(failure, 400, 'INVALID_REQUEST', 'VALIDATION_FAILED')
         || isWorkingDraftRejection(failure, 413, 'DRAFT_BODY_TOO_LARGE')
         || isWorkingDraftRejection(failure, 415, 'UNSUPPORTED_MEDIA_TYPE')) {

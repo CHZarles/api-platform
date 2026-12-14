@@ -234,6 +234,35 @@ test.each([false, true])('confirmed create rollback recovers safely after manage
   expect(submissions[1]).toEqual(submissions[0])
 })
 
+test.each([false, true])('API_ARCHIVED rejection refreshes management state before allowing actions (historical=%s)', async historical => {
+  let managementReads = 0
+  const published = { ...current, versionNumber: historical ? 2 : 1, status: 'PUBLISHED' }
+  const archived = { ...published, status: 'ARCHIVED' }
+  const configuration = { name: '历史库存配置', method: 'GET', upstreamAuth: 'NONE', inputFields: [] }
+  const fetchMock = setup(hash, 'ADMIN', url => {
+    if (url === path) return response(++managementReads === 1 ? published : archived)
+    throw new Error('Unexpected management request: ' + url)
+  }, Response.json(token), (url, options) => {
+    if (url === path + '/working-draft') return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+    if (url === path + '/working-drafts' && options?.method === 'POST') return rejection(409, 'API_ARCHIVED')
+    if (historical && url === path + '/working-drafts/' + sourceDraftId) {
+      return response({ id: sourceDraftId, apiId, baseVersionNumber: 1, revision: 1, state: 'FROZEN', configuration })
+    }
+    return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+  })
+  const user = userEvent.setup()
+  if (historical) await screen.findByText('FROZEN', { exact: true })
+  else await screen.findByText('当前没有活动工作草稿')
+  expect(screen.getByRole('button', { name: '建立工作草稿' })).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText('已归档', { exact: true })
+  expect(managementReads).toBe(2)
+  expect(screen.queryByRole('button', { name: '建立工作草稿' })).toBeNull()
+  if (historical) expect(screen.getByText('FROZEN', { exact: true })).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([url, options]) => url === path + '/working-drafts' && options?.method === 'POST')).toHaveLength(1)
+})
+
 test('normal user management deep link is denied locally without admin GET', async () => {
   const fetchMock = setup(hash, 'USER')
   await screen.findByText('当前账号不能管理 API。', { exact: true })
