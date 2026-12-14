@@ -12,7 +12,7 @@ class DraftValidationTests {
     @Test
     void rejectsInvalidSavedConfigurationBeforeConstructingSnapshot() {
         var errors = new ArrayList<FieldError>();
-        var saved = new DraftContent(null, null, "POST", "http://host/path", "/{id}",
+        var saved = new DraftContent(null, null, "PUT", "http://host/path", "/{id}",
                 List.of(), "TOKEN", 121, "{bad}", null);
         assertThat(DraftValidation.forPublication(saved, errors)).isNull();
         assertThat(errors).extracting(FieldError::field)

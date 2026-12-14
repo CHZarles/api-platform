@@ -1,9 +1,11 @@
 package platform.api.invocation;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JsonToken;
 import static org.assertj.core.api.Assertions.*;
 import static platform.api.invocation.InvocationModels.*;
 
@@ -52,8 +54,77 @@ class InvocationInputTests {
                     .isInstanceOf(InvocationProblem.class);
     }
 
+    // 保留超长数字、指数和原始编码，只按顶层类型验证，嵌套值不套用字段定义。
+    @Test
+    void postPreservesBytesAndOnlyIndexesTopLevelTypes() {
+        var version = postVersion(List.of(new InputField("sku", InputType.STRING, true),
+                new InputField("amount", InputType.NUMBER, true), new InputField("gift", InputType.BOOLEAN, false),
+                new InputField("tags", InputType.ARRAY, false), new InputField("extra", InputType.OBJECT, false)));
+        for (String number : List.of("9007199254740993", "1e400", "9".repeat(10000), "1.00")) {
+            String json = " {\"sku\":\"上海\",\"amount\":" + number + ",\"gift\":false,\"tags\":[null],\"extra\":{\"x\":null}}\n";
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            var body = InvocationJson.readPost(bytes);
+            InvocationInput.validatePost(version, body);
+            assertThat(body.fields()).containsOnlyKeys("sku", "amount", "gift", "tags", "extra");
+            bytes[0] = 0;
+            body.bytes()[1] = 0;
+            assertThat(body.bytes()).containsExactly(json.getBytes(StandardCharsets.UTF_8));
+            assertThat(body.toString()).doesNotContain("sku", "上海", number);
+            assertThatThrownBy(() -> body.fields().clear()).isInstanceOf(UnsupportedOperationException.class);
+        }
+    }
+
+    // 显式空值与缺项不同，未知字段先于已知字段的语义错误。
+    @Test
+    void postRejectsNullAndIncorrectTypesWithoutEchoingInput() {
+        var version = postVersion(List.of(new InputField("sku", InputType.STRING, true),
+                new InputField("amount", InputType.NUMBER, false)));
+        InvocationInput.validatePost(version, post("{\"sku\":\"\"}"));
+        InvocationInput.validatePost(postVersion(List.of()), post("{}"));
+        var body = post("{\"amount\":null}");
+        assertThat(body.fields().get("amount")).isEqualTo(JsonToken.VALUE_NULL);
+        assertThatThrownBy(() -> InvocationInput.validatePost(version, body))
+                .isInstanceOfSatisfying(InvocationProblem.class, problem -> {
+                    assertThat(problem.status).isEqualTo(422);
+                    assertThat(problem.errors).extracting("field", "code")
+                            .containsExactly(tuple("sku", "REQUIRED"), tuple("amount", "INVALID_TYPE"));
+                });
+        assertThatThrownBy(() -> InvocationInput.validatePost(version, post("{\"sku\":1,\"amount\":\"private\"}")))
+                .isInstanceOfSatisfying(InvocationProblem.class, problem -> {
+                    assertThat(problem.status).isEqualTo(422);
+                    assertThat(problem.errors).hasSize(2);
+                    assertThat(problem.errors.toString()).doesNotContain("private");
+                });
+        assertThatThrownBy(() -> InvocationInput.validatePost(version, post("{\"unknown\":null}")))
+                .isInstanceOfSatisfying(InvocationProblem.class, problem -> assertThat(problem.status).isEqualTo(400));
+    }
+
+    // 根对象计入嵌套上限，转义后同名和嵌套重复均须拒绝。
+    @Test
+    void postEnforcesStrictJsonDepthUtf8AndByteLimit() {
+        post("{\"a\":" + "[".repeat(63) + "]".repeat(63) + "}");
+        for (String invalid : List.of("", "null", "2", "[]", "{} []", "{\"a\":1,\"\\u0061\":2}",
+                "{\"a\":[{\"b\":1,\"b\":2}]}", "{\"a\":01}", "{\"a\":" + "[".repeat(64) + "]".repeat(64) + "}"))
+            assertThatThrownBy(() -> post(invalid)).isInstanceOfSatisfying(InvocationProblem.class,
+                    problem -> assertThat(problem.status).isEqualTo(400));
+        assertThatThrownBy(() -> InvocationJson.readPost(new byte[]{(byte) 0xc3, 0x28}))
+                .isInstanceOfSatisfying(InvocationProblem.class, problem -> assertThat(problem.status).isEqualTo(400));
+        String large = "{\"" + "x".repeat(256 * 1024 - 6) + "\":0}";
+        post(large);
+        assertThatThrownBy(() -> post(large + " "))
+                .isInstanceOfSatisfying(InvocationProblem.class, problem -> assertThat(problem.status).isEqualTo(413));
+    }
+
+    // 通过与 HTTP 相同的字节入口解析测试正文。
+    private PostJson post(String json) { return InvocationJson.readPost(json.getBytes(StandardCharsets.UTF_8)); }
+
+    // POST 版本不包含查询字段。
+    private PublishedInvocation postVersion(List<InputField> fields) {
+        return new PublishedInvocation(UUID.randomUUID(), 1, InvocationMethod.POST, URI.create("http://example.test/orders"), fields, 5);
+    }
+
     // 测试配置只提供受理后纯函数所需的数据。
-    private PublishedGet version(List<InputField> fields) {
-        return new PublishedGet(UUID.randomUUID(), 1, URI.create("http://example.test/a%2Fb//./c"), fields, 5);
+    private PublishedInvocation version(List<InputField> fields) {
+        return new PublishedInvocation(UUID.randomUUID(), 1, InvocationMethod.GET, URI.create("http://example.test/a%2Fb//./c"), fields, 5);
     }
 }
