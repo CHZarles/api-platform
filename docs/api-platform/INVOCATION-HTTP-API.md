@@ -10,7 +10,7 @@
 
 不从查询参数、Cookie、正文或其他头获取调用凭证，不接受网页登录身份作为替代。即使附带已过期、待改密或无法读取的网页登录 Cookie，也只依据 Key 与当前账号启用状态判断调用资格；不加载或撤销该网页会话，不签发会话 Cookie。管理员可用普通用户时期创建且未撤销的 Key 调用，个人 Key 管理端点仍保持原权限。
 
-调用入口只支持 GET、POST、PUT、PATCH。HEAD、OPTIONS、DELETE 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET, POST, PUT, PATCH`，不能经 MVC 隐式 HEAD 触发 GET 调用。已支持的方法若与实际版本不符，按[方法与错误顺序](#方法与错误顺序)返回该版本的 Allow。拒绝不请求上游。此入口不新增跨源浏览器调用支持。
+调用入口支持 GET、POST、PUT、PATCH、DELETE。HEAD、OPTIONS 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET, POST, PUT, PATCH, DELETE`，不能经 MVC 隐式 HEAD 触发 GET 调用。已支持的方法若与实际版本不符，按[方法与错误顺序](#方法与错误顺序)返回该版本的 Allow。拒绝不请求上游。此入口不新增跨源浏览器调用支持。
 
 ## 查询输入
 
