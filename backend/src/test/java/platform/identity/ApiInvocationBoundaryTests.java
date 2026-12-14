@@ -127,6 +127,32 @@ class ApiInvocationBoundaryTests {
         clock.setInstant(AuthApiTests.TEST_NOW);
     }
 
+    // 独立会话只读公开参数，用无 Cookie 的 Key 客户端按名称乱序提交资源和查询。
+    @Test
+    void namedGetUsesCatalogBaseAndBindsRawTargetOnce() throws Exception {
+        String fields = """
+                [{"location":"PATH","name":"warehouse","type":"STRING","required":true},
+                 {"location":"PATH","name":"sku","type":"STRING","required":true},
+                 {"location":"QUERY","name":"sku","type":"STRING","required":true}]
+                """;
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, "GET", fields, 5,
+                "/private%2fstock/{warehouse}/{sku}/{sku}")) {
+            String catalog = "/api/catalog/" + fixture.apiId();
+            var detail = json(fixture.owner().get(catalog));
+            assertThat(detail.path("invocationPath").asText()).isEqualTo(invocation(fixture));
+            assertThat(detail.path("inputFields")).isEqualTo(mapper.readTree(fields));
+            assertThat(detail.toString()).doesNotContain("private", upstream.origin(), "upstreamPath");
+            assertThat(json(fixture.owner().get(catalog))).isEqualTo(detail);
+            assertThat(caller.cookieHandler()).isEmpty();
+            var response = send(authorized(detail.path("invocationPath").asText()
+                    + "/sku/A+B%20C/warehouse/%E4%B8%AD?sku=A+B%2B%252F", fixture));
+            assertUpstream(response, 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertThat(upstream.calls.get()).isOne();
+            assertThat(upstream.observed.get()).isEqualTo(new Observed(
+                    "/private%2fstock/%E4%B8%AD/A%2BB%20C/A%2BB%20C", "sku=A%20B%2B%252F", false, false));
+        }
+    }
+
     // 缺失、畸形、公开编号、未知和已撤销凭证必须统一拒绝，Cookie 不能替代 Key。
     @Test
     void invalidKeysAndCookieOnlyNeverReachUpstream() throws Exception {
@@ -1134,6 +1160,11 @@ class ApiInvocationBoundaryTests {
 
     // 两种方法共用真实账号、发布及 Key 创建流程。
     private Fixture fixture(Upstream upstream, String method, String fields, int timeout) throws Exception {
+        return fixture(upstream, method, fields, timeout, "/private-stock");
+    }
+
+    // 按测试提供的真实上游路径或模板发布首版。
+    private Fixture fixture(Upstream upstream, String method, String fields, int timeout, String path) throws Exception {
         var admin = new Browser();
         var owner = new Browser();
         try {
@@ -1142,7 +1173,7 @@ class ApiInvocationBoundaryTests {
             var user = admin.post("/api/admin/users", mapper.createObjectNode().put("username", username).put("password", PASSWORD).toString());
             assertJson(user, 201);
             String userId = json(user).path("id").asText();
-            String draftId = createDraft(admin, upstream.origin(), "/private-stock", method, fields, timeout);
+            String draftId = createDraft(admin, upstream.origin(), path, method, fields, timeout);
             var published = admin.post(DRAFTS + "/" + draftId + "/publication", "{\"revision\":0}");
             assertJson(published, 200);
             String apiId = json(published).path("apiId").asText();
