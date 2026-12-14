@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.MediaType;
@@ -14,6 +16,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import platform.api.ApiInputs.InvocationMethod;
 import platform.api.key.KeyDigest;
 import tools.jackson.databind.ObjectMapper;
 import static platform.api.invocation.InvocationModels.*;
@@ -21,7 +24,7 @@ import static platform.api.invocation.InvocationModels.*;
 // HTTP 边界完成输入检查后受理，再返回完整校验的上游字节。
 @RestController
 class ApiInvocationController {
-    private static final Pattern PATH = Pattern.compile("/api/invoke/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})");
+    private static final Pattern PATH = Pattern.compile("/api/invoke/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:/(.*))?");
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiInvocationController.class);
     private final InvocationAdmission admission;
     private final UpstreamClient upstream;
@@ -38,18 +41,20 @@ class ApiInvocationController {
     @RequestMapping({"/api/invoke", "/api/invoke/**"})
     void invoke(HttpServletRequest request, HttpServletResponse response) throws IOException {
         request.setAttribute("invocationStarted", System.nanoTime());
-        var path = PATH.matcher(request.getServletPath());
+        var path = PATH.matcher(request.getRequestURI().substring(request.getContextPath().length()));
         if (!path.matches()) throw InvocationProblem.invalidRequest();
         requireJsonAccept(request);
+        var named = InvocationInput.decodePath(path.group(2));
         InvocationPayload payload;
         var method = (InvocationMethod) request.getAttribute(ApiKeyHeaderFilter.METHOD_ATTRIBUTE);
         if (!method.hasJsonBody()) {
-            payload = new GetQuery(InvocationInput.decode(request.getQueryString()));
+            payload = new InvocationPayload(method, named, InvocationInput.decode(request.getQueryString()), Optional.empty());
             if (request.getInputStream().read() != -1) throw InvocationProblem.invalidRequest();
         } else {
             if (request.getQueryString() != null && !request.getQueryString().isEmpty()) throw InvocationProblem.invalidRequest();
             requireBodyMedia(request);
-            payload = InvocationJson.readBody(method, request.getInputStream().readNBytes(InvocationJson.MAX_BODY_BYTES + 1));
+            var body = InvocationJson.readBody(method, request.getInputStream().readNBytes(InvocationJson.MAX_BODY_BYTES + 1));
+            payload = new InvocationPayload(method, named, Map.of(), Optional.of(body));
         }
         var call = admission.admit((KeyDigest) request.getAttribute(ApiKeyHeaderFilter.DIGEST_ATTRIBUTE),
                 UUID.fromString(path.group(1)), payload);

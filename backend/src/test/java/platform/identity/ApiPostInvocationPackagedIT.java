@@ -157,7 +157,7 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
     }
 
     // 先创建再整体保存，按独立读回的非零修订核对原始内容。
-    private JsonNode saveInitial(HttpClient admin, int port, ObjectNode content) throws Exception {
+    JsonNode saveInitial(HttpClient admin, int port, ObjectNode content) throws Exception {
         String id = UUID.randomUUID().toString();
         String source = DRAFTS + "/" + id;
         json(write(admin, port, DRAFTS, "POST", "{\"id\":\"" + id + "\",\"name\":\"初稿\"}"), 201);
@@ -191,7 +191,7 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
     }
 
     // 比较冻结来源原文、来源回执、历史回执和管理状态。
-    private void verifyPublication(HttpClient admin, int port, Publication publication) throws Exception {
+    void verifyPublication(HttpClient admin, int port, Publication publication) throws Exception {
         String root = APIS + publication.receipt().get("apiId").asText();
         String id = publication.receipt().get("sourceDraftId").asText();
         String source = DRAFTS + "/" + id;
@@ -314,6 +314,13 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
                                 AND conname='ck_api_config_version_method' AND pg_get_constraintdef(oid) LIKE '%GET%POST%'
                                 AND pg_get_constraintdef(oid) NOT SIMILAR TO '%(PUT|PATCH)%')
                     """;
+            case 16 -> """
+                    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_draft'::regclass
+                            AND conname='ck_api_draft_method' AND pg_get_constraintdef(oid) LIKE '%DELETE%')
+                    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_config_version'::regclass
+                                AND conname='ck_api_config_version_method' AND pg_get_constraintdef(oid) LIKE '%PUT%PATCH%'
+                                AND pg_get_constraintdef(oid) NOT LIKE '%DELETE%')
+                    """;
             default -> throw new IllegalArgumentException("Unexpected migration");
         };
         String message = "injected failure between V" + version + " method checks";
@@ -350,7 +357,7 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
         assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version::int=" + version + " AND success")).isOne();
     }
 
-    // 在独立回滚事务中验证两表允许四种方法、拒绝 DELETE，仅草稿允许未填方法。
+    // 在独立回滚事务中验证两表允许五种方法、拒绝 TRACE，仅草稿允许未填方法。
     void verifyMethodConstraints() throws Exception {
         for (String table : List.of("api_draft", "api_config_version")) {
             try (var connection = database(); var statement = connection.createStatement()) {
@@ -361,6 +368,7 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
                     assertThat(statement.executeUpdate(update + "'POST'")).isPositive();
                     assertThat(statement.executeUpdate(update + "'PUT'")).isPositive();
                     assertThat(statement.executeUpdate(update + "'PATCH'")).isPositive();
+                    assertThat(statement.executeUpdate(update + "'DELETE'")).isPositive();
                     if (table.equals("api_draft")) {
                         assertThat(statement.executeUpdate(update + "NULL")).isPositive();
                     } else {
@@ -368,7 +376,7 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
                         assertThat(missing.getSQLState()).isEqualTo("23502");
                         connection.rollback();
                     }
-                    SQLException invalid = assertThrows(SQLException.class, () -> statement.executeUpdate(update + "'DELETE'"));
+                    SQLException invalid = assertThrows(SQLException.class, () -> statement.executeUpdate(update + "'TRACE'"));
                     assertThat(invalid.getSQLState()).isEqualTo("23514");
                 } finally {
                     connection.rollback();

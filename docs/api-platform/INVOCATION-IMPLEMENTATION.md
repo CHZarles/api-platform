@@ -363,7 +363,9 @@ PATH 使用现有 `upstream_path` 和 `input_fields_json` 文本列，不需要�
 - `DraftSnapshots`、工作来源验证和受理快照读取复用完整规则。损坏已发布配置返回读取失败，不补字段、降为固定路径或当作未发布。
 - `ApiCatalogService` 读取公开的 PATH 字段，但保持现有投影白名单，不为生成平台路径读取或暴露上游模板。目录中 `invocationPath` 对 PATH API 表示稳定基础路径，已由 D6-Q2 确认。
 - `ApiInvocationController` 和调用安全链处理原始平台路径，保留 Key 及 HTTP 格式检查顺序，避免 MVC 隐式解码丢失路径边界。路径解码与 QUERY 解码分开，不能错误地把 `+` 当空格。
+- `spring.mvc.formcontent.filter.enabled=false` 禁止 MVC 的表单预读取，否则 DELETE 表单正文会在空正文检查前被消费。原生 POST 登录表单保持支持；账号、Key 和调用的 JSON 或空正文校验通过实际请求回归，不使用 Content-Length 推断正文为空。
 - `InvocationInput` 分位置校验材料，再把路径值编码为单个段。静态路径转义保持原文，查询单独构造，不对展开后 URI 做相对解析或规范化。
+- `PathTemplate` 的静态段只把非 ASCII 原文转为 UTF-8 百分号字节，保留已有转义和连续斜杠。不能对完整非 ASCII URI 使用会执行 NFC 规范化的 `toASCIIString`，否则分解形式的资源路径可能改变。
 - `InvocationAdmission` 继续在现有短事务锁内复核 Key、启用账号及当前在线版本，完整校验快照，比较方法并绑定目标。事务结束失败仍优先于预备拒绝或成功；网络请求在事务外。
 - `UpstreamClient` 使用已受理目标。后续 DELETE 使用无 entity 的实际 DELETE 请求，保留总截止时间、204、JSON 错误、凭证隔离和不重试。
 

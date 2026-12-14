@@ -18,7 +18,11 @@ public final class ErrorResponses {
     }
 
     // 单个字段错误：field 是字段名，code 是字段错误码。
-    public record FieldError(String field, String code, String message) {
+    public record FieldError(String field, String code, String message,
+                             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                             String location) {
+        // 无位置的既有响应保持三字段结构。
+        public FieldError(String field, String code, String message) { this(field, code, message, null); }
     }
 
     // 带字段错误的校验响应：errors 里列出所有有问题的字段。

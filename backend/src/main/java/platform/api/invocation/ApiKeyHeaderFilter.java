@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.regex.Pattern;
 import org.springframework.web.filter.OncePerRequestFilter;
+import platform.api.ApiInputs.InvocationMethod;
 import platform.api.key.ApiKeyVerifier;
 import tools.jackson.databind.ObjectMapper;
 
@@ -28,9 +29,9 @@ final class ApiKeyHeaderFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         try {
             try {
-                request.setAttribute(METHOD_ATTRIBUTE, InvocationModels.InvocationMethod.valueOf(request.getMethod()));
+                request.setAttribute(METHOD_ATTRIBUTE, InvocationMethod.valueOf(request.getMethod()));
             } catch (IllegalArgumentException unsupported) {
-                throw InvocationProblem.methodNotAllowed(InvocationModels.InvocationMethod.values());
+                throw InvocationProblem.methodNotAllowed(InvocationMethod.values());
             }
             var headers = Collections.list(request.getHeaders("Authorization"));
             if (headers.size() != 1) throw new InvocationProblem(401, "API_KEY_INVALID");

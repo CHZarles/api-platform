@@ -5,10 +5,11 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import platform.api.ApiInputs;
+import platform.api.PathTemplate;
 import platform.identity.auth.web.ErrorResponses.FieldError;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadConstraints;
@@ -28,8 +29,6 @@ final class DraftValidation {
     private static final Set<String> UPDATE_FIELDS = Set.of("revision", "name", "description", "method", "upstreamBaseUrl",
             "upstreamPath", "inputFields", "upstreamAuth", "timeoutSeconds", "requestExample", "responseExample");
     private static final Set<String> INPUT_FIELDS = Set.of("location", "name", "type", "required");
-    private static final Map<String, String> INPUT_LOCATIONS = Map.of(
-            "GET", "QUERY", "POST", "BODY", "PUT", "BODY", "PATCH", "BODY");
     private static final JsonMapper STRICT_JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(64)
@@ -89,20 +88,29 @@ final class DraftValidation {
             if (!present(body.get(field))) add(errors, field, "REQUIRED");
         }
         if (saved.inputFields() != null) {
-            String location = saved.method() == null ? null : INPUT_LOCATIONS.get(saved.method());
+            var method = saved.method() != null && ApiInputs.METHODS.contains(saved.method())
+                    ? ApiInputs.InvocationMethod.valueOf(saved.method()) : null;
+            var pathNames = new HashSet<String>();
             Set<List<String>> names = new HashSet<>();
             for (int index = 0; index < saved.inputFields().size(); index++) {
                 var row = saved.inputFields().get(index);
                 String prefix = "inputFields[" + index + "]";
                 if (row.location() == null) add(errors, prefix + ".location", "REQUIRED");
-                else if (location != null && !row.location().equals(location))
+                else if (method != null && !method.supports(row.location()))
                     add(errors, prefix + ".location", "UNSUPPORTED_LOCATION");
                 if (row.name() == null) add(errors, prefix + ".name", "REQUIRED");
                 if (row.type() == null) add(errors, prefix + ".type", "REQUIRED");
                 if (row.required() == null) add(errors, prefix + ".required", "REQUIRED");
+                if ("PATH".equals(row.location())) {
+                    if (row.name() != null) pathNames.add(row.name());
+                    if (Boolean.FALSE.equals(row.required())) add(errors, prefix + ".required", "INVALID_FORMAT");
+                }
                 if (row.location() != null && row.name() != null && !names.add(List.of(row.location(), row.name())))
                     add(errors, prefix + ".name", "DUPLICATE_NAME");
             }
+            if (saved.upstreamPath() != null && errors.stream().noneMatch(error -> error.field().equals("upstreamPath"))
+                    && !PathTemplate.parse(saved.upstreamPath()).names().equals(pathNames))
+                add(errors, "upstreamPath", "INVALID_FORMAT");
         }
         if (!errors.isEmpty()) return null;
         return new PublishableContent(saved.name(), saved.description(), saved.method(), saved.upstreamBaseUrl(),
@@ -118,7 +126,7 @@ final class DraftValidation {
         String description = string(body, "description", "description", false, errors);
         if (description != null && description.codePointCount(0, description.length()) > 4096) add(errors, "description", "OUT_OF_RANGE");
         if ("".equals(description)) description = null;
-        String method = enumeration(body, "method", "method", INPUT_LOCATIONS.keySet(), errors);
+        String method = enumeration(body, "method", "method", ApiInputs.METHODS, errors);
         String base = string(body, "upstreamBaseUrl", "upstreamBaseUrl", false, errors);
         if (base != null && !isOrigin(base)) add(errors, "upstreamBaseUrl", "INVALID_FORMAT");
         String path = string(body, "upstreamPath", "upstreamPath", false, errors);
@@ -236,13 +244,12 @@ final class DraftValidation {
         }
     }
 
-    // 固定路径不能带查询、片段、模板或网络路径引用。
+    // 草稿只检查模板语法，保存时不检查字段对应关系。
     private static boolean isPath(String value) {
         try {
-            URI uri = new URI(value);
-            return value.startsWith("/") && !value.startsWith("//") && uri.getRawQuery() == null
-                    && uri.getRawFragment() == null && uri.getRawAuthority() == null;
-        } catch (URISyntaxException failure) {
+            PathTemplate.parse(value);
+            return true;
+        } catch (IllegalArgumentException failure) {
             return false;
         }
     }
@@ -276,7 +283,7 @@ final class DraftValidation {
             case "INVALID_TYPE" -> "此字段的类型有误。";
             case "OUT_OF_RANGE" -> "此字段超出允许范围。";
             case "UNEXPECTED_FIELD" -> "请移除此对象中未定义的字段。";
-            case "UNSUPPORTED_LOCATION" -> "GET 仅支持查询字段，POST、PUT、PATCH 仅支持正文字段。";
+            case "UNSUPPORTED_LOCATION" -> "此方法不支持该字段位置。";
             case "DUPLICATE_NAME" -> "请使用同一位置内不重复的字段名称。";
             default -> "此字段的格式有误。";
         };

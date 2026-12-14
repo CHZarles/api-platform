@@ -5,6 +5,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import platform.api.ApiInputs.InvocationMethod;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.StreamReadFeature;
@@ -31,7 +32,7 @@ final class InvocationJson {
     private InvocationJson() { }
 
     // 流式检查整个根对象，仅索引顶层类型，不读取或转换数值。
-    static InvocationModels.JsonBody readBody(InvocationModels.InvocationMethod method, byte[] bytes) {
+    static InvocationModels.JsonBody readBody(InvocationMethod method, byte[] bytes) {
         if (bytes.length > MAX_BODY_BYTES) throw new InvocationProblem(413, "INVOCATION_BODY_TOO_LARGE");
         var fields = new HashMap<String, JsonToken>();
         try (var parser = BODY.createParser(utf8(bytes))) {
