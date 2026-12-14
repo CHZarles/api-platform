@@ -2,7 +2,7 @@
 
 ## 2026-12-14
 
-- Record upstream Bearer requirements for #6. Confirm write-only credential management and HTTPS publication rules, retain immutable version and admission behavior, and leave the upstream token-echo policy explicitly undecided. Requirements only; no interface design, implementation, migration or frontend changes.
+- Record confirmed upstream Bearer requirements for #6. Define write-only credential management, HTTPS publication and immutable version/admission behavior. Trust upstream JSON and retain byte-preserving forwarding without credential-content scanning or filtering; protect configuration secrets in platform-generated output and logs. Requirements and response-boundary clarification only; no interface structure, implementation, migration or frontend changes.
 
 - Refresh backend documentation after PRs #75 and #78 merged. Align the capability overview, method and input-location rules, Allow headers, V16 upgrade instructions and test entry points. Replace superseded per-method implementation plans with the current shared model, transaction boundaries and verification references. Preserve referenced legacy anchors and the frontend #77 boundary. Documentation only; no runtime, test, migration or frontend changes.
 
