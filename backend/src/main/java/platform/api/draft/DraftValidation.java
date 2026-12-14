@@ -91,7 +91,9 @@ final class DraftValidation {
                 var row = saved.inputFields().get(index);
                 String prefix = "inputFields[" + index + "]";
                 if (row.location() == null) add(errors, prefix + ".location", "REQUIRED");
-                else if (!row.location().equals("QUERY")) add(errors, prefix + ".location", "UNSUPPORTED_LOCATION");
+                else if ("GET".equals(saved.method()) && !row.location().equals("QUERY")
+                        || "POST".equals(saved.method()) && !row.location().equals("BODY"))
+                    add(errors, prefix + ".location", "UNSUPPORTED_LOCATION");
                 if (row.name() == null) add(errors, prefix + ".name", "REQUIRED");
                 if (row.type() == null) add(errors, prefix + ".type", "REQUIRED");
                 if (row.required() == null) add(errors, prefix + ".required", "REQUIRED");
@@ -113,7 +115,7 @@ final class DraftValidation {
         String description = string(body, "description", "description", false, errors);
         if (description != null && description.codePointCount(0, description.length()) > 4096) add(errors, "description", "OUT_OF_RANGE");
         if ("".equals(description)) description = null;
-        String method = enumeration(body, "method", "method", Set.of("GET"), errors);
+        String method = enumeration(body, "method", "method", Set.of("GET", "POST"), errors);
         String base = string(body, "upstreamBaseUrl", "upstreamBaseUrl", false, errors);
         if (base != null && !isOrigin(base)) add(errors, "upstreamBaseUrl", "INVALID_FORMAT");
         String path = string(body, "upstreamPath", "upstreamPath", false, errors);
@@ -271,7 +273,7 @@ final class DraftValidation {
             case "INVALID_TYPE" -> "此字段的类型有误。";
             case "OUT_OF_RANGE" -> "此字段超出允许范围。";
             case "UNEXPECTED_FIELD" -> "请移除此对象中未定义的字段。";
-            case "UNSUPPORTED_LOCATION" -> "此版本仅支持查询字段。";
+            case "UNSUPPORTED_LOCATION" -> "GET 仅支持查询字段，POST 仅支持正文字段。";
             case "DUPLICATE_NAME" -> "请使用同一位置内不重复的字段名称。";
             default -> "此字段的格式有误。";
         };

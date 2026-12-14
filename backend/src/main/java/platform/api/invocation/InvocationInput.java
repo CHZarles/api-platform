@@ -56,7 +56,7 @@ final class InvocationInput {
     }
 
     // 只按发布顺序编码出现的字段，不补默认值或改写 JSON 文本。
-    static URI validateAndEncode(PublishedGet published, List<QueryValue> values) {
+    static URI validateAndEncode(PublishedInvocation published, List<QueryValue> values) {
         var supplied = new HashMap<String, String>();
         for (var value : values) {
             if (supplied.putIfAbsent(value.name(), value.value()) != null) throw InvocationProblem.invalidRequest();
@@ -78,19 +78,38 @@ final class InvocationInput {
         return URI.create(published.target().toASCIIString() + (encoded.isEmpty() ? "" : "?" + String.join("&", encoded)));
     }
 
+    // 未知顶层名称优先拒绝，其余错误只定位公开字段，不检查嵌套模式。
+    static void validatePost(PublishedInvocation published, PostJson body) {
+        var defined = published.fields().stream().map(InputField::name).collect(java.util.stream.Collectors.toSet());
+        if (!defined.containsAll(body.fields().keySet())) throw InvocationProblem.invalidRequest();
+        var errors = new ArrayList<FieldError>();
+        for (var field : published.fields()) {
+            var token = body.fields().get(field.name());
+            if (token == null) {
+                if (field.required()) errors.add(new FieldError(field.name(), "REQUIRED", "请提供此字段。"));
+            } else if (!matches(field.type(), token)) {
+                errors.add(new FieldError(field.name(), "INVALID_TYPE", "此字段的类型有误。"));
+            }
+        }
+        if (!errors.isEmpty()) throw new InvocationProblem(422, "INVOCATION_INPUT_INVALID", errors);
+    }
+
     // STRING 保留任意原文，其他类型须为完整且类型正确的 JSON。
     private static boolean matches(InputType type, String value) {
         if (type == InputType.STRING) return true;
-        try {
-            JsonToken token = InvocationJson.check(value);
-            return switch (type) {
-                case NUMBER -> token == JsonToken.VALUE_NUMBER_INT || token == JsonToken.VALUE_NUMBER_FLOAT;
-                case BOOLEAN -> token == JsonToken.VALUE_TRUE || token == JsonToken.VALUE_FALSE;
-                case ARRAY -> token == JsonToken.START_ARRAY;
-                case OBJECT -> token == JsonToken.START_OBJECT;
-                default -> false;
-            };
-        } catch (RuntimeException failure) { return false; }
+        try { return matches(type, InvocationJson.check(value)); }
+        catch (RuntimeException failure) { return false; }
+    }
+
+    // 只按 JSON token 匹配类型，显式 null 不属于任何字段类型。
+    private static boolean matches(InputType type, JsonToken token) {
+        return switch (type) {
+            case STRING -> token == JsonToken.VALUE_STRING;
+            case NUMBER -> token == JsonToken.VALUE_NUMBER_INT || token == JsonToken.VALUE_NUMBER_FLOAT;
+            case BOOLEAN -> token == JsonToken.VALUE_TRUE || token == JsonToken.VALUE_FALSE;
+            case ARRAY -> token == JsonToken.START_ARRAY;
+            case OBJECT -> token == JsonToken.START_OBJECT;
+        };
     }
 
     // RFC 3986 查询组件仅保留 ASCII 非保留字符。

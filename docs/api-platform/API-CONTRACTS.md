@@ -11,8 +11,8 @@
 | 工作草稿与再次发布，已合入 #44，再次发布默认关闭 | [工作草稿与再次发布 HTTP 契约](API-WORKING-DRAFT-HTTP-API.md) |
 | 归档已下架 API，已合入 #64 | [归档与管理状态](API-HTTP-API.md#api-归档契约) · [只读工作草稿](API-WORKING-DRAFT-HTTP-API.md#归档后的工作来源) |
 | 个人 Key 创建、元数据和撤销 | [API Key HTTP 接口](API-KEY-HTTP-API.md) |
-| 使用 Key 调用已发布 GET API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
-| POST JSON 调用，详细设计，尚未实现 | [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划) · [配置与目录变化](API-HTTP-API.md#post-配置与目录扩展计划) |
+| 使用 Key 调用已发布 GET 或 POST API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
+| POST JSON 调用，本地后端验收通过，交付由 #6 跟踪 | [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划) · [配置与目录变化](API-HTTP-API.md#post-配置与目录扩展计划) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 

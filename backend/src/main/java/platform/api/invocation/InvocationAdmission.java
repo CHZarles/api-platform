@@ -6,7 +6,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -35,7 +35,7 @@ class InvocationAdmission {
     }
 
     // 拒绝也先正常结束事务；提交异常优先于所有预备结果。
-    AdmittedCall admit(KeyDigest digest, UUID apiId, List<QueryValue> values) {
+    AdmittedCall admit(KeyDigest digest, UUID apiId, InvocationPayload payload) {
         Object result;
         try {
             result = admission.execute(status -> {
@@ -50,10 +50,18 @@ class InvocationAdmission {
                         WHERE a.api_id = ? AND a.status='PUBLISHED'
                         """, (row, index) -> published(row), apiId);
                 if (versions.isEmpty()) return new InvocationProblem(404, "INVOCATION_API_NOT_FOUND");
-                PublishedGet version = versions.getFirst();
+                var version = versions.getFirst();
+                if (version.method() != payload.method()) return InvocationProblem.methodNotAllowed(version.method());
                 try {
-                    return new AdmittedCall(owner.get().keyId(), owner.get().ownerId(), version,
-                            InvocationInput.validateAndEncode(version, values));
+                    var key = owner.get();
+                    return switch (payload) {
+                        case GetQuery query -> new AdmittedCall(key.keyId(), key.ownerId(), version,
+                                InvocationInput.validateAndEncode(version, query.values()), Optional.empty());
+                        case PostJson body -> {
+                            InvocationInput.validatePost(version, body);
+                            yield new AdmittedCall(key.keyId(), key.ownerId(), version, version.target(), Optional.of(body));
+                        }
+                    };
                 } catch (InvocationProblem rejected) { return rejected; }
             });
         } catch (RuntimeException failure) { throw new InvocationProblem(503, "INVOCATION_READ_FAILED"); }
@@ -62,10 +70,12 @@ class InvocationAdmission {
         return call;
     }
 
-    // V8 快照完整验证后才构造受理使用的配置，不补存储默认值。
-    private PublishedGet published(ResultSet row) throws SQLException {
+    // 快照完整验证后才构造受理使用的配置，不补存储默认值。
+    private PublishedInvocation published(ResultSet row) throws SQLException {
         try {
-            if (!"GET".equals(row.getString("method")) || !"NONE".equals(row.getString("upstream_auth")))
+            var method = InvocationMethod.valueOf(row.getString("method"));
+            String location = switch (method) { case GET -> "QUERY"; case POST -> "BODY"; };
+            if (!"NONE".equals(row.getString("upstream_auth")))
                 throw new IllegalArgumentException("Invalid invocation snapshot");
             int timeout = row.getInt("timeout_seconds");
             if (row.wasNull() || timeout < 1 || timeout > 120) throw new IllegalArgumentException("Invalid timeout");
@@ -85,7 +95,7 @@ class InvocationAdmission {
             var names = new HashSet<String>();
             for (var field : stored) {
                 if (!field.isObject() || field.size() != 4 || !field.path("location").isString()
-                        || !"QUERY".equals(field.path("location").asText()) || !field.path("name").isString()
+                        || !location.equals(field.path("location").asText()) || !field.path("name").isString()
                         || !field.path("type").isString() || !field.path("required").isBoolean())
                     throw new IllegalArgumentException("Invalid field");
                 String name = field.path("name").asText();
@@ -97,7 +107,8 @@ class InvocationAdmission {
             int version = row.getInt("version_number");
             if (apiId == null || apiId.version() != 4 || apiId.variant() != 2 || version < 1)
                 throw new IllegalArgumentException("Invalid version");
-            return new PublishedGet(apiId, version, URI.create(origin.getScheme() + "://" + origin.getRawAuthority() + fixedPath.getRawPath()), fields, timeout);
+            return new PublishedInvocation(apiId, version, method,
+                    URI.create(origin.getScheme() + "://" + origin.getRawAuthority() + fixedPath.getRawPath()), fields, timeout);
         } catch (RuntimeException | URISyntaxException failure) { throw new IllegalArgumentException("Invalid invocation snapshot"); }
     }
 }

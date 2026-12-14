@@ -1,16 +1,16 @@
 # API 调用 HTTP 接口
 
-本页定义已实现的固定路径、无上游认证 GET 调用，依据[首次 GET 调用需求](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)。POST 处于[详细设计阶段](#post-json-调用契约计划)，尚未实现。现有网页、账号、草稿与 Key 管理端点不改变认证方式。验证与部署状态见[开发日志](../../CHANGELOG.md)。
+本页定义固定路径、无上游认证的 GET 和 [POST JSON 调用](#post-json-调用契约计划)。业务范围见[产品范围](PRODUCT-SCOPE.md#调用行为)，实际验证与部署状态见 Issue #6 和[开发日志](../../CHANGELOG.md)。现有网页、账号、草稿与 Key 管理端点不改变认证方式。
 
 ## 入口与凭证
 
-`GET /api/invoke/{apiId}` 调用尚未下架 API 的当前已提交版本。`apiId` 使用现有小写规范 UUID v4。调用地址不包含版本号；受理按主体当前引用选择正整数版本（1 至 2147483647），具体绑定点见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
+`GET /api/invoke/{apiId}` 或 `POST /api/invoke/{apiId}` 调用尚未下架 API 的当前已提交版本，请求方法须与该版本一致。`apiId` 使用现有小写规范 UUID v4。调用地址不包含版本号；受理按主体当前引用选择正整数版本（1 至 2147483647），具体绑定点见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
 
 请求必须携带一个 `Authorization: Bearer <完整 Key>`。认证方案名不区分大小写，方案与凭证间允许 HTTP 空格分隔；凭证本身不可带空白、逗号或多余材料。拒绝重复 Authorization 头、多个凭证和非规范 Key。凭证须符合[完整 Key 格式](API-KEY-HTTP-API.md#完整-key-格式)，包括 Base64url 解码与重新编码的一致性。公开编号不能代替秘密。
 
 不从查询参数、Cookie、正文或其他头获取调用凭证，不接受网页登录身份作为替代。即使附带已过期、待改密或无法读取的网页登录 Cookie，也只依据 Key 与当前账号启用状态判断调用资格；不加载或撤销该网页会话，不签发会话 Cookie。管理员可用普通用户时期创建且未撤销的 Key 调用，个人 Key 管理端点仍保持原权限。
 
-调用入口只支持 GET。HEAD、OPTIONS 和其他方法在受理前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET`，不能经 MVC 隐式 HEAD 触发 GET 调用。它们不请求上游。此入口不新增跨源浏览器调用支持。
+调用入口只支持 GET、POST。HEAD、OPTIONS 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET, POST`，不能经 MVC 隐式 HEAD 触发 GET 调用。已支持的方法若与实际版本不符，按[方法与错误顺序](#方法与错误顺序)返回该版本的 Allow。拒绝不请求上游。此入口不新增跨源浏览器调用支持。
 
 ## 查询输入
 
@@ -62,7 +62,7 @@
 | `500 INVOCATION_FAILED` | 未预期的平台故障。返回固定消息和请求编号，不暴露异常或承诺上游未执行。 |
 
 1. 先检查方法，再解析 Key 头及其格式。未通过时不读配置或调用上游。
-2. 校验路径编号、Accept、查询编码和空正文。随后进入[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)，锁内复核 Key 与账号，再读取版本并校验字段。
+2. 校验路径编号和 Accept。GET 检查查询编码和空正文，POST 按[正文契约](#post-正文)检查传输及 JSON。随后进入[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)，锁内复核 Key 与账号、完整读取版本，再比较方法并校验字段。
 3. 事务确认结束后才执行上游调用。超时、连接失败或回执丢失不自动重试。平台错误与上游 JSON 错误按来源头区分，不仅依赖正文里的 `code`。
 
 版本读取或受理结束失败优先于预备结果，不将连接中断或回调返回当作受理成功。无法匹配规范调用路径的子路径由调用范围的后备处理返回 `400 INVALID_INVOCATION_REQUEST`，避免错误分派到网页认证链。Servlet 容器或防火墙在应用处理前拒绝的畸形 HTTP，不承诺上述 JSON 响应结构，但不得触发上游请求。
@@ -76,9 +76,10 @@
 
 请求格式、凭证及前置检查沿用上述顺序。合法请求持有效 Key，若 API 在受理前已下架，使用与编号不存在完全相同的 `404 INVOCATION_API_NOT_FOUND` 消息及错误结构。来源头为 `platform`，省略 `X-API-ID` 与 `X-API-Version`，上游请求数不增加。数据库或事务故障仍为 `503 INVOCATION_READ_FAILED`。下架先后由[受理事务与下架](INVOCATION-IMPLEMENTATION.md#受理与下架的时序计划)决定。已受理调用仍返回实际结果和原绑定版本头。
 
-## POST JSON 调用契约（计划）
+<a id="post-json-调用契约计划"></a>
+## POST JSON 调用契约
 
-本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)，尚未实现。实现后调用入口允许 GET 和 POST，GET 输入规则不变。POST 使用 `POST /api/invoke/{apiId}`，固定路径、NONE 上游认证，凭证、会话隔离、Accept、响应来源、版本头及上游响应规则沿用本页。
+本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，固定路径、NONE 上游认证，凭证、会话隔离、Accept、响应来源、版本头及上游响应规则沿用本页。
 
 以下是设计示例，不是已执行的 REST Docs。假设该 API 已发布 POST 配置，定义必填 `sku:STRING`、`quantity:NUMBER`。
 

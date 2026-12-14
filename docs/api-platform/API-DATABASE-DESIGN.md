@@ -14,7 +14,7 @@
 | `id uuid` | 非空，具名主键 `pk_api_draft`，无数据库默认值 | `UUID`，由创建者提供的编号，JPA `@Id`，无生成器 |
 | `name varchar(128)` | 非空，`char_length(name) > 0`，允许重复 | `String name` |
 | `description varchar(4096)` | 可空 | `String description` |
-| `method varchar(8)` | 可空，已填值为 `GET` | `String method` |
+| `method varchar(8)` | 可空，V14 起已填值为 `GET` 或 `POST` | `String method` |
 | `upstream_base_url text` | 可空 | `String upstreamBaseUrl` |
 | `upstream_path text` | 可空 | `String upstreamPath` |
 | `input_fields_json text` | 可空，非空时为按顺序编码的 JSON 数组 | `String inputFieldsJson`，保存时编码已校验的字段描述，读详情时解码。`NULL`、`[]`、`[{}]` 含义不同。 |
@@ -73,7 +73,7 @@
 | `source_draft_id uuid` | 非空，外键指向 `api_draft(id)`，删除受 `ON DELETE RESTRICT` 保护。`UNIQUE (source_draft_id)` 命名为 `uq_api_config_version_source_draft`，同时支持按来源查阅。 |
 | `source_revision bigint` | 非空，0 至 9007199254740991。取自锁内读到的草稿，发布不递增修订。 |
 | `name varchar(128)`, `description varchar(4096)` | 版本保留名称、说明原值。名称非空，`CHECK (char_length(name) > 0)`；说明可空。名称允许重复。 |
-| `method varchar(8)`, `upstream_auth varchar(8)` | 非空，分别用 `CHECK` 限定 `GET`、`NONE`。 |
+| `method varchar(8)`, `upstream_auth varchar(8)` | 非空，V14 起分别用 `CHECK` 限定 GET/POST、NONE。 |
 | `upstream_base_url text`, `upstream_path text` | 非空，分别保存已校验的原点和固定绝对路径原文。 |
 | `input_fields_json text` | 非空。序列化完整的有序字段列表，保留 `[]`。存入前由发布校验检查数组及各行；按来源读整份版本，无需建 JSON 索引。 |
 | `timeout_seconds integer`, `timeout_defaulted boolean` | 均非空。生效秒数在 1 至 120 内，`CHECK (NOT timeout_defaulted OR timeout_seconds = 30)`。原草稿超时为空时写 `(30,true)`，显式 30 写 `(30,false)`。 |
@@ -246,9 +246,10 @@ WHERE api_id = ? AND status = 'UNPUBLISHED' AND current_version_number = ?
 
 升级时排空请求并停旧实例。遇到 `ARCHIVED` 时，V12 的管理查询会误报 `PUBLISHED`，工作草稿服务会在读取状态枚举时失败，无法执行保存。禁止新旧实例混写或让旧程序接管已归档数据。确认管理客户端满足[兼容条件](API-HTTP-API.md#api-归档契约)后再开放归档。数据库升级本身不归档任何 API。
 
-## V14 POST 方法设计（计划）
+<a id="v14-post-方法设计计划"></a>
+## V14 POST 方法
 
-Issue #6 的 POST 切片需要新增 `V14__allow_post_api_method.sql`，尚未编写或执行。V1 至 V13 原文不变。
+Issue #6 的 POST 切片追加 `V14__allow_post_api_method.sql`。V1 至 V13 原文不变。迁移测试及真实 V13 升级验收的执行状态由 Issue #6 记录，不从本设计推断生产已升级。
 
 | 对象 | 变化 |
 | --- | --- |

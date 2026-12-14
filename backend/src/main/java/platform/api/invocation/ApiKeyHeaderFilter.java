@@ -26,7 +26,8 @@ final class ApiKeyHeaderFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         try {
-            if (!request.getMethod().equals("GET")) throw new InvocationProblem(405, "INVOCATION_METHOD_NOT_ALLOWED");
+            if (!request.getMethod().equals("GET") && !request.getMethod().equals("POST"))
+                throw InvocationProblem.methodNotAllowed(InvocationModels.InvocationMethod.values());
             var headers = Collections.list(request.getHeaders("Authorization"));
             if (headers.size() != 1) throw new InvocationProblem(401, "API_KEY_INVALID");
             var match = BEARER.matcher(headers.getFirst());

@@ -11,13 +11,13 @@
 | --- | --- |
 | 内部账号 | 独立登录、退出、管理员开户、禁用与重新启用、密码重置与强制改密、授予与撤销管理员角色。规则见[身份领域模型](IDENTITY-DOMAIN-MODEL.md)。 |
 | API 草稿 | 管理员手动创建、修改和查阅。仅名称即可保存，同名草稿用编号区分。规则见[草稿领域模型](API-DOMAIN-MODEL.md)。 |
-| 首次发布 | 管理员把已保存的固定路径 GET、无上游认证配置形成一个不可变版本，并按来源编号查阅。见[首次发布规则](API-DOMAIN-MODEL.md#首次发布)。 |
+| 首次发布 | 管理员把已保存的固定路径 GET 或 POST、无上游认证配置形成一个不可变版本，并按来源编号查阅。见[首次发布规则](API-DOMAIN-MODEL.md#首次发布)。 |
 | 目录读取 | 正常登录用户分页读取尚未下架的已发布 API 及文档详情；只读接口不返回上游配置。见[目录规则](API-DOMAIN-MODEL.md#目录阅读规则计划)。 |
 | API 下架 | 管理员通过 HTTP 下架并读取状态；新目录读取和调用排除已下架 API，管理历史及已受理调用保留。见[下架需求](#api-下架需求分析)。 |
 | 个人 API Key | 普通用户通过 HTTP 创建、读取本人元数据和永久撤销。完整值仅随创建成功返回。见[Key 规则](API-KEY-DOMAIN-MODEL.md)。 |
-| GET 调用 | 持有效 Key 调用已发布固定路径、无上游认证 API，校验查询输入并返回上游状态码与 JSON。见[调用接口](INVOCATION-HTTP-API.md)。 |
+| API 调用 | 持有效 Key 调用已发布固定路径、无上游认证 GET 或 POST API，校验查询或 JSON 输入并返回上游状态码与 JSON。见[调用接口](INVOCATION-HTTP-API.md)。 |
 
-工作草稿和再次发布已随 #44 合入。再次发布默认关闭，详见[工作草稿契约](API-WORKING-DRAFT-HTTP-API.md)。其他 HTTP 方法、上游 Bearer Token、路径参数、重新上架和版本回滚仍未提供。[归档](#api-归档)已通过本地后端验收，待评审合并。
+工作草稿和再次发布已随 #44 合入。再次发布默认关闭，详见[工作草稿契约](API-WORKING-DRAFT-HTTP-API.md)。POST 已通过本地后端验收，交付由 #6 跟踪。其他 HTTP 方法、上游 Bearer Token、路径参数、重新上架和版本回滚仍未提供。[归档](#api-归档)已通过本地后端验收并由 #64 合入。
 
 以下涉及布局、组件、路由和精确操作顺序的页面设计仅用于[后端自用验证客户端](DEVELOPMENT.md#后端自用验证客户端)。身份、CSRF、秘密保护、结果未知及重试语义仍是共享约束，包含[完整 Key 的客户端生命周期](API-KEY-HTTP-API.md#完整-key-的客户端生命周期)。正式前端通过 [API 契约](API-CONTRACTS.md)独立设计和验收。
 
@@ -270,7 +270,7 @@ Key 是调用凭证，调用不依赖网页登录；网页登录和 Key 管理�
 
 ## POST JSON API 调用需求
 
-[Issue #6](https://github.com/CHZarles/api-platform/issues/6) 的首个后端切片。P-Q1、P-Q2 已确认，尚未实现。接口、数据结构、类与时序见[POST 详细设计](INVOCATION-IMPLEMENTATION.md#post-json-调用设计计划)。
+[Issue #6](https://github.com/CHZarles/api-platform/issues/6) 的首个后端切片。P-Q1、P-Q2 已确认，正常与失败流程、并发及真实 V13 升级重启已通过本地后端验收。接口、数据结构、类与时序见[POST 实施设计](INVOCATION-IMPLEMENTATION.md#post-json-调用设计计划)。合并与部署状态由 Issue 记录。
 
 ### 范围与参与者
 
@@ -336,7 +336,7 @@ G-Q3 只定义 GET 查询输入。POST 采用以下已确认规则。
 
 JSON 校验与转发组件、数据读取方式和夹具组织由详细设计决定。正文大小、嵌套深度、媒体类型和错误定位须在设计中给出明确边界，复用现有约定时说明适用范围。不得因解析或重新序列化损失数值精度。
 
-需求已确认，详细设计尚未实现。设计走读通过后，先写“完整 POST 配置发布，普通用户用 Key 调用并收到上游 `201` 与 JSON”的真实 HTTP 契约测试，确认现有实现失败，再进入实现。
+已按设计完成实现及 P-A1 至 P-A6 的本地后端验收。其他方法、路径参数、POST 查询输入及 Bearer Token 不在本切片范围内，不能据此关闭整个 Issue #6。
 
 <a id="实现者可判断的细节与停止点"></a>
 <a id="api-下架需求分析"></a>
@@ -376,7 +376,7 @@ JSON 校验与转发组件、数据读取方式和夹具组织由详细设计决
 
 ## API 归档
 
-[Issue #5](https://github.com/CHZarles/api-platform/issues/5) 已通过本地后端验收，待评审合并，尚未部署。下架期间管理员仍可编辑工作草稿。归档结束维护，保留历史。见[归档规则](API-DOMAIN-MODEL.md#归档规则)、[归档契约](API-HTTP-API.md#api-归档契约)和[实施及验收设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员归档)。
+[Issue #5](https://github.com/CHZarles/api-platform/issues/5) 已通过本地后端验收并由 #64 合入，尚未部署。下架期间管理员仍可编辑工作草稿。归档结束维护，保留历史。见[归档规则](API-DOMAIN-MODEL.md#归档规则)、[归档契约](API-HTTP-API.md#api-归档契约)和[实施及验收设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员归档)。
 
 例如，“库存查询”下架时最后发布的是 V2，还有一份未发布的工作草稿。管理员归档后，再次查看能看到已归档状态、V1 和 V2 的发布回执及只读草稿。普通用户仍无法浏览或调用该 API。
 
@@ -418,7 +418,7 @@ JSON 校验与转发组件、数据读取方式和夹具组织由详细设计决
 
 ## 调用行为
 
-以下定义完整首版的调用范围。GET 查询输入、无上游认证及响应转发已实现；路径参数、请求体转发和上游 Bearer Token 尚未实现。
+以下定义完整首版的调用范围。GET 查询输入、POST JSON 正文、无上游认证及响应转发已实现并完成本地后端验收，交付由 #6 跟踪。其他方法、路径参数和上游 Bearer Token 尚未实现。
 
 - 调用者使用自己的 API Key。完整值只在创建时展示一次，可以创建多个 Key 并分别撤销。每个有效 Key 可调用尚未下架的已发布 API。
 - 平台按配置转发路径参数、查询参数和 JSON 请求体。调用者不能指定上游地址或改写上游请求头。

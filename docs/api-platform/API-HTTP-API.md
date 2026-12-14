@@ -26,7 +26,7 @@
 | `id` | 必填，由客户端生成，与业务名称无关。 |
 | `name` | 必填字符串，1 至 128 个码点，至少一个非空白字符。空白按 Unicode `White_Space` 判定。 |
 | `description` | 可选字符串，最多 4,096 个码点。保留换行。 |
-| `method` | 只接受 `GET`。 |
+| `method` | 接受 `GET`、`POST`。 |
 | `upstreamBaseUrl` | 可选绝对 HTTP 或 HTTPS 原点，含主机，可含 1 至 65535 的显式端口及结尾 `/`。允许域名、IPv4 与方括号 IPv6。按 URI 语法解析，scheme 忽略大小写，保留原文。用户名密码、查询、片段和非根路径不属于原点。路径另填。允许本机、内网及云元数据地址，保存和读取都不解析 DNS、不探测目标。[ADR-0003](adr/0003-administrator-owned-upstream-review.md) |
 | `upstreamPath` | 可选固定绝对路径，以 `/` 开头。接受 URI 的 path 字符和合法百分号编码，拒绝原始空格、查询、片段、`{`、`}` 和以 `//` 开头的网络路径引用。可单独填写 `/`。 |
 | `inputFields` | 可选数组，最多 100 项，保持顺序。每项是对象，只接受下表四个成员。保存时不要求补齐成员。`[]` 和缺项可区分。 |
@@ -166,7 +166,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 1. 按[公共身份顺序](IDENTITY-HTTP-API.md#错误及处理顺序)处理会话、写请求 CSRF、待改密和管理员角色。再检查路径与查询。POST 依次检查 JSON 媒体类型与 UTF-8、256 KiB 上限、严格 JSON 对象及唯一允许成员 `revision`。沿用 `415 UNSUPPORTED_MEDIA_TYPE`、`413 DRAFT_BODY_TOO_LARGE`、`400 INVALID_REQUEST` 和 `400 VALIDATION_FAILED`。缺少 `revision` 为 `REQUIRED`，显式 `null` 或非整数为 `INVALID_TYPE`。含未知成员即使来源已发布也拒绝。
 2. 发布事务复核权限后，优先返回已有版本，包括 `revision` 合法但过时的重复请求。没有版本才判断来源存在、修订匹配和已保存配置的完整性。
-3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并检查[发布门槛](API-DOMAIN-MODEL.md#发布门槛)。失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失时，在对应顶层成员报 `REQUIRED`。`inputFields:[]` 合法。行内缺项定位到 `inputFields[i]` 下的具体成员，报 `REQUIRED`；`false` 表示已填写。非 QUERY 位置报 `UNSUPPORTED_LOCATION`。同位置名称从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。
+3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并检查[发布门槛](API-DOMAIN-MODEL.md#发布门槛)。失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失时，在对应顶层成员报 `REQUIRED`。`inputFields:[]` 合法。行内缺项定位到 `inputFields[i]` 下的具体成员，报 `REQUIRED`；`false` 表示已填写。GET 的非 QUERY 位置、POST 的非 BODY 位置报 `UNSUPPORTED_LOCATION`。同位置名称从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。
 
 ```json
 {"code":"DRAFT_NOT_PUBLISHABLE","message":"请补齐草稿并保存后再发布。","request_id":"example-request","errors":[{"field":"inputFields[0].required","code":"REQUIRED","message":"请选择此查询字段是否必填。"}]}
@@ -259,9 +259,10 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 **兼容边界。** 管理状态新增 `ARCHIVED`，工作来源新增 `READ_ONLY`。字段集合不变。首次归档前须核对管理客户端及直接调用者能识别新值与 `409 API_ARCHIVED`，不能把未知状态视为在线或可编辑。旧客户端无法识别时先协调升级。归档与 `API_REPUBLICATION_ENABLED` 独立，关闭再次发布不能消除已归档状态。普通目录和调用无需识别新枚举。
 
-## POST 配置与目录扩展（计划）
+<a id="post-配置与目录扩展计划"></a>
+## POST 配置与目录扩展
 
-本节为 Issue #6 的详细契约，尚未实现。现行 GET 契约继续适用；POST 调用输入及错误见[调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)。
+本节定义 Issue #6 的 POST 配置与目录变化。现行 GET 契约继续适用；POST 调用输入及错误见[调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)。验证范围由 Issue #6 记录。
 
 - 创建、整体修改和工作草稿保存的 `method` 值域扩展为 `GET`、`POST`。`inputFields` 的行结构不变，BODY 使用现有 `location:"BODY"`。保存仍允许缺项及方法与位置暂不匹配，不在保存时执行发布完整性检查。
 - 首次发布及再次发布只允许 GET/QUERY 或 POST/BODY 的组合，`inputFields:[]` 对两者都合法。不匹配位置报 `inputFields[i].location` 的 `UNSUPPORTED_LOCATION`，仍使用 `422 DRAFT_NOT_PUBLISHABLE`。同位置重名、缺项、身份、CSRF、修订及发布结果未知规则不变。
@@ -315,9 +316,9 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | --- | --- |
 | `apiId`、`versionNumber` | 必有。`apiId` 与路径相同，`versionNumber` 是当前已提交配置的正整数版本（1 至 2147483647）。同一次详情的全部文档字段取自该版本。 |
 | `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的真实调用路径，不包含 Key、上游地址或版本选择参数。 |
-| `name`、`method` | 必有，取自同一版本；`method` 当前恒为 `GET`。 |
+| `name`、`method` | 必有，取自同一版本；`method` 为 `GET` 或 `POST`。 |
 | `description` | 已保存时返回原文，未保存时省略，不用空串补值。 |
-| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；位置当前为 `QUERY`，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。 |
+| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；GET 的位置为 QUERY，POST 为 BODY，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。 |
 | `requestExample`、`responseExample` | 已保存时返回原始字符串，未保存时省略。保留空白、顺序、大数和 JSON 标量；不解析后重新序列化。文本 `"null"` 不是未提供。 |
 
 上述成员是当前返回白名单。目录不返回来源编号、来源修订、上游原点、上游路径、上游认证配置、超时来源或完整配置对象。调用路径用法见[调用目录接入](INVOCATION-HTTP-API.md#目录接入)。C-Q2 限制结构化管理字段，不扫描或重写管理员已发布的说明和示例文本。示例不构成真实调用请求或上游响应保证。

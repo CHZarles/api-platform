@@ -3,6 +3,9 @@ package platform.api.invocation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.MediaType;
@@ -13,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import platform.api.key.KeyDigest;
 import tools.jackson.databind.ObjectMapper;
+import static platform.api.invocation.InvocationModels.*;
 
 // HTTP 边界完成输入检查后受理，再返回完整校验的上游字节。
 @RestController
@@ -37,10 +41,17 @@ class ApiInvocationController {
         var path = PATH.matcher(request.getServletPath());
         if (!path.matches()) throw InvocationProblem.invalidRequest();
         requireJsonAccept(request);
-        var values = InvocationInput.decode(request.getQueryString());
-        if (request.getInputStream().read() != -1) throw InvocationProblem.invalidRequest();
+        InvocationPayload payload;
+        if (request.getMethod().equals("GET")) {
+            payload = new GetQuery(InvocationInput.decode(request.getQueryString()));
+            if (request.getInputStream().read() != -1) throw InvocationProblem.invalidRequest();
+        } else {
+            if (request.getQueryString() != null && !request.getQueryString().isEmpty()) throw InvocationProblem.invalidRequest();
+            requirePostMedia(request);
+            payload = InvocationJson.readPost(request.getInputStream().readNBytes(InvocationJson.MAX_POST_BYTES + 1));
+        }
         var call = admission.admit((KeyDigest) request.getAttribute(ApiKeyHeaderFilter.DIGEST_ATTRIBUTE),
-                UUID.fromString(path.group(1)), values);
+                UUID.fromString(path.group(1)), payload);
         response.setHeader("X-API-ID", call.published().apiId().toString());
         response.setHeader("X-API-Version", Integer.toString(call.published().versionNumber()));
         var result = upstream.execute(call);
@@ -53,9 +64,26 @@ class ApiInvocationController {
         log(request, response, "UPSTREAM_RESPONSE");
     }
 
+    // 只接收单个具体 JSON 媒体类型和未压缩的 UTF-8 正文。
+    private static void requirePostMedia(HttpServletRequest request) {
+        var types = Collections.list(request.getHeaders("Content-Type"));
+        var encodings = Collections.list(request.getHeaders("Content-Encoding"));
+        try {
+            if (types.size() == 1 && (encodings.isEmpty()
+                    || encodings.size() == 1 && encodings.getFirst().trim().equalsIgnoreCase("identity"))) {
+                var media = MediaType.parseMediaType(types.getFirst());
+                String subtype = media.getSubtype().toLowerCase(Locale.ROOT);
+                if (media.getType().equalsIgnoreCase("application") && !subtype.contains("*")
+                        && (subtype.equals("json") || subtype.length() > 5 && subtype.endsWith("+json"))
+                        && (media.getCharset() == null || media.getCharset().equals(StandardCharsets.UTF_8))) return;
+            }
+        } catch (IllegalArgumentException failure) { }
+        throw new InvocationProblem(415, "INVOCATION_UNSUPPORTED_MEDIA_TYPE");
+    }
+
     // 显式协商在上游请求前完成，精确拒绝优先于通配符。
     private static void requireJsonAccept(HttpServletRequest request) {
-        var headers = java.util.Collections.list(request.getHeaders("Accept"));
+        var headers = Collections.list(request.getHeaders("Accept"));
         if (headers.isEmpty()) return;
         try {
             int specificity = -1;
