@@ -39,6 +39,8 @@ GET/DELETE 的非空请求体拒绝，不因缺少 Content-Length 而跳过检�
 
 需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。Content-Encoding 只能缺省或为 identity，平台不自动解压。非 identity 编码、无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均返回 `502 UPSTREAM_RESPONSE_INVALID`。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
 
+符合上述状态、媒体和 JSON 规则的上游正文按原字节转发，不扫描凭据文本，不因正文包含 Token 而新增拒绝、脱敏或改写。平台自身不得把保存的配置秘密加入目录、管理响应、平台生成的调用响应或日志。此边界也适用于后续的上游 Bearer，见[已确认的需求](PRODUCT-SCOPE.md#响应保密边界)；Bearer 认证本身尚未实现。
+
 状态限制由用户在 HTTP 方法审计中确认：平台不提供上游认证挑战、方法能力或范围请求协议，继续禁止复制上游头。因此不能透传依赖这些强制头的 `401`、`405`、单段 `206`。此规则收窄旧契约的状态透传范围；旧客户端若依赖这些状态，应改按 `502 UPSTREAM_RESPONSE_INVALID` 处理，不把它解释为平台 Key 失效或方法不匹配，也不自动重发。合法空 `205` 仍按现有非 JSON 错误处理，本次不新增其支持。
 
 调用者不需要指定 Accept；存在时须允许 `application/json`，否则在受理前返回 `406 INVOCATION_NOT_ACCEPTABLE`。成功 JSON 返回规范 `Content-Type: application/json`。此检查不交给可能在上游执行后才失败的 MVC 内容协商。

@@ -2,6 +2,8 @@
 
 ## 2026-12-14
 
+- Record confirmed upstream Bearer requirements for #6. Define write-only credential management, HTTPS publication and immutable version/admission behavior. Trust upstream JSON and retain byte-preserving forwarding without credential-content scanning or filtering; protect configuration secrets in platform-generated output and logs. Requirements and response-boundary clarification only; no interface structure, implementation, migration or frontend changes.
+
 - Refresh backend documentation after PRs #75 and #78 merged. Align the capability overview, method and input-location rules, Allow headers, V16 upgrade instructions and test entry points. Replace superseded per-method implementation plans with the current shared model, transaction boundaries and verification references. Preserve referenced legacy anchors and the frontend #77 boundary. Documentation only; no runtime, test, migration or frontend changes.
 
 - Audit HTTP methods in #76 across endpoints, security filters, frontend callers and history. Reject non-POST login with 405 and `Allow: POST`; preserve authenticated MVC 404/405/406 instead of redispatching into 401. Implement user-approved private Session challenges on web 401s, preserve gateway Bearer challenges, and map upstream 401/405/206 to `502 UPSTREAM_RESPONSE_INVALID` without forwarding their headers/body or retrying. This explicitly narrows the previous status-forwarding contract. Add endpoint inventory, compatibility notes, real-HTTP regressions and generated examples. Business methods, authorization, CSRF precedence and migrations stay unchanged. Frontend compatibility remains tracked in #77; PATH/DELETE depends on unmerged PR #75. No merge or deployment.
