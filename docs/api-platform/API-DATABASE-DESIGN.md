@@ -267,7 +267,7 @@ V6、V8 未给方法 CHECK 显式命名。迁移在同一 Flyway 事务中，从
 
 ## PATH 与 V16 DELETE 方法设计
 
-D6-Q2 已确认，尚未据本设计宣称迁移或功能验收完成。PATH 模板使用原 `upstream_path`，字段使用原有序 `input_fields_json` 和 `location:PATH`，无新表、列、索引或请求值持久化。路径与字段的对应关系由发布和存储读取边界校验，不依赖 SQL 正则解析模板。既有业务行和历史版本不重写。
+PATH 模板使用原 `upstream_path`，字段使用原有序 `input_fields_json` 和 `location:PATH`，无新表、列、索引或请求值持久化。路径与字段的对应关系由发布和存储读取边界校验，不依赖 SQL 正则解析模板。既有业务行和历史版本不重写。
 
 DELETE 追加 V16，仅将 `api_draft.ck_api_draft_method` 和 `api_config_version.ck_api_config_version_method` 扩为 GET、POST、PUT、PATCH、DELETE。保留列长度、草稿可空和版本不可空。两项约束替换处于同一 Flyway 事务，V1 至 V15 字节不变。
 

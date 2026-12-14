@@ -11,14 +11,15 @@
 | 工作草稿与再次发布，已合入 #44，再次发布默认关闭 | [工作草稿与再次发布 HTTP 契约](API-WORKING-DRAFT-HTTP-API.md) |
 | 归档已下架 API，已合入 #64 | [归档与管理状态](API-HTTP-API.md#api-归档契约) · [只读工作草稿](API-WORKING-DRAFT-HTTP-API.md#归档后的工作来源) |
 | 个人 Key 创建、元数据和撤销 | [API Key HTTP 接口](API-KEY-HTTP-API.md) |
-| 使用 Key 调用已发布 GET、POST、PUT 或 PATCH API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
-| POST JSON 调用，本地后端验收通过，交付由 #6 跟踪 | [POST 调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划) · [配置与目录变化](API-HTTP-API.md#post-配置与目录扩展计划) |
-| PUT/PATCH JSON 调用，本地后端验收通过，交付由 #6 跟踪 | [PUT/PATCH 调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划) · [配置扩展](API-HTTP-API.md#putpatch-配置与目录扩展计划) |
-| PATH 与 DELETE，D6-Q2 已确认，实现及验收进行中 | [具名路径与输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认) · [保存、发布与目录](API-HTTP-API.md#path-与-delete-配置扩展) |
+| 使用 Key 调用 GET、POST、PUT、PATCH、DELETE API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
+| POST、PUT、PATCH 的 JSON 正文 | [正文与传输](INVOCATION-HTTP-API.md#post-正文) · [配置与目录](API-HTTP-API.md#post-配置与目录扩展计划) |
+| 具名 PATH 与 DELETE 空正文 | [路径与输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认) · [保存、发布与目录](API-HTTP-API.md#path-与-delete-配置扩展) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 
 后端构建从已断言的 HTTP 交互生成 `/docs/` 示例，随 JAR 提供。示例用于核对实际交互，不替代完整契约。接入时记录所用的后端版本或提交；文档中的计划端点不代表运行实例已提供该能力。启动、代理和示例构建见[开发指南](DEVELOPMENT.md)。
+
+五方法、PATH 和 HTTP 方法整改已合入主分支。上游认证当前仅支持 NONE，上游 Bearer 与混合 QUERY+BODY 尚未交付。正式前端的新方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 独立跟踪；后端合并不代表客户端验收或生产部署。
 
 ## 契约边界
 
@@ -36,7 +37,7 @@
 
 MVC 显式声明响应媒体类型的接口无法满足 Accept 时，返回 `406 NOT_ACCEPTABLE`。这些路由及协商错误的信封固定为 JSON，不再次按失败的 Accept 协商，也不改变会话身份。此规则不将原本忽略 Accept 的接口改为强制协商。
 
-方法清单、历史范围、已修复项及仍待决定的协议冲突见[HTTP 方法审计](HTTP-METHOD-AUDIT.md)。
+方法清单、协议整改依据和剩余客户端兼容问题见[HTTP 方法审计](HTTP-METHOD-AUDIT.md)。
 
 ### 契约协作
 

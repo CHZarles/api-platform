@@ -1,6 +1,6 @@
 # HTTP 方法审计
 
-审计范围：主分支 `8d5059d` 及 PR #75 的 PATH/DELETE 实现 `e665124`。后者尚未合入主分支。任务、修复和验证证据由 [#76](https://github.com/CHZarles/api-platform/issues/76) 跟踪。本页提供接口清单与审计结论，业务细节仍以 [HTTP 契约](API-CONTRACTS.md)为准。
+本页提供主分支的 HTTP 方法清单与整改依据。PATH/DELETE 与协议整改分别由 PR #75、#78 合入，后端整改经独立评审通过。前端兼容性仍待 #77 验收，整体审计由 [#76](https://github.com/CHZarles/api-platform/issues/76) 跟踪。业务细节以 [HTTP 契约](API-CONTRACTS.md)为准，执行日志与历史提交由 Issue 和 Git 保留。
 
 依据：[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) §9、§10.2.1、§11.6.1、§15；PATCH 另依 [RFC 5789](https://www.rfc-editor.org/rfc/rfc5789.html) §2。安全方法不请求业务状态改变；会话校验、令牌建立和日志属于附带行为。幂等性约束重复请求的预期效果，不要求每次状态码或响应完全相同。
 
@@ -38,7 +38,7 @@
 | `/api/keys/{id}/revoke` | POST | 200，重复返回首次撤销时间 | `ApiKeyController` |
 | `/api/invoke/{apiId}`、追加 `/{name}/{value}` | GET / POST / PUT / PATCH / DELETE | 实际方法必须匹配当前发布版本，一次请求上游；返回契约允许的上游状态与 JSON，204 空正文 | `ApiKeyHeaderFilter`、`ApiInvocationController` |
 
-网关还映射 `/api/invoke` 和其余子路径作格式错误兜底，不能绕回网页认证。GET/DELETE 允许 PATH+QUERY 且正文为空；POST/PUT/PATCH 允许 PATH+BODY，正文为严格 JSON 对象，不接受非空 QUERY。PATH/DELETE 仅在 #75 基线上可用。
+网关还映射 `/api/invoke` 和其余子路径作格式错误兜底，不能绕回网页认证。GET/DELETE 允许 PATH+QUERY 且正文为空；POST/PUT/PATCH 允许 PATH+BODY，正文为严格 JSON 对象，不接受非空 QUERY。
 
 非业务入口：`/docs/` 转发至 `/docs/index.html`，GET/HEAD 匿名可读；静态资源与 OPTIONS 由 MVC 处理。`/error` 是容器错误分派，不是公开业务端点。未配置 Actuator、方法覆盖过滤器或另一套 Router。未知方法、防火墙拒绝和跨域预检不等于增加业务方法或开放 CORS。
 

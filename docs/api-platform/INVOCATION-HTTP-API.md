@@ -1,16 +1,16 @@
 # API 调用 HTTP 接口
 
-本页定义固定路径、无上游认证的 GET 和 POST/PUT/PATCH JSON 调用。业务范围见[产品范围](PRODUCT-SCOPE.md#调用行为)，实际验证与部署状态见 Issue #6 和[开发日志](../../CHANGELOG.md)。现有网页、账号、草稿与 Key 管理端点不改变认证方式。
+本页定义无上游认证的 GET、POST、PUT、PATCH、DELETE 调用，包含固定路径与具名 PATH。业务范围见[产品范围](PRODUCT-SCOPE.md#调用行为)，交付证据见 Issue #6 和[开发日志](../../CHANGELOG.md)。网页会话和个人 Key 使用独立认证边界。
 
 ## 入口与凭证
 
-`GET`、`POST`、`PUT` 或 `PATCH /api/invoke/{apiId}` 调用尚未下架 API 的当前已提交版本，请求方法须与该版本一致。`apiId` 使用现有小写规范 UUID v4。调用地址不包含版本号；受理按主体当前引用选择正整数版本（1 至 2147483647），具体绑定点见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
+使用 GET、POST、PUT、PATCH 或 DELETE 请求 `/api/invoke/{apiId}`，调用当前已提交且在线的版本。含 PATH 定义时按[具名路径规则](#路径参数与-delete-输入设计待确认)追加字段。方法须与版本一致，`apiId` 为小写规范 UUID v4。地址不含版本号；受理按主体当前引用选择正整数版本（1 至 2147483647），见[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)。
 
 请求必须携带一个 `Authorization: Bearer <完整 Key>`。认证方案名不区分大小写，方案与凭证间允许 HTTP 空格分隔；凭证本身不可带空白、逗号或多余材料。拒绝重复 Authorization 头、多个凭证和非规范 Key。凭证须符合[完整 Key 格式](API-KEY-HTTP-API.md#完整-key-格式)，包括 Base64url 解码与重新编码的一致性。公开编号不能代替秘密。
 
 不从查询参数、Cookie、正文或其他头获取调用凭证，不接受网页登录身份作为替代。即使附带已过期、待改密或无法读取的网页登录 Cookie，也只依据 Key 与当前账号启用状态判断调用资格；不加载或撤销该网页会话，不签发会话 Cookie。管理员可用普通用户时期创建且未撤销的 Key 调用，个人 Key 管理端点仍保持原权限。
 
-调用入口只支持 GET、POST、PUT、PATCH。HEAD、OPTIONS、DELETE 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET, POST, PUT, PATCH`，不能经 MVC 隐式 HEAD 触发 GET 调用。已支持的方法若与实际版本不符，按[方法与错误顺序](#方法与错误顺序)返回该版本的 Allow。拒绝不请求上游。此入口不新增跨源浏览器调用支持。
+调用入口支持 GET、POST、PUT、PATCH、DELETE。HEAD、OPTIONS 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET, POST, PUT, PATCH, DELETE`，不能经 MVC 隐式 HEAD 触发 GET 调用。已支持的方法若与实际版本不符，按[方法与错误顺序](#方法与错误顺序)返回该版本的 Allow。拒绝不请求上游。此入口不新增跨源浏览器调用支持。
 
 ## 查询输入
 
@@ -23,7 +23,7 @@
 - 按发布时的字段顺序构造上游查询。每个名称和值按 UTF-8 编码，再使用 RFC 3986 非保留字符集编码为一个查询组件。空格写 `%20`，字面加号写 `%2B`。已经解码的 `%` 写 `%25`，不做第二次解码。
 - 类型检查不重写查询值。数字原文、空白、数组和对象文本均按解码后的原值编码转发，不把 `1.00` 变成 `1`，不重排对象成员。
 
-非空 GET 请求体拒绝，不因缺少 Content-Length 而跳过检查；读取最多一个字节即可判断非空，不解析为表单或 JSON。Content-Type 不作为空正文 GET 的必填项。
+GET/DELETE 的非空请求体拒绝，不因缺少 Content-Length 而跳过检查；读取最多一个字节即可判断非空，不解析为表单或 JSON。Content-Type 不作为空正文的必填项。
 
 ## 返回与错误归属
 
@@ -37,7 +37,7 @@
 | 上游 `401`、`405`、`206` | 返回 `502 UPSTREAM_RESPONSE_INVALID`，来源为 `platform`；不复制上游挑战、Allow、Content-Range 或正文。保留本次已受理版本头，只请求一次上游。 |
 | 平台拒绝或调用故障 | 使用 `application/json`，沿用 `code`、`message`、`request_id`，并设置 `X-API-Response-Source: platform`。输入错误可以带既有 `errors` 数组。 |
 
-需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均为格式错误。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
+需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。Content-Encoding 只能缺省或为 identity，平台不自动解压。非 identity 编码、无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均返回 `502 UPSTREAM_RESPONSE_INVALID`。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
 
 状态限制由用户在 HTTP 方法审计中确认：平台不提供上游认证挑战、方法能力或范围请求协议，继续禁止复制上游头。因此不能透传依赖这些强制头的 `401`、`405`、单段 `206`。此规则收窄旧契约的状态透传范围；旧客户端若依赖这些状态，应改按 `502 UPSTREAM_RESPONSE_INVALID` 处理，不把它解释为平台 Key 失效或方法不匹配，也不自动重发。合法空 `205` 仍按现有非 JSON 错误处理，本次不新增其支持。
 
@@ -51,7 +51,7 @@
 
 | HTTP / code | 含义 |
 | --- | --- |
-| `405 INVOCATION_METHOD_NOT_ALLOWED` | 调用入口不支持此方法；未受理。 |
+| `405 INVOCATION_METHOD_NOT_ALLOWED` | 入口不支持此方法，或方法不匹配当前版本；未受理。Allow 按[方法与错误顺序](#方法与错误顺序)返回。 |
 | `401 API_KEY_INVALID` | 缺少、畸形、不存在或已撤销的 Key，或归属账号未启用。统一响应，不泄露是哪一步不符合资格。带 `WWW-Authenticate: Bearer`，不带提交值。 |
 | `400 INVALID_INVOCATION_REQUEST` | 路径编号、查询编码、重复或未知字段、非空正文有误。 |
 | `406 INVOCATION_NOT_ACCEPTABLE` | Accept 不接受 JSON。 |
@@ -65,7 +65,7 @@
 | `500 INVOCATION_FAILED` | 未预期的平台故障。返回固定消息和请求编号，不暴露异常或承诺上游未执行。 |
 
 1. 先检查方法，再解析 Key 头及其格式。未通过时不读配置或调用上游。
-2. 校验路径编号和 Accept。GET 检查查询编码和空正文，JSON 正文方法按[正文契约](#post-正文)检查传输及 JSON。随后进入[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)，锁内复核 Key 与账号、完整读取版本，再比较方法并校验字段。
+2. 先匹配调用路径及编号格式，再检查 Accept，最后解码具名段。GET/DELETE 随后检查查询编码和空正文，JSON 正文方法按[正文契约](#post-正文)检查传输及 JSON。随后进入[受理事务](INVOCATION-IMPLEMENTATION.md#受理事务与数据读取)，锁内复核 Key 与账号、完整读取版本，再比较方法并校验字段。
 3. 事务确认结束后才执行上游调用。超时、连接失败或回执丢失不自动重试。平台错误与上游 JSON 错误按来源头区分，不仅依赖正文里的 `code`。
 
 版本读取或受理结束失败优先于预备结果，不将连接中断或回调返回当作受理成功。无法匹配规范调用路径的子路径由调用范围的后备处理返回 `400 INVALID_INVOCATION_REQUEST`，避免错误分派到网页认证链。Servlet 容器或防火墙在应用处理前拒绝的畸形 HTTP，不承诺上述 JSON 响应结构，但不得触发上游请求。
@@ -82,7 +82,7 @@
 <a id="post-json-调用契约计划"></a>
 ## POST JSON 调用契约
 
-本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，固定路径、NONE 上游认证，凭证、会话隔离、Accept、响应来源、版本头及上游响应规则沿用本页。
+本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，可按[PATH 规则](#路径参数与-delete-输入设计待确认)追加具名段。上游认证为 NONE，凭证、会话隔离、Accept、响应来源、版本头及响应规则沿用本页。
 
 以下是设计示例，不是已执行的 REST Docs。假设该 API 已发布 POST 配置，定义必填 `sku:STRING`、`quantity:NUMBER`。
 
@@ -108,12 +108,12 @@ Content-Type: application/json
 
 ### 方法与错误顺序
 
-方法来自当前受理版本，调用者的方法必须与之相同。任一已开放方法调用其他方法的配置，返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，`Allow` 为该版本的单个方法。HEAD、OPTIONS 及其他未开放方法在凭证解析前拒绝，`Allow: GET, POST, PUT, PATCH`，不能经 MVC 隐式 HEAD 触发执行。
+方法来自当前受理版本，调用者的方法必须与之相同。任一已开放方法调用其他方法的配置，返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，`Allow` 为该版本的单个方法。HEAD、OPTIONS 及其他未开放方法在凭证解析前拒绝，`Allow: GET, POST, PUT, PATCH, DELETE`，不能经 MVC 隐式 HEAD 触发执行。
 
 执行顺序如下，所有拒绝都不请求上游。
 
-1. 检查入口方法是否属于 GET、POST、PUT、PATCH，再解析唯一 Key 头及凭证格式。
-2. 检查规范路径和 Accept。GET 沿用原查询解码和空正文检查；JSON 正文方法依次检查无非空查询串、媒体类型与编码、实际字节上限、严格 UTF-8 及 JSON 结构。
+1. 检查入口方法是否属于 GET、POST、PUT、PATCH、DELETE，再解析唯一 Key 头及凭证格式。
+2. 先匹配调用路径及编号格式，再检查 Accept，最后解码具名段。GET/DELETE 随后检查查询解码和空正文；JSON 正文方法依次检查无非空查询串、媒体类型与编码、实际字节上限、严格 UTF-8 及 JSON 结构。
 3. 进入原受理短事务。锁内复核 Key 和启用账号，读取在线版本并完整校验存储配置。不存在或已下架、归档仍返回原 404；快照或事务故障仍返回原 503。
 4. 比较请求方法与版本方法，再按该版本的字段校验输入。事务正常结束后才返回拒绝或已受理快照。事务结束异常优先于预备的 405、422 或成功，返回读取失败。
 5. 已受理快照交给上游客户端。只执行一次对应方法，原始 JSON 正文在同一总截止时间内发送并读取完整响应。
@@ -135,11 +135,11 @@ GET API 的现有 GET 行为不变；对 GET API 发 POST 将经过 POST 格式�
 <a id="putpatch-json-调用契约计划"></a>
 ## PUT/PATCH JSON 调用契约
 
-用户已确认 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求)。本切片已通过本地后端验收，可用版本和合并状态以 #6 为准。
+PUT/PATCH 使用已确认的 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求) 正文规则，与 POST 共用输入和响应边界。
 
 新增 `PUT /api/invoke/{apiId}`、`PATCH /api/invoke/{apiId}`，请求方法须与当前已提交且在线的发布版本相同。两者使用与 POST 相同的[正文规则](#post-正文)：具体 JSON 媒体类型、仅 UTF-8 和 identity 编码、实际 262144 字节上限、64 层、严格根对象及字段校验。无字段定义提交 `{}`，不接受空正文、根数组或非空查询串。不新增 JSON Patch 或 JSON Merge Patch 媒体协议，也不由平台执行补丁语义。
 
-入口方法集合扩为 GET、POST、PUT、PATCH。HEAD、OPTIONS、DELETE 和其他方法仍在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，`Allow: GET, POST, PUT, PATCH`。已开放但不匹配版本的方法，在正常输入格式检查、Key 资格及完整快照解码后，返回同一 405 和该版本单个方法的 Allow。快照或受理事务失败优先返回 `503 INVOCATION_READ_FAILED`，不上游。
+入口方法为 GET、POST、PUT、PATCH、DELETE。HEAD、OPTIONS 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，`Allow: GET, POST, PUT, PATCH, DELETE`。已开放但不匹配版本的方法，在输入格式检查、Key 资格及完整快照解码后，返回同一 405 和该版本单个方法的 Allow。快照或受理事务失败优先返回 `503 INVOCATION_READ_FAILED`，不上游。
 
 PUT/PATCH 复用 POST 的格式检查顺序、字段错误、受理事务、原字节发送、总超时、上游响应与版本头。受理前拒绝无 API/版本头；受理后故障保留绑定版本。平台 Key、Cookie 和 CSRF 不转发。不因 PUT 的幂等语义重试，不提供补丁执行、结果查询或业务幂等机制。
 
@@ -150,7 +150,7 @@ PUT/PATCH 复用 POST 的格式检查顺序、字段错误、受理事务、原�
 <a id="路径参数与-delete-输入设计待确认"></a>
 ## 路径参数与 DELETE 输入设计
 
-用户于 2026-12-14 接受本节方案，编号 D6-Q2。本节定义目标契约，不表示入口已经开放。先交付现有四方法的 PATH，再交付 DELETE；实际可用状态以 Issue #6 为准。现有固定路径调用保持兼容。
+所有已支持方法均允许具名 PATH。DELETE 使用空正文，可按发布定义附加 QUERY。现有固定路径调用保持兼容。
 
 ### 平台路径与上游路径
 
@@ -196,9 +196,10 @@ Authorization: Bearer <完整 Key>
 
 `GET /api/catalog/{apiId}` 的详情白名单包含字符串 `invocationPath`，值为 `/api/invoke/{apiId}`，由已读取的 API 编号确定，不依赖上游地址、Host 或代理头。不新增目录表，也不访问上游。
 
-它是相对于平台站点的真实路径，客户端将其与部署站点地址组合，不把管理路径或上游地址当作调用地址。不存在、已下架或尚未提交的版本不返回目录详情。曾经读取到调用路径不保证 API 仍可用，每次调用须通过当前受理检查。
+它是相对于平台站点的基础调用路径。无 PATH 字段时可直接组合部署站点地址使用；有 PATH 字段时，先按[具名路径规则](#路径参数与-delete-输入设计待确认)追加名称和值。不能把管理路径或上游地址当作调用地址。不存在、已下架或尚未提交的版本不返回目录详情。曾经读取到调用路径不保证 API 仍可用，每次调用须通过当前受理检查。
 
-## API 主实体迁移的兼容边界（计划）
+<a id="api-主实体迁移的兼容边界计划"></a>
+## API 主实体迁移的兼容边界
 
 V11 基础切片保留原相对调用地址、GET、Bearer Key、查询编码、输入校验和响应原文，当时受理后的版本头为 1。已合入的 #44 保留这些行为，扩大实际版本头的正整数值域。受理成功（含之后的上游故障）携带实际 X-API-ID 与 X-API-Version，受理前拒绝省略这两个头。已下架和不存在的拒绝一致，读取/受理失败不触发上游，不新增自动重试、缓存或 Cookie 依赖。目录返回的 invocationPath 不变。
 
