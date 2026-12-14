@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   api-working-drafts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -75,4 +75,9 @@ jobs:
         run: npm run test:e2e -- e2e/api-working-drafts.spec.ts --workers=1
       - name: Show backend log on failure
         if: failure()
-        run: cat "$RUNNER_TEMP/backend.log"
+        run: |
+          if [ -f "$RUNNER_TEMP/backend.log" ]; then
+            cat "$RUNNER_TEMP/backend.log"
+          else
+            echo "Backend was not started; no backend log exists."
+          fi
