@@ -3,7 +3,7 @@ import type { Token } from '../../auth'
 import { PageHeader } from '../../components/PageHeader'
 import { Badge, Button, Callout, Card, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../../components/ui'
 import { AdminApiArchiveError, AdminApiCsrfError, AdminApiWriteError, archiveManagedApi, getManagedApi, hasValidCsrfToken, isAdminApiRejection, isManagedApiId, unpublishManagedApi, type ManagedApi } from './api'
-import { WorkingDraftPanel } from './WorkingDraftPanel'
+import { WorkingDraftPanel, type PendingCreate } from './WorkingDraftPanel'
 
 export function isApiManagementAddress(address: string) {
   return /^#\/apis(?:[/?#]|$)/.test(address)
@@ -77,6 +77,8 @@ function CurrentStatus({ value }: { value: ManagedApi }) {
 export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession, reloadIdentity, refreshToken, clearNotice }: Props) {
   const apiId = apiIdFromAddress(address)
   const [view, setView] = useState<View>(() => ({ kind: apiId ? 'loading' : 'invalid' }))
+  // The management route outlives the conditionally mounted working-draft panel.
+  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null)
   const [action, setAction] = useState<Action>({ kind: 'idle' })
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false)
@@ -280,7 +282,8 @@ export function ApiManagement({ address, csrf, isCurrentIdentity, recoverSession
       <WorkingDraftPanel address={address} apiId={view.value.apiId} apiStatus={view.value.status}
         versionNumber={view.value.versionNumber} sourceDraftId={view.value.sourceDraftId} csrf={csrf}
         isCurrentIdentity={isCurrentIdentity} recoverSession={recoverSession} reloadIdentity={reloadIdentity}
-        refreshToken={refreshToken} refreshManagement={() => read()} clearNotice={clearNotice} />
+        refreshToken={refreshToken} refreshManagement={() => read()} clearNotice={clearNotice}
+        pendingCreate={pendingCreate} setPendingCreate={setPendingCreate} />
       {action.kind === 'failed' && <Callout variant="error" role="alert" title="本次下架未完成。">服务端已确认本次操作回滚。请重新读取当前状态；如仍需下架，必须重新确认。</Callout>}
       {action.kind === 'csrf-required' && <Callout variant="warning" role="status" title="验证信息已过期。">本次没有自动重提。请重新确认下架操作。</Callout>}
       {archiveAction === 'failed' && <Callout variant="error" role="alert" title="本次归档未完成。">服务端已确认本次归档回滚。请重新读取当前状态；如仍需归档，必须重新确认。</Callout>}

@@ -21,10 +21,12 @@ type Props = {
   refreshToken: () => Promise<void>
   refreshManagement: () => Promise<void>
   clearNotice: () => void
+  pendingCreate: PendingCreate | null
+  setPendingCreate: (pending: PendingCreate | null) => void
 }
 
 type PanelState = 'loading' | 'empty' | 'ready' | 'unknown-create' | 'unknown-save' | 'failed' | 'denied' | 'recovering'
-type PendingCreate = { id: string; baseVersionNumber: number }
+export type PendingCreate = { id: string; baseVersionNumber: number; retryReason?: 'csrf' | 'rollback' }
 
 function copyConfiguration(value: WorkingConfiguration): WorkingConfiguration {
   return {
@@ -44,7 +46,8 @@ async function readSpecificSource(apiId: string, draftId: string, signal?: Abort
 
 export function WorkingDraftPanel({
   address, apiId, apiStatus, versionNumber, sourceDraftId, csrf,
-  isCurrentIdentity, recoverSession, reloadIdentity, refreshToken, clearNotice,
+  isCurrentIdentity, recoverSession, reloadIdentity, refreshToken, refreshManagement, clearNotice,
+  pendingCreate, setPendingCreate,
 }: Props) {
   const [state, setState] = useState<PanelState>('loading')
   const [draft, setDraft] = useState<WorkingDraft | null>(null)
@@ -54,7 +57,6 @@ export function WorkingDraftPanel({
   const [canCreate, setCanCreate] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
-  const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null)
   const sequence = useRef(0)
   const active = useRef<AbortController | null>(null)
 
@@ -128,8 +130,9 @@ export function WorkingDraftPanel({
     }
   }
 
-  async function reconcileCreate(pending: PendingCreate, started: number, afterCsrfRejection = false) {
+  async function reconcileCreate(pending: PendingCreate, started: number) {
     if (!current(started)) return
+    setPendingCreate(pending)
     setState('unknown-create')
     setBusy(true)
     try {
@@ -143,16 +146,20 @@ export function WorkingDraftPanel({
       if (!current(started)) return
       if (activeDraft) {
         if (activeDraft.id === pending.id) install(activeDraft, '已按原编号查到工作草稿。')
+        else if (pending.retryReason) install(activeDraft,
+          '本次建立请求已被拒绝或回滚；已重新读取当前共享工作草稿。没有自动再次建立。')
         else install(activeDraft,
           '发现当前共享工作草稿的编号与本次请求不同。它只证明当前存在共享来源，不能证明本次建立请求已完成；当前来源暂时只读展示，请继续核对原编号。',
           false, false)
         return
       }
       setPendingCreate(pending)
-      if (afterCsrfRejection) {
+      if (pending.retryReason && pending.baseVersionNumber === versionNumber) {
         setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
         setCanCreate(apiAllowsCreate())
-        setNotice('验证信息已刷新，原编号和基准尚未查到活动来源。本次请求未自动重提；如仍需建立，请手动确认使用原编号重试。')
+        setNotice(pending.retryReason === 'csrf'
+          ? '已只读核对原编号和基准，尚未查到活动来源。本次请求未自动重提；验证信息有效后可手动确认使用原编号重试。'
+          : '服务端已确认本次未建立工作草稿。可使用原编号与基准，由你明确重试。')
       } else {
         setState('unknown-create')
         setNotice('尚未查到原请求编号或活动工作草稿。一次未查到不能证明在途请求不会提交；这里只能继续 GET 核对，不会自动再次建立。')
@@ -160,6 +167,7 @@ export function WorkingDraftPanel({
     } catch (failure) {
       if (!current(started)) return
       if (await handleIdentityFailure(failure, started)) return
+      if (!current(started)) return
       setPendingCreate(pending)
       setState('unknown-create')
       setNotice('暂时无法核对建立结果。保留原编号和基准；请稍后继续只读核对，不要重复建立。')
@@ -193,7 +201,10 @@ export function WorkingDraftPanel({
   async function create() {
     if (busy || !(state === 'empty' || (state === 'ready' && canCreate)) || apiStatus === 'ARCHIVED' || !csrf || (!pendingCreate && !window.crypto?.randomUUID)
       || !isCurrentIdentity() || window.location.hash !== address) return
-    const pending = pendingCreate ?? { id: crypto.randomUUID(), baseVersionNumber: versionNumber }
+    if (pendingCreate && (!pendingCreate.retryReason || pendingCreate.baseVersionNumber !== versionNumber)) return
+    const pending: PendingCreate = pendingCreate
+      ? { id: pendingCreate.id, baseVersionNumber: pendingCreate.baseVersionNumber }
+      : { id: crypto.randomUUID(), baseVersionNumber: versionNumber }
     const started = ++sequence.current
     setPendingCreate(pending)
     setCanCreate(false)
@@ -213,11 +224,18 @@ export function WorkingDraftPanel({
         || isWorkingDraftRejection(failure, 403, 'CSRF_TOKEN_INVALID')) {
         setError('')
         setNotice('验证信息已过期，正在刷新验证信息并只读核对原工作来源。')
+        const retry: PendingCreate = { ...pending, retryReason: 'csrf' }
+        setPendingCreate(retry)
         await refreshToken()
-        if (current(started)) await reconcileCreate(pending, started, true)
+        if (current(started)) await reconcileCreate(retry, started)
       } else if (await handleIdentityFailure(failure, started)) {
         return
+      } else if (!current(started)) {
+        return
       } else if (isWorkingDraftRejection(failure, 409, 'WORKING_DRAFT_BASE_CONFLICT')) {
+        // An exact base-conflict rejection is definitive, unlike an unknown result.
+        setPendingCreate(null)
+        setState('loading')
         setNotice('API 当前版本已变化，正在重新读取管理状态和工作来源。')
         await refreshManagement()
       } else if (isWorkingDraftRejection(failure, 409, 'API_ARCHIVED')) {
@@ -235,6 +253,7 @@ export function WorkingDraftPanel({
         setCanCreate(apiAllowsCreate())
         setError('本次建立请求与已有来源编号冲突。没有覆盖或自动换号；请重新读取当前工作草稿。')
       } else if (isWorkingDraftRejection(failure, 503, 'WORKING_DRAFT_CREATE_FAILED')) {
+        setPendingCreate({ ...pending, retryReason: 'rollback' })
         setState(draft?.state === 'FROZEN' && apiAllowsCreate() ? 'ready' : 'empty')
         setCanCreate(apiAllowsCreate())
         setError('服务端已确认本次未建立工作草稿。可使用原编号与基准，由你明确重试。')
@@ -247,7 +266,7 @@ export function WorkingDraftPanel({
   }
 
   async function save() {
-    if (busy || state !== 'ready' || !draft || !form || draft.state !== 'EDITABLE' || !csrf
+    if (busy || pendingCreate || apiStatus === 'ARCHIVED' || state !== 'ready' || !draft || !form || draft.state !== 'EDITABLE' || !csrf
       || !isCurrentIdentity() || window.location.hash !== address) return
     const started = ++sequence.current
     const originalId = draft.id
@@ -305,7 +324,12 @@ export function WorkingDraftPanel({
   }
 
   useEffect(() => {
-    void readLatest()
+    // On remount or management-context change, reconcile the original ID first.
+    // Only a confirmed rejection/rollback with an obsolete base can be discarded.
+    // Pending state is intentionally not a dependency: a new POST owns its own sequence.
+    if (pendingCreate && (!pendingCreate.retryReason || pendingCreate.baseVersionNumber === versionNumber)) {
+      void reconcileCreate(pendingCreate, ++sequence.current)
+    } else void readLatest()
     return () => { sequence.current += 1; active.current?.abort() }
   }, [apiId, address, apiStatus, versionNumber, sourceDraftId])
 

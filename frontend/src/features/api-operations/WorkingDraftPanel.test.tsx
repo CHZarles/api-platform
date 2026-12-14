@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
-import { WorkingDraftPanel } from './WorkingDraftPanel'
+import { WorkingDraftPanel, type PendingCreate } from './WorkingDraftPanel'
 import { WorkingDraftRejection, WorkingDraftWriteError, type WorkingDraft } from './workingDrafts'
 
 const mocks = vi.hoisted(() => ({
@@ -37,7 +38,11 @@ const props = {
 }
 function mount(overrides: Partial<typeof props> = {}) {
   window.history.replaceState(null, '', '/' + address)
-  return render(<WorkingDraftPanel {...props} {...overrides} />)
+  function Harness() {
+    const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(null)
+    return <WorkingDraftPanel {...props} {...overrides} pendingCreate={pendingCreate} setPendingCreate={setPendingCreate} />
+  }
+  return render(<Harness />)
 }
 afterEach(() => {
   cleanup()
@@ -145,13 +150,15 @@ test('preserves explicit false, field order, Unicode and raw example text on sav
 
 test('CSRF rejection refreshes the token but does not automatically resubmit the save', async () => {
   mocks.current.mockResolvedValue(source)
+  mocks.specific.mockResolvedValue(source)
   mocks.save.mockRejectedValue(new WorkingDraftRejection({
     code: 'CSRF_TOKEN_INVALID', message: 'fixture', request_id: 'r',
   }, 403))
   mount()
   await screen.findByText('EDITABLE')
   await userEvent.setup().click(screen.getByRole('button', { name: '保存工作草稿' }))
-  await screen.findByText(/验证信息已过期/)
+  await screen.findByText(/验证信息已刷新，已重新读取当前来源和修订/)
+  expect(mocks.specific).toHaveBeenCalledWith(apiId, draftId, undefined)
   expect(mocks.save).toHaveBeenCalledTimes(1)
   expect(props.refreshToken).toHaveBeenCalledTimes(1)
 })
@@ -223,8 +230,8 @@ test('base-version conflict refreshes the parent management status rather than r
   mount()
   await screen.findByText('当前没有活动工作草稿')
   await userEvent.setup().click(screen.getByRole('button', { name: '建立工作草稿' }))
-  await screen.findByText(/正在重新读取管理状态和工作来源/)
-  expect(props.refreshManagement).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(props.refreshManagement).toHaveBeenCalledTimes(1))
+  expect(screen.queryByRole('button', { name: /建立工作草稿|使用原编号重试建立/ })).toBeNull()
   expect(mocks.create).toHaveBeenCalledTimes(1)
 })
 

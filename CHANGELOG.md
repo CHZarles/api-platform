@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-14
+
+- Fix the FE-025 working-draft base-conflict callback and preserve pending create identity/base across management-state refreshes, including failed reads and changed versions. Keep unknown outcomes GET-only and confirmed rollback retries explicit. Update the stale CSRF assertion and add management integration regressions. Runtime verification pending; no backend, dependency, workflow or deployment changes.
+
 ## 2026-12-13
 
 - Add administrator working-draft create/read/save UI for Issue #70: adopt the server's shared-source ID and exact Location, preserve revision and whole-configuration semantics, show EDITABLE/FROZEN/READ_ONLY distinctly, and reconcile unknown create/save outcomes through GET only. No publication action, backend, dependency, permanent CI, production configuration or deployment changes.
