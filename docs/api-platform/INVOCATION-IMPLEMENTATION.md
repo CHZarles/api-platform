@@ -27,7 +27,7 @@
 | --- | --- |
 | `InvocationSecurityConfig` | 为 `/api/invoke` 及子路径注册优先安全链。关闭会话、CSRF、请求缓存、表单和 Basic 登录，不加载 Cookie 身份。 |
 | `ApiKeyHeaderFilter` | 先解析固定方法枚举，再验证唯一 Bearer 头并计算摘要，将类型化方法与摘要交给控制器。不重复注册为全局 Servlet 过滤器。 |
-| `ApiInvocationController` | 检查原始 URI、编号、具名段和 Accept，再按方法检查空正文或 JSON，调用唯一的 `admit` 和 `execute`。后备映射覆盖应用可见的不规范子路径，避免分派到网页认证。 |
+| `ApiInvocationController` | 先匹配原始 URI 和编号格式，再检查 Accept、解码具名段，随后按方法检查空正文或 JSON，调用唯一的 `admit` 和 `execute`。后备映射覆盖应用可见的不规范子路径，避免分派到网页认证。 |
 | `ApiKeyVerifier` | 检查凭证格式、计算摘要；在调用者事务中查询有效 Key 与启用账号，不检查角色、待改密或网页认证版本。 |
 | `InvocationAdmission` | 在短事务内取锁、复核资格、完整装载在线版本、比较方法并验证输入。事务正常结束后才交付受理快照。 |
 | `InvocationInput` | PATH 与 QUERY 分别解码一次，按位置验证字段、展开模板并追加查询。无数据库或网络状态。 |
