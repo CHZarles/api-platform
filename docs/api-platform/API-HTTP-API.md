@@ -316,9 +316,9 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | --- | --- |
 | `apiId`、`versionNumber` | 必有。`apiId` 与路径相同，`versionNumber` 是当前已提交配置的正整数版本（1 至 2147483647）。同一次详情的全部文档字段取自该版本。 |
 | `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的真实调用路径，不包含 Key、上游地址或版本选择参数。 |
-| `name`、`method` | 必有，取自同一版本；`method` 为 `GET` 或 `POST`。 |
+| `name`、`method` | 必有，取自同一版本；已交付方法为 `GET`、`POST`、`PUT`、`PATCH`。PATH 和 DELETE 的目标扩展见下节，实际可用状态以 #6 为准。 |
 | `description` | 已保存时返回原文，未保存时省略，不用空串补值。 |
-| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；GET 的位置为 QUERY，POST 为 BODY，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。 |
+| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；固定路径 GET 的位置为 QUERY，POST/PUT/PATCH 为 BODY，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。PATH 和 DELETE 的目标组合见下节。 |
 | `requestExample`、`responseExample` | 已保存时返回原始字符串，未保存时省略。保留空白、顺序、大数和 JSON 标量；不解析后重新序列化。文本 `"null"` 不是未提供。 |
 
 上述成员是当前返回白名单。目录不返回来源编号、来源修订、上游原点、上游路径、上游认证配置、超时来源或完整配置对象。调用路径用法见[调用目录接入](INVOCATION-HTTP-API.md#目录接入)。C-Q2 限制结构化管理字段，不扫描或重写管理员已发布的说明和示例文本。示例不构成真实调用请求或上游响应保证。
