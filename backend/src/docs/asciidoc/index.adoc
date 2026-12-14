@@ -22,6 +22,12 @@ include::{snippets}/csrf/http-response.adoc[]
 include::{snippets}/login/http-request.adoc[]
 include::{snippets}/login/http-response.adoc[]
 
+网页 401 使用私有 `Session` 挑战，表示通过既有表单登录取得 Cookie。
+这不启用 Basic、Bearer 或 Authorization 请求头登录；Key 调用入口仍使用独立的 Bearer 挑战。
+
+include::{snippets}/login-session-challenge/http-request.adoc[]
+include::{snippets}/login-session-challenge/http-response.adoc[]
+
 == 读取当前身份
 
 页面加载时读取身份和本次登录的截止时间。
@@ -545,6 +551,14 @@ POST、PUT、PATCH 提交 UTF-8 JSON 对象，不带查询参数。
 平台不自动重试，不跟随上游重定向。
 `X-API-Response-Source: upstream` 表示状态码和 JSON 来自上游；`platform` 表示平台错误。
 已受理结果的 `X-API-ID` 与 `X-API-Version` 标明本次使用的配置版本。
+
+上游 `401`、`405`、`206` 不透传，统一返回 `502 UPSTREAM_RESPONSE_INVALID`，来源为 `platform`。
+平台不转发上游挑战、Allow、Content-Range 或正文，不重试，保留本次已受理版本头。
+此规则收窄旧版的状态透传范围；客户端不能将该 502 当作个人 Key 失效或平台方法不匹配。
+
+include::{snippets}/invoke-unsupported-status-401/http-response.adoc[]
+include::{snippets}/invoke-unsupported-status-405/http-response.adoc[]
+include::{snippets}/invoke-unsupported-status-206/http-response.adoc[]
 
 include::{snippets}/invoke-success/http-request.adoc[]
 include::{snippets}/invoke-success/http-response.adoc[]

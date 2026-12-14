@@ -9,6 +9,8 @@ import tools.jackson.databind.ObjectMapper;
 // 统一的错误响应体。request_id 与响应头 X-Request-ID 相同。
 public final class ErrorResponses {
 
+    public static final String SESSION_CHALLENGE = "Session realm=\"api-platform\"";
+
     // 私有构造器：这个类只放静态工具方法，不允许创建实例。
     private ErrorResponses() {
     }
@@ -45,9 +47,12 @@ public final class ErrorResponses {
         mapper.writeValue(response.getWriter(), new ValidationErrorResponse(code, message, requestId, errors));
     }
 
-    // 公共的响应准备：设置状态码、内容类型和编码。
+    // 设置状态和 JSON 编码；网页 401 补 Session 挑战，保留调用入口已有的 Bearer 挑战。
     private static void prepare(HttpServletResponse response, int status) {
         response.setStatus(status);
+        if (status == HttpServletResponse.SC_UNAUTHORIZED && !response.containsHeader("WWW-Authenticate")) {
+            response.setHeader("WWW-Authenticate", SESSION_CHALLENGE);
+        }
         response.setContentType("application/json");
         response.setCharacterEncoding("UTF-8");
     }

@@ -91,6 +91,8 @@ class UpstreamClient implements DisposableBean {
             int status = response.getCode();
             if (status >= 300 && status <= 399) throw new InvocationProblem(502, "UPSTREAM_REDIRECT_REJECTED");
             if (status == 204) return new UpstreamResponse(204, new byte[0]);
+            if (status == 401 || status == 405 || status == 206)
+                throw new InvocationProblem(502, "UPSTREAM_RESPONSE_INVALID");
             if (status < 200 || status > 599) throw new InvocationProblem(502, "UPSTREAM_RESPONSE_INVALID");
             try {
                 var types = response.getHeaders("Content-Type");

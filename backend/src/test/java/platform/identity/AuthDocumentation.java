@@ -127,6 +127,7 @@ final class AuthDocumentation {
         exchange.headers().firstValue("Cache-Control").ifPresent(value -> responseHeaders.set("Cache-Control", value));
         exchange.headers().firstValue("X-Request-ID").ifPresent(value -> responseHeaders.set("X-Request-ID", value));
         exchange.headers().firstValue("Location").ifPresent(value -> responseHeaders.set("Location", value));
+        exchange.headers().firstValue("WWW-Authenticate").ifPresent(value -> responseHeaders.set("WWW-Authenticate", value));
         for (String cookie : exchange.headers().allValues("Set-Cookie")) {
             assertThat(cookie.startsWith("SESSION=") && cookie.contains(";")).as("Session Cookie has expected format; value omitted").isTrue();
             responseHeaders.add(HttpHeaders.SET_COOKIE, cookie.replaceFirst("^SESSION=[^;]+", "SESSION=REDACTED_SESSION_ID"));

@@ -133,7 +133,8 @@ class ManagementFailureHandler {
     // 锁内发现期限或权限失效时，开户和状态接口统一拒绝写入。
     @ExceptionHandler(ManagementAuthority.Rejected.class)
     ResponseEntity<?> reject(ManagementAuthority.Rejected failure, HttpServletRequest request) {
-        return ResponseEntity.status(401).body(new ErrorResponses.ErrorResponse(
-                failure.code, failure.getMessage(), ErrorResponses.requestId(request)));
+        return ResponseEntity.status(401).header("WWW-Authenticate", ErrorResponses.SESSION_CHALLENGE)
+                .body(new ErrorResponses.ErrorResponse(
+                        failure.code, failure.getMessage(), ErrorResponses.requestId(request)));
     }
 }

@@ -31,12 +31,15 @@
 
 | 响应 | 契约 |
 | --- | --- |
-| 上游终态 `200`–`599`，排除 `204` 与 `3xx` | 正文必须是 UTF-8 编码的单个合法 JSON 值。返回同一状态码及原正文 UTF-8 字节，不包业务信封、不重写数字或空白；客户端应读取 `X-API-Response-Source: upstream`。 |
+| 上游终态 `200`–`599`，排除 `204`、`3xx`、`401`、`405` 与 `206` | 正文必须是 UTF-8 编码的单个合法 JSON 值。返回同一状态码及原正文 UTF-8 字节，不包业务信封、不重写数字或空白；客户端应读取 `X-API-Response-Source: upstream`。 |
 | 上游 `204` | 返回 `204`、空正文及 `X-API-Response-Source: upstream`，不设置 JSON Content-Type。 |
 | 上游 `3xx` | 不跟随，不转发 Location，返回平台重定向错误。 |
+| 上游 `401`、`405`、`206` | 返回 `502 UPSTREAM_RESPONSE_INVALID`，来源为 `platform`；不复制上游挑战、Allow、Content-Range 或正文。保留本次已受理版本头，只请求一次上游。 |
 | 平台拒绝或调用故障 | 使用 `application/json`，沿用 `code`、`message`、`request_id`，并设置 `X-API-Response-Source: platform`。输入错误可以带既有 `errors` 数组。 |
 
 需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均为格式错误。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
+
+状态限制由用户在 HTTP 方法审计中确认：平台不提供上游认证挑战、方法能力或范围请求协议，继续禁止复制上游头。因此不能透传依赖这些强制头的 `401`、`405`、单段 `206`。此规则收窄旧契约的状态透传范围；旧客户端若依赖这些状态，应改按 `502 UPSTREAM_RESPONSE_INVALID` 处理，不把它解释为平台 Key 失效或方法不匹配，也不自动重发。合法空 `205` 仍按现有非 JSON 错误处理，本次不新增其支持。
 
 调用者不需要指定 Accept；存在时须允许 `application/json`，否则在受理前返回 `406 INVOCATION_NOT_ACCEPTABLE`。成功 JSON 返回规范 `Content-Type: application/json`。此检查不交给可能在上游执行后才失败的 MVC 内容协商。
 
@@ -57,7 +60,7 @@
 | `503 INVOCATION_READ_FAILED` | 主库、受理锁、事务或版本解码失败。未受理，不请求上游。 |
 | `502 UPSTREAM_CONNECTION_FAILED` | DNS、连接、TLS 或连接在完整响应前中断。无法承诺上游未处理。 |
 | `504 UPSTREAM_TIMEOUT` | 本次上游调用超过发布版本中的生效超时。 |
-| `502 UPSTREAM_RESPONSE_INVALID` | 上游正文或媒体类型不符合上述响应契约。 |
+| `502 UPSTREAM_RESPONSE_INVALID` | 上游状态、正文或媒体类型不符合上述响应契约，包括上游 `401`、`405`、`206`。 |
 | `502 UPSTREAM_REDIRECT_REJECTED` | 上游返回 `3xx`，平台未跟随。 |
 | `500 INVOCATION_FAILED` | 未预期的平台故障。返回固定消息和请求编号，不暴露异常或承诺上游未执行。 |
 

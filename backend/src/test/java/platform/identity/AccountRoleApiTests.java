@@ -496,6 +496,9 @@ class AccountRoleApiTests {
     // 检查公开错误结构和缓存、追踪响应头。
     void assertProblem(HttpResponse<String> response, int status, String code) throws Exception {
         assertThat(response.statusCode()).isEqualTo(status);
+        if (status == 401) assertThat(response.headers().allValues("WWW-Authenticate"))
+                .containsExactly("Session realm=\"api-platform\"");
+        else assertThat(response.headers().allValues("WWW-Authenticate")).isEmpty();
         assertThat(mapper.readTree(response.body()).path("code").asText()).isEqualTo(code);
         assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         assertThat(mapper.readTree(response.body()).path("request_id").asText())
