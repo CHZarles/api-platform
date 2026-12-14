@@ -43,7 +43,7 @@ test('admin current API status from historical receipt, deep link, downline and 
     await expect(management.getByText('V1', { exact: true })).toBeVisible()
     await expect(management.getByText('/api/invoke/' + apiId, { exact: true })).toBeVisible()
     await expect(management.getByText(id, { exact: true })).toBeVisible()
-    await expect(management.getByRole('link', { name: '查看首次发布回执' })).toHaveAttribute('href', historical)
+    await expect(management.getByRole('link', { name: '查看首次发布结果' })).toHaveAttribute('href', historical)
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.screenshot({ path: testInfo.outputPath('management-published-desktop.png'), fullPage: true })
     await page.reload()

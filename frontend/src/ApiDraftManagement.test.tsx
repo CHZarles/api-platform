@@ -1016,10 +1016,10 @@ test('修改失权后撤下敏感输入，旧请求不影响重新登录身份',
   expect(screen.queryByLabelText('API 名称')).toBeNull()
 })
 
-test('发布回执优先显示确认结果和下一步，技术详情按需展开且不产生请求', async () => {
+test('发布结果页优先显示确认结果和下一步，技术详情按需展开且不产生请求', async () => {
   const { drafts, user } = setup(`#/drafts/${id}/publication`, async () => Response.json(published), identity, true)
   await screen.findByText('发布版本已确认')
-  expect(screen.getByRole('heading', { name: '发布回执' })).toBeTruthy()
+  expect(screen.getByRole('heading', { name: '发布结果' })).toBeTruthy()
   expect(screen.getByText(draft.name, { exact: true })).toBeTruthy()
   expect(screen.getByText('此来源已有配置版本 1')).toBeTruthy()
   expect(screen.getByText('已确认版本存在，不代表 API 当前仍可调用。')).toBeTruthy()
