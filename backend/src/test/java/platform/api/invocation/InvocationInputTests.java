@@ -3,8 +3,11 @@ package platform.api.invocation;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import tools.jackson.core.JsonToken;
 import static org.assertj.core.api.Assertions.*;
 import static platform.api.invocation.InvocationModels.*;
@@ -55,16 +58,17 @@ class InvocationInputTests {
     }
 
     // 保留超长数字、指数和原始编码，只按顶层类型验证，嵌套值不套用字段定义。
-    @Test
-    void postPreservesBytesAndOnlyIndexesTopLevelTypes() {
-        var version = postVersion(List.of(new InputField("sku", InputType.STRING, true),
+    @ParameterizedTest
+    @EnumSource(value = InvocationMethod.class, names = {"POST", "PUT", "PATCH"})
+    void bodyPreservesBytesAndOnlyIndexesTopLevelTypes(InvocationMethod method) {
+        var version = bodyVersion(method, List.of(new InputField("sku", InputType.STRING, true),
                 new InputField("amount", InputType.NUMBER, true), new InputField("gift", InputType.BOOLEAN, false),
                 new InputField("tags", InputType.ARRAY, false), new InputField("extra", InputType.OBJECT, false)));
         for (String number : List.of("9007199254740993", "1e400", "9".repeat(10000), "1.00")) {
             String json = " {\"sku\":\"上海\",\"amount\":" + number + ",\"gift\":false,\"tags\":[null],\"extra\":{\"x\":null}}\n";
             byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-            var body = InvocationJson.readPost(bytes);
-            InvocationInput.validatePost(version, body);
+            var body = InvocationJson.readBody(method, bytes);
+            InvocationInput.validateBody(version, body);
             assertThat(body.fields()).containsOnlyKeys("sku", "amount", "gift", "tags", "extra");
             bytes[0] = 0;
             body.bytes()[1] = 0;
@@ -75,52 +79,74 @@ class InvocationInputTests {
     }
 
     // 显式空值与缺项不同，未知字段先于已知字段的语义错误。
-    @Test
-    void postRejectsNullAndIncorrectTypesWithoutEchoingInput() {
-        var version = postVersion(List.of(new InputField("sku", InputType.STRING, true),
+    @ParameterizedTest
+    @EnumSource(value = InvocationMethod.class, names = {"POST", "PUT", "PATCH"})
+    void bodyRejectsNullAndIncorrectTypesWithoutEchoingInput(InvocationMethod method) {
+        var version = bodyVersion(method, List.of(new InputField("sku", InputType.STRING, true),
                 new InputField("amount", InputType.NUMBER, false)));
-        InvocationInput.validatePost(version, post("{\"sku\":\"\"}"));
-        InvocationInput.validatePost(postVersion(List.of()), post("{}"));
-        var body = post("{\"amount\":null}");
+        InvocationInput.validateBody(version, parseBody(method, "{\"sku\":\"\"}"));
+        InvocationInput.validateBody(bodyVersion(method, List.of()), parseBody(method, "{}"));
+        var body = parseBody(method, "{\"amount\":null}");
         assertThat(body.fields().get("amount")).isEqualTo(JsonToken.VALUE_NULL);
-        assertThatThrownBy(() -> InvocationInput.validatePost(version, body))
+        assertThatThrownBy(() -> InvocationInput.validateBody(version, body))
                 .isInstanceOfSatisfying(InvocationProblem.class, problem -> {
                     assertThat(problem.status).isEqualTo(422);
                     assertThat(problem.errors).extracting("field", "code")
                             .containsExactly(tuple("sku", "REQUIRED"), tuple("amount", "INVALID_TYPE"));
                 });
-        assertThatThrownBy(() -> InvocationInput.validatePost(version, post("{\"sku\":1,\"amount\":\"private\"}")))
+        assertThatThrownBy(() -> InvocationInput.validateBody(version, parseBody(method, "{\"sku\":1,\"amount\":\"private\"}")))
                 .isInstanceOfSatisfying(InvocationProblem.class, problem -> {
                     assertThat(problem.status).isEqualTo(422);
                     assertThat(problem.errors).hasSize(2);
                     assertThat(problem.errors.toString()).doesNotContain("private");
                 });
-        assertThatThrownBy(() -> InvocationInput.validatePost(version, post("{\"unknown\":null}")))
+        assertThatThrownBy(() -> InvocationInput.validateBody(version, parseBody(method, "{\"unknown\":null}")))
                 .isInstanceOfSatisfying(InvocationProblem.class, problem -> assertThat(problem.status).isEqualTo(400));
     }
 
     // 根对象计入嵌套上限，转义后同名和嵌套重复均须拒绝。
-    @Test
-    void postEnforcesStrictJsonDepthUtf8AndByteLimit() {
-        post("{\"a\":" + "[".repeat(63) + "]".repeat(63) + "}");
+    @ParameterizedTest
+    @EnumSource(value = InvocationMethod.class, names = {"POST", "PUT", "PATCH"})
+    void bodyEnforcesStrictJsonDepthUtf8AndByteLimit(InvocationMethod method) {
+        parseBody(method, "{\"a\":" + "[".repeat(63) + "]".repeat(63) + "}");
         for (String invalid : List.of("", "null", "2", "[]", "{} []", "{\"a\":1,\"\\u0061\":2}",
                 "{\"a\":[{\"b\":1,\"b\":2}]}", "{\"a\":01}", "{\"a\":" + "[".repeat(64) + "]".repeat(64) + "}"))
-            assertThatThrownBy(() -> post(invalid)).isInstanceOfSatisfying(InvocationProblem.class,
+            assertThatThrownBy(() -> parseBody(method, invalid)).isInstanceOfSatisfying(InvocationProblem.class,
                     problem -> assertThat(problem.status).isEqualTo(400));
-        assertThatThrownBy(() -> InvocationJson.readPost(new byte[]{(byte) 0xc3, 0x28}))
+        assertThatThrownBy(() -> InvocationJson.readBody(method, new byte[]{(byte) 0xc3, 0x28}))
                 .isInstanceOfSatisfying(InvocationProblem.class, problem -> assertThat(problem.status).isEqualTo(400));
         String large = "{\"" + "x".repeat(256 * 1024 - 6) + "\":0}";
-        post(large);
-        assertThatThrownBy(() -> post(large + " "))
+        parseBody(method, large);
+        assertThatThrownBy(() -> parseBody(method, large + " "))
                 .isInstanceOfSatisfying(InvocationProblem.class, problem -> assertThat(problem.status).isEqualTo(413));
     }
 
-    // 通过与 HTTP 相同的字节入口解析测试正文。
-    private PostJson post(String json) { return InvocationJson.readPost(json.getBytes(StandardCharsets.UTF_8)); }
+    // 正文不能绑定 GET，受理也不得丢失正文、混用方法或附加查询。
+    @Test
+    void rejectsInconsistentAdmittedBodies() {
+        var key = UUID.randomUUID();
+        var get = version(List.of());
+        var put = bodyVersion(InvocationMethod.PUT, List.of());
+        var body = Optional.of(parseBody(InvocationMethod.PUT, "{}"));
+        assertThatThrownBy(() -> parseBody(InvocationMethod.GET, "{}")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AdmittedCall(key, 1, get, get.target(), body))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AdmittedCall(key, 1, put, put.target(), Optional.empty()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AdmittedCall(key, 1, put, put.target(), Optional.of(parseBody(InvocationMethod.PATCH, "{}"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AdmittedCall(key, 1, put, URI.create(put.target() + "?sku=A"), body))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 
-    // POST 版本不包含查询字段。
-    private PublishedInvocation postVersion(List<InputField> fields) {
-        return new PublishedInvocation(UUID.randomUUID(), 1, InvocationMethod.POST, URI.create("http://example.test/orders"), fields, 5);
+    // 通过与 HTTP 相同的字节入口解析测试正文。
+    private JsonBody parseBody(InvocationMethod method, String json) {
+        return InvocationJson.readBody(method, json.getBytes(StandardCharsets.UTF_8));
+    }
+
+    // 正文版本不包含查询字段。
+    private PublishedInvocation bodyVersion(InvocationMethod method, List<InputField> fields) {
+        return new PublishedInvocation(UUID.randomUUID(), 1, method, URI.create("http://example.test/orders"), fields, 5);
     }
 
     // 测试配置只提供受理后纯函数所需的数据。

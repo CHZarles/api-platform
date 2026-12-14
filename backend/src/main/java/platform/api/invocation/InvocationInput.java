@@ -79,7 +79,7 @@ final class InvocationInput {
     }
 
     // 未知顶层名称优先拒绝，其余错误只定位公开字段，不检查嵌套模式。
-    static void validatePost(PublishedInvocation published, PostJson body) {
+    static void validateBody(PublishedInvocation published, JsonBody body) {
         var defined = published.fields().stream().map(InputField::name).collect(java.util.stream.Collectors.toSet());
         if (!defined.containsAll(body.fields().keySet())) throw InvocationProblem.invalidRequest();
         var errors = new ArrayList<FieldError>();

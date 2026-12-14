@@ -57,8 +57,8 @@ class InvocationAdmission {
                     return switch (payload) {
                         case GetQuery query -> new AdmittedCall(key.keyId(), key.ownerId(), version,
                                 InvocationInput.validateAndEncode(version, query.values()), Optional.empty());
-                        case PostJson body -> {
-                            InvocationInput.validatePost(version, body);
+                        case JsonBody body -> {
+                            InvocationInput.validateBody(version, body);
                             yield new AdmittedCall(key.keyId(), key.ownerId(), version, version.target(), Optional.of(body));
                         }
                     };
@@ -74,7 +74,7 @@ class InvocationAdmission {
     private PublishedInvocation published(ResultSet row) throws SQLException {
         try {
             var method = InvocationMethod.valueOf(row.getString("method"));
-            String location = switch (method) { case GET -> "QUERY"; case POST -> "BODY"; };
+            String location = method.hasJsonBody() ? "BODY" : "QUERY";
             if (!"NONE".equals(row.getString("upstream_auth")))
                 throw new IllegalArgumentException("Invalid invocation snapshot");
             int timeout = row.getInt("timeout_seconds");

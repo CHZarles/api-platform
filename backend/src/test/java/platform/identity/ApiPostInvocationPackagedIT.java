@@ -26,18 +26,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @Testcontainers
-class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
+class ApiPostInvocationPackagedIT extends PackagedInvocationTestSupport {
     private static final String BASELINE = "c8400acb744839e82d021f5867358b5bbc7394ff";
-    private static final String DRAFTS = "/api/admin/api-drafts";
-    private static final String APIS = "/api/admin/apis/";
-    private static final String CATALOG = "/api/catalog/";
-    private static final byte[] ORDER = " {\n  \"sku\": \"上海-A100\", \"quantity\": 9007199254740993\n} \n"
-            .getBytes(StandardCharsets.UTF_8);
-    private static final byte[] CREATED = " { \"orderId\": \"订单-2026\" } \n".getBytes(StandardCharsets.UTF_8);
-
-    record Publication(JsonNode saved, JsonNode receipt, JsonNode management, JsonNode catalog) { }
-    record Legacy(JsonNode partial, Publication online, Publication archived, JsonNode readOnly) { }
-    record OrderRequest(String method, URI target, String contentType, boolean credentials, byte[] body) { }
 
     // 隔离 V13 构建、升级和重启的进程日志及产物证据。
     ApiPostInvocationPackagedIT() {
@@ -60,49 +50,36 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
             String secret;
             try (var old = launch(oldJar, "v13", false)) {
                 int port = old.port();
-                json(login(admin, port, "admin"), 200);
-                JsonNode account = json(write(admin, port, "/api/admin/users", "POST",
-                        "{\"username\":\"post-user\",\"password\":\"" + PASSWORD + "\"}"), 201);
-                assertThat(account.get("role").asText()).isEqualTo("USER");
-                json(login(user, port, "post-user"), 200);
-                var key = write(user, port, "/api/keys", "POST", "{\"id\":\"" + UUID.randomUUID() + "\"}");
-                assertThat(key.statusCode()).isEqualTo(201);
-                secret = secretResponse(key).get("secret").asText();
+                secret = createIdentity(admin, user, port);
                 legacy = createLegacy(admin, user, port, origin);
                 assertInvocation(raw, port, legacy.online().catalog(), secret, 1, "/online", calls);
                 assertThat(number("SELECT max(version::int) FROM flyway_schema_history WHERE success")).isEqualTo(13);
             }
             String adminCookie = cookie(admin);
             String userCookie = cookie(user);
-            var original = businessRows();
+            var original = businessRows(13);
             var sessions = sessionRows();
-            verifyRollback();
-            assertThat(businessRows()).isEqualTo(original);
+            verifyRollback(14);
+            assertThat(businessRows(13)).isEqualTo(original);
             assertThat(sessionRows()).isEqualTo(sessions);
 
             Publication post;
             Map<String, String> published;
             try (var app = launch(CURRENT_JAR, "v14-upgrade", false)) {
-                verifyV14();
-                assertThat(businessRows()).isEqualTo(original);
+                verifyMigration(14);
+                assertThat(businessRows(13)).isEqualTo(original);
                 assertThat(sessionRows()).isEqualTo(sessions);
                 verifyMethodConstraints();
                 int port = app.port();
                 verifyLegacy(admin, user, raw, port, legacy, adminCookie, userCookie, secret, calls);
-                ObjectNode content = mapper.createObjectNode().put("name", "创建订单").put("method", "POST")
-                        .put("upstreamBaseUrl", origin).put("upstreamPath", "/orders").put("upstreamAuth", "NONE");
-                content.set("inputFields", mapper.readTree("""
-                        [{"location":"BODY","name":"sku","type":"STRING","required":true},
-                         {"location":"BODY","name":"quantity","type":"NUMBER","required":true}]
-                        """));
-                post = publish(admin, user, port, content);
-                published = businessRows();
-                verifyPost(admin, user, raw, port, post, secret, calls, orders);
+                post = publish(admin, user, port, orderContent(origin, "POST"));
+                published = businessRows(13);
+                verifyBody(admin, user, raw, port, post, secret, calls, orders);
                 assertThat(orders).hasSize(1);
             }
             try (var restarted = launch(CURRENT_JAR, "v14-restart", false)) {
-                verifyV14();
-                var retained = businessRows();
+                verifyMigration(14);
+                var retained = businessRows(13);
                 assertThat(retained).isEqualTo(published);
                 UUID source = UUID.fromString(post.receipt().get("sourceDraftId").asText());
                 UUID api = UUID.fromString(post.receipt().get("apiId").asText());
@@ -113,9 +90,9 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
                 assertThat(retained).isEqualTo(original);
                 int port = restarted.port();
                 verifyLegacy(admin, user, raw, port, legacy, adminCookie, userCookie, secret, calls);
-                verifyPost(admin, user, raw, port, post, secret, calls, orders);
+                verifyBody(admin, user, raw, port, post, secret, calls, orders);
                 assertThat(orders).hasSize(2);
-                assertThat(businessRows()).isEqualTo(published);
+                assertThat(businessRows(13)).isEqualTo(published);
                 var docs = get(raw, port, "/docs/", null);
                 assertThat(docs.statusCode()).isEqualTo(200);
                 assertThat(docs.body()).containsSubsequence("POST /api/invoke/", "Bearer REDACTED_API_KEY",
@@ -127,9 +104,39 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
             upstream.stop(0);
         }
     }
+}
 
-    // 在 V13 下保存未填方法的草稿、在线版本和带只读工作来源的归档版本。
-    private Legacy createLegacy(HttpClient admin, HttpClient user, int port, String origin) throws Exception {
+abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
+    // 每个基线使用独立的进程日志和产物目录。
+    PackagedInvocationTestSupport(String fixtureName) {
+        super(fixtureName);
+    }
+
+    private static final String DRAFTS = "/api/admin/api-drafts";
+    private static final String APIS = "/api/admin/apis/";
+    private static final String CATALOG = "/api/catalog/";
+    private static final byte[] ORDER = " {\n  \"sku\": \"上海-A100\", \"quantity\": 9007199254740993\n} \n"
+            .getBytes(StandardCharsets.UTF_8);
+    private static final byte[] CREATED = " { \"orderId\": \"订单-2026\" } \n".getBytes(StandardCharsets.UTF_8);
+
+    record Publication(JsonNode saved, JsonNode receipt, JsonNode management, JsonNode catalog) { }
+    record Legacy(JsonNode partial, Publication online, Publication archived, JsonNode readOnly) { }
+    record OrderRequest(String method, URI target, String contentType, boolean credentials, byte[] body) { }
+
+    // 由旧进程创建账号及两个会话，仅在内存中保留个人 Key。
+    String createIdentity(HttpClient admin, HttpClient user, int port) throws Exception {
+        json(login(admin, port, "admin"), 200);
+        JsonNode account = json(write(admin, port, "/api/admin/users", "POST",
+                "{\"username\":\"post-user\",\"password\":\"" + PASSWORD + "\"}"), 201);
+        assertThat(account.get("role").asText()).isEqualTo("USER");
+        json(login(user, port, "post-user"), 200);
+        var key = write(user, port, "/api/keys", "POST", "{\"id\":\"" + UUID.randomUUID() + "\"}");
+        assertThat(key.statusCode()).isEqualTo(201);
+        return secretResponse(key).get("secret").asText();
+    }
+
+    // 在旧应用保存未填方法的草稿、在线版本和带只读工作来源的归档版本。
+    Legacy createLegacy(HttpClient admin, HttpClient user, int port, String origin) throws Exception {
         JsonNode partial = saveInitial(admin, port, mapper.createObjectNode().put("name", "待补全"));
         assertThat(partial.get("draft").has("method")).isFalse();
         Publication online = publish(admin, user, port, completeContent(origin, "/online"));
@@ -162,7 +169,7 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
     }
 
     // 比较真实发布回执、当前指针和普通用户目录中的方法、字段及平台路径。
-    private Publication publish(HttpClient admin, HttpClient user, int port, ObjectNode content) throws Exception {
+    Publication publish(HttpClient admin, HttpClient user, int port, ObjectNode content) throws Exception {
         JsonNode saved = saveInitial(admin, port, content);
         String source = saved.get("draft").get("id").asText();
         JsonNode receipt = json(write(admin, port, DRAFTS + "/" + source + "/publication", "POST", "{\"revision\":1}"), 200);
@@ -195,7 +202,7 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
     }
 
     // 使用旧进程签发的 Cookie 和 Key 复验旧草稿、归档、目录和在线 GET。
-    private void verifyLegacy(HttpClient admin, HttpClient user, HttpClient raw, int port, Legacy legacy,
+    void verifyLegacy(HttpClient admin, HttpClient user, HttpClient raw, int port, Legacy legacy,
                               String adminCookie, String userCookie, String secret, List<String> calls) throws Exception {
         String partial = DRAFTS + "/" + legacy.partial().get("draft").get("id").asText() + "/edit";
         assertThat(json(get(raw, port, partial, adminCookie), 200)).isEqualTo(legacy.partial());
@@ -212,7 +219,7 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
     }
 
     // 在共享 GET 上游增加固定的订单路径，只记录凭证头是否存在。
-    private void observeOrders(HttpServer upstream, List<String> calls, List<OrderRequest> orders) {
+    void observeOrders(HttpServer upstream, List<String> calls, List<OrderRequest> orders) {
         upstream.createContext("/orders", exchange -> {
             try (exchange) {
                 calls.add(exchange.getRequestURI().getPath());
@@ -228,20 +235,32 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
         });
     }
 
-    // 复读 POST 版本和冻结来源，再以旧 Key 独立调用并逐字节核对单次上游交互。
-    private void verifyPost(HttpClient admin, HttpClient user, HttpClient raw, int port, Publication post,
-                            String secret, List<String> calls, List<OrderRequest> orders) throws Exception {
-        verifyPublication(admin, port, post);
-        String source = DRAFTS + "/" + post.receipt().get("sourceDraftId").asText();
+    // 各正文方法使用相同字段和路径，只有真实请求方法区分上游操作。
+    ObjectNode orderContent(String origin, String method) {
+        ObjectNode content = mapper.createObjectNode().put("name", "创建订单").put("method", method)
+                .put("upstreamBaseUrl", origin).put("upstreamPath", "/orders").put("upstreamAuth", "NONE");
+        content.set("inputFields", mapper.readTree("""
+                [{"location":"BODY","name":"sku","type":"STRING","required":true},
+                 {"location":"BODY","name":"quantity","type":"NUMBER","required":true}]
+                """));
+        return content;
+    }
+
+    // 复读正文版本和冻结来源，再以旧 Key 独立调用并逐字节核对单次上游交互。
+    void verifyBody(HttpClient admin, HttpClient user, HttpClient raw, int port, Publication publication,
+                    String secret, List<String> calls, List<OrderRequest> orders) throws Exception {
+        verifyPublication(admin, port, publication);
+        String source = DRAFTS + "/" + publication.receipt().get("sourceDraftId").asText();
         problem(write(admin, port, source, "PUT", "{\"revision\":1,\"name\":\"冻结后修改\"}"), 409, "DRAFT_ALREADY_PUBLISHED");
-        String api = post.receipt().get("apiId").asText();
+        String api = publication.receipt().get("apiId").asText();
         JsonNode catalog = json(get(user, port, CATALOG + api, null), 200);
-        assertThat(catalog).isEqualTo(post.catalog());
+        assertThat(catalog).isEqualTo(publication.catalog());
+        String method = catalog.get("method").asText();
         int before = calls.size();
         assertThat(raw.cookieHandler()).isEmpty();
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + catalog.get("invocationPath").asText()))
                 .timeout(Duration.ofSeconds(15)).header("Authorization", "Bearer " + secret)
-                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofByteArray(ORDER)).build();
+                .header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofByteArray(ORDER)).build();
         var response = raw.send(request, HttpResponse.BodyHandlers.ofByteArray());
         assertThat(response.statusCode()).isEqualTo(201);
         assertThat(response.body()).containsExactly(CREATED);
@@ -250,7 +269,7 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
         assertThat(response.headers().firstValue("X-API-Version")).contains("1");
         assertThat(calls.subList(before, calls.size())).containsExactly("/orders");
         OrderRequest order = orders.getLast();
-        assertThat(order.method()).isEqualTo("POST");
+        assertThat(order.method()).isEqualTo(method);
         assertThat(order.target()).isEqualTo(URI.create("/orders"));
         assertThat(order.contentType()).isEqualTo("application/json");
         assertThat(order.credentials()).isFalse();
@@ -258,67 +277,81 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
     }
 
     // 对比所有业务表和旧迁移历史的完整行摘要，调用前后也不得增加正文存储。
-    private Map<String, String> businessRows() throws Exception {
+    Map<String, String> businessRows(int baseline) throws Exception {
         Map<String, String> result = new LinkedHashMap<>();
         for (String table : List.of("platform_user", "account_role_change", "api_key", "api_draft",
                 "api_config_version", "api_working_draft", "platform_api", "bootstrap_state")) {
             result.put(table, tableFingerprint(table));
         }
-        result.put("V1-V13", tableFingerprint("(SELECT * FROM flyway_schema_history WHERE version::int <= 13)"));
+        result.put("V1-V" + baseline, tableFingerprint("(SELECT * FROM flyway_schema_history WHERE version::int <= " + baseline + ")"));
         return result;
     }
 
     // 仅在发起可能刷新访问时间的 HTTP 请求前比较原始会话。
-    private Map<String, String> sessionRows() throws Exception {
+    Map<String, String> sessionRows() throws Exception {
         return Map.of("sessions", tableFingerprint("spring_session"), "attributes", tableFingerprint("spring_session_attributes"));
     }
 
     // 第一项新约束刚建立时让真实 Flyway 迁移失败，确认旧约束和整份历史原样回滚。
-    private void verifyRollback() throws Exception {
+    void verifyRollback(int version) throws Exception {
         String constraints = """
                 (SELECT conrelid, conname, pg_get_constraintdef(oid) FROM pg_constraint
                  WHERE conrelid IN ('api_draft'::regclass, 'api_config_version'::regclass))
                 """;
         String schema = tableFingerprint(constraints);
         String history = tableFingerprint("flyway_schema_history");
+        String betweenChecks = switch (version) {
+            case 14 -> """
+                    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_draft'::regclass
+                            AND conname='ck_api_draft_method' AND contype='c')
+                    AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_config_version'::regclass
+                                    AND conname='ck_api_config_version_method')
+                    """;
+            case 15 -> """
+                    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_draft'::regclass
+                            AND conname='ck_api_draft_method' AND pg_get_constraintdef(oid) LIKE '%PUT%PATCH%')
+                    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_config_version'::regclass
+                                AND conname='ck_api_config_version_method' AND pg_get_constraintdef(oid) LIKE '%GET%POST%'
+                                AND pg_get_constraintdef(oid) NOT SIMILAR TO '%(PUT|PATCH)%')
+                    """;
+            default -> throw new IllegalArgumentException("Unexpected migration");
+        };
+        String message = "injected failure between V" + version + " method checks";
         try (var connection = database(); var statement = connection.createStatement()) {
             try {
                 statement.execute("""
-                        CREATE FUNCTION reject_partial_v14() RETURNS event_trigger LANGUAGE plpgsql AS $$
+                        CREATE FUNCTION reject_partial_methods() RETURNS event_trigger LANGUAGE plpgsql AS $$
                         BEGIN
-                            IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_draft'::regclass
-                                       AND conname='ck_api_draft_method' AND contype='c')
-                               AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_config_version'::regclass
-                                               AND conname='ck_api_config_version_method') THEN
-                                RAISE EXCEPTION 'injected failure between V14 method checks';
+                            IF %s THEN
+                                RAISE EXCEPTION '%s';
                             END IF;
                         END;
                         $$
-                        """);
-                statement.execute("CREATE EVENT TRIGGER reject_partial_v14 ON ddl_command_end "
-                        + "WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION reject_partial_v14()");
+                        """.formatted(betweenChecks, message));
+                statement.execute("CREATE EVENT TRIGGER reject_partial_methods ON ddl_command_end "
+                        + "WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION reject_partial_methods()");
                 FlywayException failure = assertThrows(FlywayException.class, () -> Flyway.configure()
                         .dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())
                         .locations("classpath:db/migration").load().migrate());
-                assertThat(failure).hasStackTraceContaining("injected failure between V14 method checks");
+                assertThat(failure).hasStackTraceContaining(message);
             } finally {
-                statement.execute("DROP EVENT TRIGGER IF EXISTS reject_partial_v14");
-                statement.execute("DROP FUNCTION IF EXISTS reject_partial_v14()");
+                statement.execute("DROP EVENT TRIGGER IF EXISTS reject_partial_methods");
+                statement.execute("DROP FUNCTION IF EXISTS reject_partial_methods()");
             }
         }
         assertThat(tableFingerprint(constraints)).isEqualTo(schema);
         assertThat(tableFingerprint("flyway_schema_history")).isEqualTo(history);
-        assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version='14'")).isZero();
+        assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version::int=" + version)).isZero();
     }
 
-    // 每次启动后都只能看到一次成功的 V14。
-    private void verifyV14() throws SQLException {
-        assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version='14'")).isOne();
-        assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version='14' AND success")).isOne();
+    // 每次启动后都只能看到一次成功的指定迁移。
+    void verifyMigration(int version) throws SQLException {
+        assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version::int=" + version)).isOne();
+        assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version::int=" + version + " AND success")).isOne();
     }
 
-    // 在独立回滚事务中验证两表允许 GET 和 POST，仅草稿允许未填方法。
-    private void verifyMethodConstraints() throws Exception {
+    // 在独立回滚事务中验证两表允许四种方法、拒绝 DELETE，仅草稿允许未填方法。
+    void verifyMethodConstraints() throws Exception {
         for (String table : List.of("api_draft", "api_config_version")) {
             try (var connection = database(); var statement = connection.createStatement()) {
                 connection.setAutoCommit(false);
@@ -326,6 +359,8 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
                 try {
                     assertThat(statement.executeUpdate(update + "'GET'")).isPositive();
                     assertThat(statement.executeUpdate(update + "'POST'")).isPositive();
+                    assertThat(statement.executeUpdate(update + "'PUT'")).isPositive();
+                    assertThat(statement.executeUpdate(update + "'PATCH'")).isPositive();
                     if (table.equals("api_draft")) {
                         assertThat(statement.executeUpdate(update + "NULL")).isPositive();
                     } else {
@@ -333,7 +368,7 @@ class ApiPostInvocationPackagedIT extends PackagedApiTestSupport {
                         assertThat(missing.getSQLState()).isEqualTo("23502");
                         connection.rollback();
                     }
-                    SQLException invalid = assertThrows(SQLException.class, () -> statement.executeUpdate(update + "'PUT'"));
+                    SQLException invalid = assertThrows(SQLException.class, () -> statement.executeUpdate(update + "'DELETE'"));
                     assertThat(invalid.getSQLState()).isEqualTo("23514");
                 } finally {
                     connection.rollback();

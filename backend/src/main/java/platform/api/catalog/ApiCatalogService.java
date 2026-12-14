@@ -65,7 +65,7 @@ class ApiCatalogService {
             String method = row.getString("method");
             String location = switch (method) {
                 case "GET" -> "QUERY";
-                case "POST" -> "BODY";
+                case "POST", "PUT", "PATCH" -> "BODY";
                 case null, default -> throw new IllegalArgumentException("Invalid method");
             };
             var names = new HashSet<String>();

@@ -42,13 +42,14 @@ class ApiInvocationController {
         if (!path.matches()) throw InvocationProblem.invalidRequest();
         requireJsonAccept(request);
         InvocationPayload payload;
-        if (request.getMethod().equals("GET")) {
+        var method = (InvocationMethod) request.getAttribute(ApiKeyHeaderFilter.METHOD_ATTRIBUTE);
+        if (!method.hasJsonBody()) {
             payload = new GetQuery(InvocationInput.decode(request.getQueryString()));
             if (request.getInputStream().read() != -1) throw InvocationProblem.invalidRequest();
         } else {
             if (request.getQueryString() != null && !request.getQueryString().isEmpty()) throw InvocationProblem.invalidRequest();
-            requirePostMedia(request);
-            payload = InvocationJson.readPost(request.getInputStream().readNBytes(InvocationJson.MAX_POST_BYTES + 1));
+            requireBodyMedia(request);
+            payload = InvocationJson.readBody(method, request.getInputStream().readNBytes(InvocationJson.MAX_BODY_BYTES + 1));
         }
         var call = admission.admit((KeyDigest) request.getAttribute(ApiKeyHeaderFilter.DIGEST_ATTRIBUTE),
                 UUID.fromString(path.group(1)), payload);
@@ -65,7 +66,7 @@ class ApiInvocationController {
     }
 
     // 只接收单个具体 JSON 媒体类型和未压缩的 UTF-8 正文。
-    private static void requirePostMedia(HttpServletRequest request) {
+    private static void requireBodyMedia(HttpServletRequest request) {
         var types = Collections.list(request.getHeaders("Content-Type"));
         var encodings = Collections.list(request.getHeaders("Content-Encoding"));
         try {

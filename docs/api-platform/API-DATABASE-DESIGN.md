@@ -265,9 +265,10 @@ V6、V8 未给方法 CHECK 显式命名。迁移在同一 Flyway 事务中，从
 
 升级时排空请求及管理事务并停旧实例，不能让只识别 GET 的 V13 程序与 POST 新数据混服。升级先验证已有 GET 及来源读取，再通过新管理客户端配置 POST；数据库升级本身不转换现有 API。客户端仅需遵循[新增契约](API-HTTP-API.md#post-配置与目录扩展计划)，不需要了解内部类或迁移 SQL。再次发布开关保持既有默认值。
 
-## V15 PUT/PATCH 方法设计（计划）
+<a id="v15-putpatch-方法设计计划"></a>
+## V15 PUT/PATCH 方法
 
-追加 `V15__allow_put_patch_api_methods.sql`，仅将 `api_draft` 的 `ck_api_draft_method`、`api_config_version` 的 `ck_api_config_version_method` 扩为 `method IN ('GET', 'POST', 'PUT', 'PATCH')`。V14 已显式命名约束，因此按已确定名称替换，不再扫描或猜测名称。V1 至 V14 原文保持不变。
+追加 [V15 迁移](../../backend/src/main/resources/db/migration/V15__allow_put_patch_api_methods.sql)，仅将 `api_draft` 的 `ck_api_draft_method`、`api_config_version` 的 `ck_api_config_version_method` 扩为 `method IN ('GET', 'POST', 'PUT', 'PATCH')`。V14 已显式命名约束，因此按已确定名称替换，不再扫描或猜测名称。V1 至 V14 原文保持不变。
 
 保持方法列原长度及草稿可空、版本不可空。无新表、列、索引或正文持久化，不更新业务行、版本、修订、指针、生命周期、会话或 Key。BODY 位置及字段规则仍由发布和存储边界检查。
 

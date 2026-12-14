@@ -43,7 +43,7 @@
 
 - 有效名称、GET 或 POST、上游原点、固定绝对路径和明确的无认证选择。
 - 明确的输入字段定义。无输入须保存空定义；有输入则每行的位置、名称、类型和必填标记齐全。
-- GET 的输入位置只能是 QUERY，POST 只能是 BODY。同位置名称不得重复。名称精确比较，区分大小写并保留空白。
+- GET 的输入位置只能是 QUERY，POST、PUT、PATCH 只能是 BODY。同位置名称不得重复。名称精确比较，区分大小写并保留空白。
 
 字段类型支持字符串、数字、布尔值、数组和对象。GET 采用已确认的[查询输入编码](INVOCATION-HTTP-API.md#查询输入)，POST 使用[JSON 正文规则](INVOCATION-HTTP-API.md#post-json-调用契约计划)。路径模板和路径字段不属于当前发布范围。
 
@@ -59,7 +59,7 @@
 
 POST 字段只描述顶层成员。对象及数组内部没有新的字段模式，示例仍只用于说明。JSON 输入规则由产品范围持有，HTTP 表达见[配置契约](API-HTTP-API.md#post-配置与目录扩展计划)，不从保存示例推断请求格式。
 
-### PUT/PATCH 扩展（计划）
+### PUT/PATCH 扩展
 
 [U-Q1](PRODUCT-SCOPE.md#putpatch-json-api-调用需求) 已确认。方法增加 PUT、PATCH，均只允许 BODY 字段，保存不完整草稿与发布完整性检查仍分开。POST、PUT、PATCH 共用根对象规则和同一输入值结构，结构同时携带已验证的方法，防止正文与方法脱节。GET 保持 QUERY 和无正文。
 

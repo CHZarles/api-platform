@@ -8,7 +8,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPatch;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.classic.methods.HttpPut;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
@@ -46,13 +48,14 @@ class UpstreamClient implements DisposableBean {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         HttpUriRequestBase request = switch (call.published().method()) {
             case GET -> new HttpGet(call.target());
-            case POST -> {
-                var post = new HttpPost(call.target());
-                post.setEntity(new ByteArrayEntity(call.body().orElseThrow().bytes(), ContentType.APPLICATION_JSON));
-                post.setHeader("Content-Type", "application/json");
-                yield post;
-            }
+            case POST -> new HttpPost(call.target());
+            case PUT -> new HttpPut(call.target());
+            case PATCH -> new HttpPatch(call.target());
         };
+        call.body().ifPresent(body -> {
+            request.setEntity(new ByteArrayEntity(body.bytes(), ContentType.APPLICATION_JSON));
+            request.setHeader("Content-Type", "application/json");
+        });
         request.setPath(call.target().getRawPath() + (call.target().getRawQuery() == null ? "" : "?" + call.target().getRawQuery()));
         request.setHeader("Accept", "application/json");
         request.setHeader("Accept-Encoding", "identity");

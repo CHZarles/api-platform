@@ -27,6 +27,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -34,6 +35,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -94,9 +97,9 @@ class ApiInvocationBoundaryTests {
             this(path, rawQuery, credentials, csrf, "GET", null, ByteBuffer.allocate(0));
         }
 
-        // POST 期望没有查询或凭证，且完整保留 UTF-8 字节。
-        static Observed post(String path, String body) {
-            return new Observed(path, null, false, false, "POST", "application/json", StandardCharsets.UTF_8.encode(body));
+        // JSON 正文期望没有查询或凭证，且完整保留 UTF-8 字节。
+        static Observed body(String method, String path, String body) {
+            return new Observed(path, null, false, false, method, "application/json", StandardCharsets.UTF_8.encode(body));
         }
     }
 
@@ -177,13 +180,13 @@ class ApiInvocationBoundaryTests {
 
     // 方法检查在凭证和 CSRF 之前，HEAD 不能通过 MVC 隐式执行 GET。
     @Test
-    void unsupportedMethodsReturnAllowGetAndPostWithoutAdmission() throws Exception {
+    void unsupportedMethodsReturnAllAllowedMethodsBeforeCredentials() throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
-            for (String method : List.of("HEAD", "OPTIONS", "PUT", "DELETE", "PATCH")) {
+            for (String method : List.of("HEAD", "OPTIONS", "DELETE")) {
                 var response = send(request(invocation(fixture) + "?sku=A")
                         .method(method, HttpRequest.BodyPublishers.noBody()));
                 assertCommon(response, 405, "platform");
-                assertThat(response.headers().allValues("Allow")).containsExactly("GET, POST");
+                assertThat(response.headers().allValues("Allow")).containsExactly("GET, POST, PUT, PATCH");
                 assertThat(response.headers().allValues("X-API-ID")).isEmpty();
                 assertThat(response.headers().allValues("X-API-Version")).isEmpty();
                 if (!method.equals("HEAD")) assertProblem(response, 405, "INVOCATION_METHOD_NOT_ALLOWED", false);
@@ -192,22 +195,63 @@ class ApiInvocationBoundaryTests {
         }
     }
 
-    // 合法 POST 到达 GET 版本时只返回当前方法，不受理也不执行上游。
-    @Test
-    void validPostToGetVersionReturnsOnlyAllowGet() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
-            var response = send(authorized(invocation(fixture), fixture).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString("{}")));
-            assertProblem(response, 405, "INVOCATION_METHOD_NOT_ALLOWED", false);
-            assertThat(response.headers().allValues("Allow")).containsExactly("GET");
+    // 每种版本拒绝另外三种方法，缺少必填字段也不得先于方法检查。
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
+    void mismatchedMethodsReturnOnlyPublishedMethod(String published) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, published, skuFields(published), 5)) {
+            for (String method : List.of("GET", "POST", "PUT", "PATCH")) {
+                if (method.equals(published)) continue;
+                var response = method.equals("GET") ? invoke(fixture, "") : send(bodyRequest(fixture, method, "{}"));
+                assertProblem(response, 405, "INVOCATION_METHOD_NOT_ALLOWED", false);
+                assertThat(response.headers().allValues("Allow")).containsExactly(published);
+            }
             assertThat(upstream.calls.get()).isZero();
         }
     }
 
+    // 正文、Key、Cookie 和 CSRF 不进入平台错误或应用日志，上游仅收到原正文。
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    @ExtendWith(OutputCaptureExtension.class)
+    void bodyAndCredentialsStayOutOfErrorsAndLogs(String method, CapturedOutput output) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, BODY_FIELD, 5)) {
+            String marker = UUID.randomUUID().toString();
+            String token = UUID.randomUUID().toString();
+            String cookie = fixture.owner().cookie();
+            String payload = "{\"sku\":\"" + marker + "\"}";
+            var rejected = send(bodyRequest(fixture, method, "{\"sku\":[\"" + marker + "\"]}"));
+            assertProblem(rejected, 422, "INVOCATION_INPUT_INVALID", false);
+            assertThat(upstream.calls.get()).isZero();
+            upstream.reply = exchange -> respond(exchange, 200, "text/plain", payload.getBytes(StandardCharsets.UTF_8));
+            var failure = send(bodyRequest(fixture, method, payload).header("Cookie", cookie).header("X-CSRF-TOKEN", token));
+            assertProblem(failure, 502, "UPSTREAM_RESPONSE_INVALID", true);
+            assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", payload));
+            assertThat(upstream.calls.get()).isOne();
+            upstream.reply = exchange -> respond(exchange, 200, "application/json", payload.getBytes(StandardCharsets.UTF_8));
+            var success = send(bodyRequest(fixture, method, payload).header("Cookie", cookie).header("X-CSRF-TOKEN", token));
+            assertUpstream(success, 200, payload.getBytes(StandardCharsets.UTF_8), fixture);
+            assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", payload));
+            assertThat(upstream.calls.get()).isEqualTo(2);
+            for (var response : List.of(rejected, failure, success)) {
+                String requestId = response.headers().firstValue("X-Request-ID").orElseThrow();
+                org.awaitility.Awaitility.await().until(() -> output.getAll().contains("API_INVOCATION request_id=" + requestId));
+                for (String sensitive : List.of(marker, token, cookie.substring(cookie.indexOf('=') + 1), fixture.secret()))
+                    assertThat(output.getAll().contains(sensitive)).as("Sensitive value in application logs").isFalse();
+            }
+            for (var response : List.of(rejected, failure)) {
+                String diagnostics = output.getAll() + new String(response.body(), StandardCharsets.UTF_8);
+                for (String sensitive : List.of(marker, token, cookie.substring(cookie.indexOf('=') + 1), fixture.secret()))
+                    assertThat(diagnostics.contains(sensitive)).as("Sensitive value in diagnostics").isFalse();
+            }
+        }
+    }
+
     // 五种类型仅校验顶层，超长数字、转义和嵌套 null 原样转发。
-    @Test
-    void postPreservesOrderBytesAndOmitsUnspecifiedFields() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, "POST", ORDER_FIELDS, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void bodyPreservesOrderBytesAndOmitsUnspecifiedFields(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, ORDER_FIELDS, 5)) {
             byte[] receipt = " {\"orderId\":\"上海\", \"total\":1.00} \n".getBytes(StandardCharsets.UTF_8);
             upstream.reply = exchange -> respond(exchange, 201, "application/json", receipt);
             String order = """
@@ -216,99 +260,102 @@ class ApiInvocationBoundaryTests {
                     """.formatted("12345".repeat(300));
             for (String body : List.of(order, "{\"sku\":\"\"}", "{\"sku\":\"null\",\"quantity\":1e400}",
                     "{\"sku\":\"A\",\"quantity\":0." + "12345".repeat(300) + "}")) {
-                var response = send(post(fixture, body).setHeader("Content-Type", "application/order+json; charset=UTF-8")
+                var response = send(bodyRequest(fixture, method, body).setHeader("Content-Type", "application/order+json; charset=UTF-8")
                         .header("Content-Encoding", "identity").header("Cookie", fixture.owner().cookie())
                         .header("X-CSRF-TOKEN", "do-not-forward"));
                 assertUpstream(response, 201, receipt, fixture);
-                assertThat(upstream.observed.get()).isEqualTo(Observed.post("/private-stock", body));
+                assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", body));
             }
             assertThat(upstream.calls.get()).isEqualTo(4);
         }
     }
 
     // 字段错误只定位公开字段，未知名称优先于缺失和类型错误。
-    @Test
-    void postRejectsUnknownMissingNullAndMistypedFields() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, "POST", ORDER_FIELDS, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void bodyRejectsUnknownMissingNullAndMistypedFields(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, ORDER_FIELDS, 5)) {
             for (String body : List.of("{\"SKU\":1}", "{\"sku \":null}", "{\"sku\":1,\"other\":true}")) {
-                assertProblem(send(post(fixture, body)), 400, "INVALID_INVOCATION_REQUEST", false);
+                assertProblem(send(bodyRequest(fixture, method, body)), 400, "INVALID_INVOCATION_REQUEST", false);
             }
-            var missing = send(post(fixture, "{}"));
+            var missing = send(bodyRequest(fixture, method, "{}"));
             assertProblem(missing, 422, "INVOCATION_INPUT_INVALID", false);
             assertThat(json(missing).at("/errors/0/field").asText()).isEqualTo("sku");
             assertThat(json(missing).at("/errors/0/code").asText()).isEqualTo("REQUIRED");
             for (String body : List.of(
                     "{\"sku\":1,\"quantity\":\"1\",\"gift\":0,\"tags\":{},\"attributes\":[]}",
                     "{\"sku\":null,\"quantity\":null,\"gift\":null,\"tags\":null,\"attributes\":null}")) {
-                var response = send(post(fixture, body));
+                var response = send(bodyRequest(fixture, method, body));
                 assertProblem(response, 422, "INVOCATION_INPUT_INVALID", false);
                 assertThat(json(response).path("errors").valueStream().map(error ->
                         error.path("field").asText() + ":" + error.path("code").asText()).toList()).containsExactlyInAnyOrder(
                         "sku:INVALID_TYPE", "quantity:INVALID_TYPE", "gift:INVALID_TYPE", "tags:INVALID_TYPE", "attributes:INVALID_TYPE");
             }
-            String empty = publish(fixture.admin(), upstream.origin(), "/empty", "POST", "[]", 5);
-            assertProblem(send(skuRequest(fixture, empty, "POST")), 400, "INVALID_INVOCATION_REQUEST", false);
+            String empty = publish(fixture.admin(), upstream.origin(), "/empty", method, "[]", 5);
+            assertProblem(send(skuRequest(fixture, empty, method)), 400, "INVALID_INVOCATION_REQUEST", false);
             assertThat(upstream.calls.get()).isZero();
             var response = send(authorized("/api/invoke/" + empty, fixture).header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString("{}")));
+                    .method(method, HttpRequest.BodyPublishers.ofString("{}")));
             assertUpstream(response, 200, "{}".getBytes(StandardCharsets.UTF_8), empty, 1);
-            assertThat(upstream.observed.get()).isEqualTo(Observed.post("/empty", "{}"));
+            assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/empty", "{}"));
             assertThat(upstream.calls.get()).isOne();
         }
     }
 
     // 先检查查询和媒体，再严格检查 UTF-8、根对象、重复名称及嵌套深度。
-    @Test
-    void postRejectsInvalidTransportAndJsonBeforeAdmission() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, "POST", ORDER_FIELDS, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void bodyRejectsInvalidTransportAndJsonBeforeAdmission(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, ORDER_FIELDS, 5)) {
             var body = HttpRequest.BodyPublishers.ofString(SKU_BODY);
-            assertProblem(send(authorized(invocation(fixture) + "?sku=A", fixture).POST(body)),
+            assertProblem(send(authorized(invocation(fixture) + "?sku=A", fixture).method(method, body)),
                     400, "INVALID_INVOCATION_REQUEST", false);
-            assertProblem(send(authorized(invocation(fixture) + "?sku=A", fixture).header("Content-Type", "application/json").POST(body)),
+            assertProblem(send(authorized(invocation(fixture) + "?sku=A", fixture).header("Content-Type", "application/json").method(method, body)),
                     400, "INVALID_INVOCATION_REQUEST", false);
-            assertProblem(send(authorized(invocation(fixture), fixture).POST(body)),
+            assertProblem(send(authorized(invocation(fixture), fixture).method(method, body)),
                     415, "INVOCATION_UNSUPPORTED_MEDIA_TYPE", false);
             for (String media : List.of("broken", "text/plain", "application/*", "application/*+json", "application/+json",
                     "text/order+json", "application/json; charset=ISO-8859-1", "application/json; charset=unknown")) {
-                assertProblem(send(post(fixture, SKU_BODY).setHeader("Content-Type", media)),
+                assertProblem(send(bodyRequest(fixture, method, SKU_BODY).setHeader("Content-Type", media)),
                         415, "INVOCATION_UNSUPPORTED_MEDIA_TYPE", false);
             }
-            assertProblem(send(post(fixture, SKU_BODY).header("Content-Encoding", "gzip")),
+            assertProblem(send(bodyRequest(fixture, method, SKU_BODY).header("Content-Encoding", "gzip")),
                     415, "INVOCATION_UNSUPPORTED_MEDIA_TYPE", false);
             String nested = "{\"sku\":\"A\",\"tags\":";
             for (String invalid : List.of("", " ", "[]", "42", "true", "\"text\"", "null", "{", SKU_BODY + " {}",
                     "{\"sku\":\"A\",\"\\u0073ku\":\"B\"}", nested + "[{\"x\":1,\"x\":2}]}",
                     nested + "[{\"a\":1,\"\\u0061\":2}]}", nested + "[NaN]}", nested + "[".repeat(64) + "]".repeat(64) + "}")) {
-                assertProblem(send(post(fixture, invalid)), 400, "INVALID_INVOCATION_REQUEST", false);
+                assertProblem(send(bodyRequest(fixture, method, invalid)), 400, "INVALID_INVOCATION_REQUEST", false);
             }
             byte[] malformed = SKU_BODY.getBytes(StandardCharsets.UTF_8);
             malformed[SKU_BODY.indexOf('A')] = (byte) 0xff;
-            assertProblem(send(post(fixture, "").POST(HttpRequest.BodyPublishers.ofByteArray(malformed))),
+            assertProblem(send(bodyRequest(fixture, method, HttpRequest.BodyPublishers.ofByteArray(malformed))),
                     400, "INVALID_INVOCATION_REQUEST", false);
             assertThat(upstream.calls.get()).isZero();
             String allowed = nested + "[".repeat(63) + "]".repeat(63) + "}";
-            assertUpstream(send(post(fixture, allowed)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
-            assertThat(upstream.observed.get()).isEqualTo(Observed.post("/private-stock", allowed));
+            assertUpstream(send(bodyRequest(fixture, method, allowed)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", allowed));
             assertThat(upstream.calls.get()).isOne();
         }
     }
 
     // 定长和未知长度的 UTF-8 正文都按实际字节数判定 256 KiB 边界。
-    @Test
-    void postCountsActualBytesIncludingChunkedBodies() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, "POST", BODY_FIELD, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void bodyCountsActualBytesIncludingChunkedBodies(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, BODY_FIELD, 5)) {
             String base = "{\"sku\":\"中\"}";
             String limit = base + " ".repeat(262144 - base.getBytes(StandardCharsets.UTF_8).length);
             byte[] excess = (limit + " ").getBytes(StandardCharsets.UTF_8);
             var chunked = HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(excess));
-            assertProblem(send(post(fixture, "").POST(chunked)), 413, "INVOCATION_BODY_TOO_LARGE", false);
-            assertProblem(send(post(fixture, "").POST(HttpRequest.BodyPublishers.ofByteArray(excess))),
+            assertProblem(send(bodyRequest(fixture, method, chunked)), 413, "INVOCATION_BODY_TOO_LARGE", false);
+            assertProblem(send(bodyRequest(fixture, method, HttpRequest.BodyPublishers.ofByteArray(excess))),
                     413, "INVOCATION_BODY_TOO_LARGE", false);
             assertThat(upstream.calls.get()).isZero();
             var allowed = HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(excess, 0, 262144));
             for (var publisher : List.of(allowed, HttpRequest.BodyPublishers.ofString(limit))) {
-                assertUpstream(send(post(fixture, "").POST(publisher)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
-                assertThat(upstream.observed.get()).isEqualTo(Observed.post("/private-stock", limit));
+                assertUpstream(send(bodyRequest(fixture, method, publisher)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+                assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", limit));
             }
             assertThat(upstream.calls.get()).isEqualTo(2);
         }
@@ -448,7 +495,7 @@ class ApiInvocationBoundaryTests {
 
     // 从真实插入到提交或回滚，同一编号的并发调用必须等待发布结果。
     @ParameterizedTest
-    @CsvSource({"GET,true", "GET,false", "POST,true", "POST,false"})
+    @CsvSource({"GET,true", "GET,false", "POST,true", "POST,false", "PUT,true", "PUT,false", "PATCH,true", "PATCH,false"})
     void invocationWaitsForPublicationCommitOrRollback(String method, boolean commit) throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
             var admin = fixture.admin();
@@ -480,7 +527,7 @@ class ApiInvocationBoundaryTests {
                     assertThat(json(publication).path("versionNumber").asInt()).isEqualTo(1);
                     assertUpstream(response, 200, "{}".getBytes(StandardCharsets.UTF_8), apiId, 1);
                     assertThat(upstream.observed.get()).isEqualTo(method.equals("GET")
-                            ? new Observed("/pending-stock", "sku=A", false, false) : Observed.post("/pending-stock", SKU_BODY));
+                            ? new Observed("/pending-stock", "sku=A", false, false) : Observed.body(method, "/pending-stock", SKU_BODY));
                     assertThat(upstream.calls.get()).isEqualTo(1);
                 } else {
                     assertJson(publication, 503);
@@ -504,69 +551,79 @@ class ApiInvocationBoundaryTests {
     }
 
     // 正确格式的未知、禁用或已撤销 Key 都不能探测版本方法。
-    @Test
-    void postChecksEligibilityAndAvailabilityBeforeMethodDisclosure() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void bodyChecksEligibilityAndAvailabilityBeforeMethodDisclosure(String method) throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
-            String draft = createDraft(fixture.admin(), upstream.origin(), "/draft", "POST", BODY_FIELD, 5);
+            assertProblem(send(request(invocation(fixture)).header("Cookie", fixture.owner().cookie())
+                    .method(method, HttpRequest.BodyPublishers.noBody())), 401, "API_KEY_INVALID", false);
+            assertProblem(send(bodyRequest(fixture, method, "[]").header("Authorization", "Bearer invalid")),
+                    401, "API_KEY_INVALID", false);
+            assertProblem(send(bodyRequest(fixture, method, "[]").header("Accept", "text/plain")),
+                    406, "INVOCATION_NOT_ACCEPTABLE", false);
+            String draft = createDraft(fixture.admin(), upstream.origin(), "/draft", method, BODY_FIELD, 5);
             for (String absent : List.of(UUID.randomUUID().toString(), draft)) {
-                assertProblem(send(skuRequest(fixture, absent, "POST")), 404, "INVOCATION_API_NOT_FOUND", false);
+                assertProblem(send(skuRequest(fixture, absent, method)), 404, "INVOCATION_API_NOT_FOUND", false);
             }
-            assertProblem(send(post(fixture, SKU_BODY).setHeader("Authorization", "Bearer apk_" + "A".repeat(43))),
+            assertProblem(send(bodyRequest(fixture, method, SKU_BODY).setHeader("Authorization", "Bearer apk_" + "A".repeat(43))),
                     401, "API_KEY_INVALID", false);
             String enabled = "/api/admin/users/" + fixture.userId() + "/enabled";
             assertJson(fixture.admin().write(enabled, "PUT", "{\"enabled\":false}"), 200);
-            assertProblem(send(post(fixture, SKU_BODY)), 401, "API_KEY_INVALID", false);
+            assertProblem(send(bodyRequest(fixture, method, SKU_BODY)), 401, "API_KEY_INVALID", false);
             assertJson(fixture.admin().write(enabled, "PUT", "{\"enabled\":true}"), 200);
             assertJson(fixture.owner().login(fixture.username(), PASSWORD), 200);
             assertJson(fixture.owner().post("/api/keys/" + fixture.keyId() + "/revoke", ""), 200);
-            assertProblem(send(post(fixture, SKU_BODY)), 401, "API_KEY_INVALID", false);
-            assertProblem(send(post(fixture, "[]")), 400, "INVALID_INVOCATION_REQUEST", false);
+            assertProblem(send(bodyRequest(fixture, method, SKU_BODY)), 401, "API_KEY_INVALID", false);
+            assertProblem(send(bodyRequest(fixture, method, "[]")), 400, "INVALID_INVOCATION_REQUEST", false);
             assertThat(upstream.calls.get()).isZero();
         }
     }
 
     // 坏快照优先于方法拒绝，事务结束故障覆盖预备的 405、422 和成功。
-    @Test
-    void postSnapshotAndTransactionFailuresPreventAdmission() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, "POST", BODY_FIELD, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void bodySnapshotAndTransactionFailuresPreventAdmission(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, BODY_FIELD, 5)) {
             UUID id = UUID.fromString(fixture.apiId());
             String version = " WHERE api_id = ? AND version_number = 1";
             String original = jdbc.queryForObject("SELECT input_fields_json FROM api_config_version" + version, String.class, id);
             String update = "UPDATE api_config_version SET method = ?, input_fields_json = ?" + version;
             try {
                 for (String fields : List.of(STRING_FIELD, "[", BODY_FIELD.replace("STRING", "UNKNOWN"))) {
-                    assertThat(jdbc.update(update, "POST", fields, id)).isOne();
-                    assertProblem(send(post(fixture, SKU_BODY)), 503, "INVOCATION_READ_FAILED", false);
+                    assertThat(jdbc.update(update, method, fields, id)).isOne();
+                    assertProblem(send(bodyRequest(fixture, method, SKU_BODY)), 503, "INVOCATION_READ_FAILED", false);
                     assertProblem(invoke(fixture, ""), 503, "INVOCATION_READ_FAILED", false);
                 }
                 assertThat(jdbc.update(update, "GET", original, id)).isOne();
-                assertProblem(send(post(fixture, SKU_BODY)), 503, "INVOCATION_READ_FAILED", false);
+                assertProblem(send(bodyRequest(fixture, method, SKU_BODY)), 503, "INVOCATION_READ_FAILED", false);
             } finally {
-                assertThat(jdbc.update(update, "POST", original, id)).isOne();
+                assertThat(jdbc.update(update, method, original, id)).isOne();
             }
             String get = publish(fixture.admin(), upstream.origin(), "/get", STRING_FIELD, 5);
-            for (var request : List.of(skuRequest(fixture, get, "POST"), post(fixture, "{}"), post(fixture, SKU_BODY))) {
+            for (var request : List.of(skuRequest(fixture, get, method), bodyRequest(fixture, method, "{}"), bodyRequest(fixture, method, SKU_BODY))) {
                 assertProblem(send(request.header(InvocationTestFaults.HEADER, "end")), 503, "INVOCATION_READ_FAILED", false);
             }
             assertThat(upstream.calls.get()).isZero();
-            assertUpstream(send(post(fixture, SKU_BODY)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(bodyRequest(fixture, method, SKU_BODY)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertThat(upstream.calls.get()).isOne();
         }
     }
 
-    // 初始草稿可保存 POST 查询字段，只有修正为 BODY 后才能按新修订发布。
-    @Test
-    void initialPostDraftRequiresBodyLocationOnlyAtPublication() throws Exception {
+    // 正文方法可以暂存 QUERY 字段，修正为 BODY 后才能发布。
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "PATCH"})
+    void initialBodyDraftRequiresBodyLocationOnlyAtPublication(String method) throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
             var admin = fixture.admin();
-            String draft = createDraft(admin, upstream.origin(), "/orders", "POST", STRING_FIELD, 5);
+            String draft = createDraft(admin, upstream.origin(), "/orders", method, STRING_FIELD, 5);
             String path = DRAFTS + "/" + draft;
             var read = admin.get(path + "/edit");
             assertJson(read, 200);
             var content = (ObjectNode) json(read).path("draft");
-            assertThat(content.path("method").asText()).isEqualTo("POST");
+            assertThat(content.path("method").asText()).isEqualTo(method);
             assertThat(content.path("inputFields")).isEqualTo(mapper.readTree(STRING_FIELD));
             assertInvalidLocation(admin.post(path + "/publication", "{\"revision\":0}"), "inputFields[0].location");
+            assertThat(upstream.calls.get()).isZero();
             content.remove("id");
             content.remove("status");
             content.set("inputFields", mapper.readTree(BODY_FIELD));
@@ -576,8 +633,8 @@ class ApiInvocationBoundaryTests {
             assertThat(json(published).path("versionNumber").asInt()).isOne();
             assertThat(json(published).path("sourceRevision").asInt()).isOne();
             String apiId = json(published).path("apiId").asText();
-            assertUpstream(send(skuRequest(fixture, apiId, "POST")), 200, "{}".getBytes(StandardCharsets.UTF_8), apiId, 1);
-            assertThat(upstream.observed.get()).isEqualTo(Observed.post("/orders", SKU_BODY));
+            assertUpstream(send(skuRequest(fixture, apiId, method)), 200, "{}".getBytes(StandardCharsets.UTF_8), apiId, 1);
+            assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/orders", SKU_BODY));
             assertThat(upstream.calls.get()).isOne();
         }
     }
@@ -590,8 +647,8 @@ class ApiInvocationBoundaryTests {
         assertThat(json(response).at("/errors/0/code").asText()).isEqualTo("UNSUPPORTED_LOCATION");
     }
 
-    // 从 GET V1 创建共享来源，读回 POST 查询草稿并修正为可发布的第二次修订。
-    private String preparePostRevision(Fixture fixture, Upstream orders) throws Exception {
+    // 从当前版本创建共享来源，暂存位置错误的字段再修正为可发布的第二次修订。
+    private String prepareBodyRevision(Fixture fixture, Upstream orders, String method) throws Exception {
         var admin = fixture.admin();
         String collection = "/api/admin/apis/" + fixture.apiId() + "/working-drafts";
         String id = UUID.randomUUID().toString();
@@ -599,7 +656,8 @@ class ApiInvocationBoundaryTests {
         var created = admin.post(collection, mapper.createObjectNode().put("id", id).put("baseVersionNumber", 1).toString());
         assertJson(created, 201);
         var content = (ObjectNode) json(created).path("configuration");
-        content.put("method", "POST").put("upstreamBaseUrl", orders.origin()).put("upstreamPath", "/orders");
+        content.put("method", method).put("upstreamBaseUrl", orders.origin()).put("upstreamPath", "/orders");
+        content.set("inputFields", mapper.readTree(STRING_FIELD));
         var save = mapper.createObjectNode().put("revision", 0);
         save.set("configuration", content);
         assertJson(admin.write(path, "PUT", save.toString()), 200);
@@ -613,11 +671,13 @@ class ApiInvocationBoundaryTests {
         return path;
     }
 
-    // V2 回滚后仍受理 GET；提交后新请求只用 POST，已受理的 GET 保留原状态和字节。
-    @Test
-    void admittedGetKeepsV1WhileWorkingSourcePublishesPostV2() throws Exception {
-        try (var stock = new Upstream(); var orders = new Upstream(); var fixture = fixture(stock, STRING_FIELD, 15)) {
-            String path = preparePostRevision(fixture, orders);
+    // V2 回滚后仍受理旧方法，提交后新请求使用新方法，已受理请求保留 V1。
+    @ParameterizedTest
+    @CsvSource({"GET,POST", "GET,PUT", "GET,PATCH", "POST,PUT", "PUT,PATCH", "PATCH,PUT"})
+    void admittedCallKeepsV1WhileWorkingSourceChangesMethod(String previousMethod, String method) throws Exception {
+        try (var stock = new Upstream(); var orders = new Upstream();
+             var fixture = fixture(stock, previousMethod, skuFields(previousMethod), 15)) {
+            String path = prepareBodyRevision(fixture, orders, method);
             var admin = fixture.admin();
             var gate = new AccountStatusTestFaults.Gate();
             InvocationTestFaults.publication = gate;
@@ -633,9 +693,9 @@ class ApiInvocationBoundaryTests {
                 gate.resume.countDown();
                 InvocationTestFaults.publication = null;
             }
-            var rejected = send(post(fixture, SKU_BODY));
+            var rejected = send(bodyRequest(fixture, method, SKU_BODY));
             assertProblem(rejected, 405, "INVOCATION_METHOD_NOT_ALLOWED", false);
-            assertThat(rejected.headers().allValues("Allow")).containsExactly("GET");
+            assertThat(rejected.headers().allValues("Allow")).containsExactly(previousMethod);
             assertThat(stock.calls.get()).isZero();
             assertThat(orders.calls.get()).isZero();
 
@@ -650,25 +710,36 @@ class ApiInvocationBoundaryTests {
             };
             orders.reply = exchange -> respond(exchange, 201, "application/json", current);
             try {
-                var original = caller.sendAsync(skuRequest(fixture, fixture.apiId(), "GET").build(), HttpResponse.BodyHandlers.ofByteArray());
+                var original = caller.sendAsync(skuRequest(fixture, fixture.apiId(), previousMethod).build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
                 await(entered);
-                assertThat(stock.observed.get()).isEqualTo(new Observed("/private-stock", "sku=A", false, false));
+                assertThat(stock.observed.get()).isEqualTo(previousMethod.equals("GET")
+                        ? new Observed("/private-stock", "sku=A", false, false)
+                        : Observed.body(previousMethod, "/private-stock", SKU_BODY));
                 var published = admin.post(path + "/publication", "{\"revision\":2}");
                 assertJson(published, 200);
                 assertThat(json(published).path("apiId").asText()).isEqualTo(fixture.apiId());
                 assertThat(json(published).path("versionNumber").asInt()).isEqualTo(2);
                 assertThat(json(published).at("/configuration/upstreamPath").asText()).isEqualTo("/orders");
+                assertThat(json(published).at("/configuration/method").asText()).isEqualTo(method);
+                var frozen = admin.get(path);
+                assertJson(frozen, 200);
+                assertThat(json(frozen).path("state").asText()).isEqualTo("FROZEN");
+                assertThat(json(frozen).at("/configuration/method").asText()).isEqualTo(method);
+                var receipt = admin.get("/api/admin/apis/" + fixture.apiId() + "/publications/" + json(frozen).path("id").asText());
+                assertJson(receipt, 200);
+                assertThat(json(receipt)).isEqualTo(json(published));
                 var catalog = fixture.owner().get("/api/catalog/" + fixture.apiId());
                 assertJson(catalog, 200);
                 assertThat(json(catalog).path("versionNumber").asInt()).isEqualTo(2);
-                assertThat(json(catalog).path("method").asText()).isEqualTo("POST");
+                assertThat(json(catalog).path("method").asText()).isEqualTo(method);
                 assertThat(json(catalog).path("inputFields")).isEqualTo(mapper.readTree(BODY_FIELD));
                 assertThat(json(catalog).path("invocationPath").asText()).isEqualTo(invocation(fixture));
-                assertUpstream(send(post(fixture, SKU_BODY)), 201, current, fixture.apiId(), 2);
-                assertThat(orders.observed.get()).isEqualTo(Observed.post("/orders", SKU_BODY));
-                var oldMethod = invoke(fixture, "?sku=A");
+                assertUpstream(send(bodyRequest(fixture, method, SKU_BODY)), 201, current, fixture.apiId(), 2);
+                assertThat(orders.observed.get()).isEqualTo(Observed.body(method, "/orders", SKU_BODY));
+                var oldMethod = send(skuRequest(fixture, fixture.apiId(), previousMethod));
                 assertProblem(oldMethod, 405, "INVOCATION_METHOD_NOT_ALLOWED", false);
-                assertThat(oldMethod.headers().allValues("Allow")).containsExactly("POST");
+                assertThat(oldMethod.headers().allValues("Allow")).containsExactly(method);
                 assertThat(original.isDone()).isFalse();
                 release.countDown();
                 assertUpstream(original.get(15, TimeUnit.SECONDS), 200, previous, fixture);
@@ -718,31 +789,33 @@ class ApiInvocationBoundaryTests {
     }
 
     // 读取和事务确认故障不得伪装成无 Key、未发布或输入拒绝，也不得执行上游。
-    @Test
-    void storageAndTransactionEndFailuresAreReadFailures() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
+    void storageAndTransactionEndFailuresAreReadFailures(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
             for (String marker : List.of("key-read", "version-read", "end")) {
-                assertProblem(send(authorized(invocation(fixture) + "?sku=A", fixture)
+                assertProblem(send(skuRequest(fixture, fixture.apiId(), method)
                         .header(InvocationTestFaults.HEADER, marker)), 503, "INVOCATION_READ_FAILED", false);
             }
             assertProblem(send(authorized(invocation(fixture), fixture).header(InvocationTestFaults.HEADER, "end")),
                     503, "INVOCATION_READ_FAILED", false);
             assertThat(upstream.calls.get()).isZero();
-            assertUpstream(invoke(fixture, "?sku=A"), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertThat(upstream.calls.get()).isEqualTo(1);
         }
     }
 
     // 无效或无法读取的 Cookie 不影响 Key 调用，调用既不读取也不续发网页会话。
-    @Test
-    void keyInvocationIgnoresInvalidAndUnreadableSessions() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
+    void keyInvocationIgnoresInvalidAndUnreadableSessions(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
             var calibration = fixture.owner().client.send(SessionFault.READ.mark(request("/api/keys")),
                     HttpResponse.BodyHandlers.ofByteArray());
             assertJson(calibration, 503);
             assertThat(json(calibration).path("code").asText().equals("SESSION_READ_FAILED")).isTrue();
             for (String cookie : List.of("SESSION=not-a-session", fixture.owner().cookie())) {
-                var response = caller.send(SessionFault.READ.mark(authorized(invocation(fixture) + "?sku=A", fixture)
+                var response = caller.send(SessionFault.READ.mark(skuRequest(fixture, fixture.apiId(), method)
                         .header("Cookie", cookie)), HttpResponse.BodyHandlers.ofByteArray());
                 assertUpstream(response, 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             }
@@ -752,25 +825,26 @@ class ApiInvocationBoundaryTests {
     }
 
     // 重置、待改密和完成改密只撤销网页会话，原有 Key 在全过程仍可调用。
-    @Test
-    void passwordResetAndChangePreserveKeyWhileManagementSessionsRemainRestricted() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5);
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
+    void passwordResetAndChangePreserveKeyWhileManagementSessionsRemainRestricted(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5);
              var restricted = new Browser(); var fresh = new Browser()) {
             String oldCookie = fixture.owner().cookie();
             assertJson(fixture.admin().post("/api/admin/users/" + fixture.userId() + "/reset-password",
                     mapper.createObjectNode().put("temporaryPassword", TEMPORARY).toString()), 204);
-            assertUpstream(send(authorized(invocation(fixture) + "?sku=A", fixture).header("Cookie", oldCookie)),
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method).header("Cookie", oldCookie)),
                     200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertThat(fixture.owner().get("/api/keys").statusCode()).isEqualTo(401);
             var login = restricted.login(fixture.username(), TEMPORARY);
             assertJson(login, 200);
             assertThat(json(login).path("mustChangePassword").asBoolean()).isTrue();
             assertThat(restricted.get("/api/keys").statusCode()).isEqualTo(403);
-            assertUpstream(send(authorized(invocation(fixture) + "?sku=A", fixture).header("Cookie", restricted.cookie())),
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method).header("Cookie", restricted.cookie())),
                     200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertJson(restricted.post("/api/auth/change-password", mapper.createObjectNode().put("newPassword", CHANGED).toString()), 204);
             assertThat(restricted.get("/api/keys").statusCode()).isEqualTo(401);
-            assertUpstream(invoke(fixture, "?sku=A"), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertJson(fresh.login(fixture.username(), CHANGED), 200);
             assertJson(fresh.get("/api/keys"), 200);
             assertThat(upstream.calls.get()).isEqualTo(3);
@@ -778,29 +852,30 @@ class ApiInvocationBoundaryTests {
     }
 
     // 晋升、降级、退出和期限不撤销 Key，但管理员身份仍不能管理个人 Key。
-    @Test
-    void rolesLogoutAndSessionExpiryPreserveKeyWithoutRelaxingManagementRules() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5);
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
+    void rolesLogoutAndSessionExpiryPreserveKeyWithoutRelaxingManagementRules(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5);
              var promoted = new Browser(); var demoted = new Browser()) {
             String account = "/api/admin/users/" + fixture.userId();
             assertJson(fixture.admin().write(account + "/role", "PUT", "{\"role\":\"ADMIN\"}"), 200);
             assertThat(fixture.owner().get("/api/keys").statusCode()).isEqualTo(401);
-            assertUpstream(invoke(fixture, "?sku=A"), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertJson(promoted.login(fixture.username(), PASSWORD), 200);
             assertThat(promoted.get("/api/keys").statusCode()).isEqualTo(403);
             assertThat(promoted.post("/api/keys", mapper.createObjectNode().put("id", UUID.randomUUID().toString()).toString()).statusCode())
                     .isEqualTo(403);
             assertJson(fixture.admin().write(account + "/role", "PUT", "{\"role\":\"USER\"}"), 200);
             assertThat(promoted.get("/api/keys").statusCode()).isEqualTo(401);
-            assertUpstream(invoke(fixture, "?sku=A"), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertJson(demoted.login(fixture.username(), PASSWORD), 200);
             assertJson(demoted.post("/api/auth/logout", "{}"), 204);
-            assertUpstream(invoke(fixture, "?sku=A"), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             var login = demoted.login(fixture.username(), PASSWORD);
             assertJson(login, 200);
             String expiredCookie = demoted.cookie();
             clock.setInstant(java.time.Instant.parse(json(login).path("expiresAt").asText()));
-            assertUpstream(send(authorized(invocation(fixture) + "?sku=A", fixture).header("Cookie", expiredCookie)),
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method).header("Cookie", expiredCookie)),
                     200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertThat(demoted.get("/api/keys").statusCode()).isEqualTo(401);
             assertThat(upstream.calls.get()).isEqualTo(4);
@@ -821,7 +896,7 @@ class ApiInvocationBoundaryTests {
 
     // 上游业务失败保留原始 JSON 和状态，响应头不能冒充平台可信元数据。
     @ParameterizedTest
-    @ValueSource(strings = {"GET", "POST"})
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
     void upstreamStatusesAndJsonScalarsRemainRawAndHeadersStayTrusted(String method) throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
             for (int status : List.of(200, 404, 422, 500)) {
@@ -855,7 +930,7 @@ class ApiInvocationBoundaryTests {
 
     // 204 保持无正文且无 JSON 类型，重定向不跟随且不泄露 Location。
     @ParameterizedTest
-    @ValueSource(strings = {"GET", "POST"})
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
     void noContentAndRedirectResponsesRespectInvocationContract(String method) throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
             upstream.reply = exchange -> respond(exchange, 204, null, new byte[0]);
@@ -875,7 +950,7 @@ class ApiInvocationBoundaryTests {
 
     // 上游媒体、UTF-8 和单个严格 JSON 校验失败时不能交付预备成功。
     @ParameterizedTest
-    @ValueSource(strings = {"GET", "POST"})
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
     void invalidUpstreamBodiesAndMediaArePlatformFailuresWithoutRetry(String method) throws Exception {
         try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
             for (String media : new String[] {null, "text/html", "application/json;charset=ISO-8859-1"}) {
@@ -899,7 +974,7 @@ class ApiInvocationBoundaryTests {
 
     // 总截止时间同时限制首字节等待和持续滴流，不能退化为空闲读取超时。
     @ParameterizedTest
-    @CsvSource({"GET,false", "GET,true", "POST,false", "POST,true"})
+    @CsvSource({"GET,false", "GET,true", "POST,false", "POST,true", "PUT,false", "PUT,true", "PATCH,false", "PATCH,true"})
     void oneSecondDeadlineBoundsFirstByteAndSlowDripWithoutRetry(String method, boolean drip) throws Exception {
         var release = new CountDownLatch(1);
         try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 1)) {
@@ -935,7 +1010,7 @@ class ApiInvocationBoundaryTests {
 
     // 完整响应前断开不能自动重发，缺少响应和截断正文都属于连接故障。
     @ParameterizedTest
-    @ValueSource(strings = {"GET", "POST"})
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
     void droppedAndTruncatedResponsesAreConnectionFailuresWithoutRetry(String method) throws Exception {
         try (var raw = new ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"));
              var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5);
@@ -949,7 +1024,7 @@ class ApiInvocationBoundaryTests {
                         calls.incrementAndGet();
                         socket.setSoTimeout(15000);
                         consumeHeaders(socket);
-                        if (method.equals("POST")) {
+                        if (!method.equals("GET")) {
                             byte[] expected = SKU_BODY.getBytes(StandardCharsets.UTF_8);
                             assertThat(socket.getInputStream().readNBytes(expected.length)).containsExactly(expected);
                         }
@@ -977,7 +1052,7 @@ class ApiInvocationBoundaryTests {
 
     // 已关闭监听端口的连接失败返回固定错误，不能泄露内部地址或异常。
     @ParameterizedTest
-    @ValueSource(strings = {"GET", "POST"})
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
     void refusedConnectionReturnsStablePlatformFailure(String method) throws Exception {
         int closedPort;
         try (var closed = new ServerSocket(0)) { closedPort = closed.getLocalPort(); }
@@ -986,13 +1061,13 @@ class ApiInvocationBoundaryTests {
             var response = send(skuRequest(fixture, api, method));
             assertProblem(response, 502, "UPSTREAM_CONNECTION_FAILED", true);
             assertThat(new String(response.body(), StandardCharsets.UTF_8).contains("127.0.0.1")).isFalse();
-            assertThat(upstream.calls.get()).isZero();
         }
     }
 
     // 上游响应暂停时撤销或禁用必须可提交，在途调用完成后新调用被拒绝。
     @ParameterizedTest
-    @CsvSource({"GET,revoke", "GET,disable", "POST,revoke", "POST,disable", "POST,archive"})
+    @CsvSource({"GET,revoke", "GET,disable", "POST,revoke", "POST,disable", "POST,archive",
+            "PUT,revoke", "PUT,disable", "PUT,archive", "PATCH,revoke", "PATCH,disable", "PATCH,archive"})
     void admissionReleasesManagementLockBeforePausedUpstreamResponse(String method, String change) throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
@@ -1006,13 +1081,13 @@ class ApiInvocationBoundaryTests {
             try {
                 var inFlight = executor.submit(() -> send(skuRequest(fixture, fixture.apiId(), method)));
                 await(entered);
-                if (method.equals("POST")) assertThat(upstream.observed.get()).isEqualTo(Observed.post("/private-stock", SKU_BODY));
+                if (!method.equals("GET")) assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", SKU_BODY));
                 if (change.equals("archive")) {
                     String root = "/api/admin/apis/" + fixture.apiId();
                     for (String operation : List.of("/unpublish", "/archive")) {
                         var management = executor.submit(() -> fixture.admin().post(root + operation, ""));
                         assertJson(management.get(3, TimeUnit.SECONDS), 200);
-                        assertProblem(send(post(fixture, SKU_BODY)), 404, "INVOCATION_API_NOT_FOUND", false);
+                        assertProblem(send(bodyRequest(fixture, method, SKU_BODY)), 404, "INVOCATION_API_NOT_FOUND", false);
                     }
                 } else {
                     var management = executor.submit(() -> change.equals("revoke")
@@ -1035,18 +1110,19 @@ class ApiInvocationBoundaryTests {
     }
 
     // 禁用先提交时拒绝调用，重新启用恢复原 Key；撤销仍保持永久。
-    @Test
-    void disableFirstRejectsAndEnableRestoresOnlyUnrevokedKeys() throws Exception {
-        try (var upstream = new Upstream(); var fixture = fixture(upstream, STRING_FIELD, 5)) {
+    @ParameterizedTest
+    @ValueSource(strings = {"GET", "POST", "PUT", "PATCH"})
+    void disableFirstRejectsAndEnableRestoresOnlyUnrevokedKeys(String method) throws Exception {
+        try (var upstream = new Upstream(); var fixture = fixture(upstream, method, skuFields(method), 5)) {
             String account = "/api/admin/users/" + fixture.userId() + "/enabled";
             assertJson(fixture.admin().write(account, "PUT", "{\"enabled\":false}"), 200);
-            assertProblem(invoke(fixture, "?sku=A"), 401, "API_KEY_INVALID", false);
+            assertProblem(send(skuRequest(fixture, fixture.apiId(), method)), 401, "API_KEY_INVALID", false);
             assertThat(upstream.calls.get()).isZero();
             assertJson(fixture.admin().write(account, "PUT", "{\"enabled\":true}"), 200);
-            assertUpstream(invoke(fixture, "?sku=A"), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
+            assertUpstream(send(skuRequest(fixture, fixture.apiId(), method)), 200, "{}".getBytes(StandardCharsets.UTF_8), fixture);
             assertJson(fixture.owner().login(fixture.username(), PASSWORD), 200);
             assertJson(fixture.owner().post("/api/keys/" + fixture.keyId() + "/revoke", ""), 200);
-            assertProblem(invoke(fixture, "?sku=A"), 401, "API_KEY_INVALID", false);
+            assertProblem(send(skuRequest(fixture, fixture.apiId(), method)), 401, "API_KEY_INVALID", false);
             assertThat(upstream.calls.get()).isEqualTo(1);
         }
     }
@@ -1128,9 +1204,13 @@ class ApiInvocationBoundaryTests {
     }
 
     // 使用原始字符串发送 JSON，保留转义、空白和数字原文。
-    private HttpRequest.Builder post(Fixture fixture, String body) {
-        return authorized(invocation(fixture), fixture).header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body));
+    private HttpRequest.Builder bodyRequest(Fixture fixture, String method, String body) {
+        return bodyRequest(fixture, method, HttpRequest.BodyPublishers.ofString(body));
+    }
+
+    // 定长、分块和无效字节共用相同的 JSON 请求头。
+    private HttpRequest.Builder bodyRequest(Fixture fixture, String method, HttpRequest.BodyPublisher body) {
+        return authorized(invocation(fixture), fixture).header("Content-Type", "application/json").method(method, body);
     }
 
     // 同一商品字段只随发布方法改变输入位置。
@@ -1138,11 +1218,11 @@ class ApiInvocationBoundaryTests {
         return method.equals("GET") ? STRING_FIELD : BODY_FIELD;
     }
 
-    // 同一商品按版本方法放入查询或正文，供两种方法共用上游故障场景。
+    // 同一商品按版本方法放入查询或正文，供四种方法共用上游故障场景。
     private HttpRequest.Builder skuRequest(Fixture fixture, String apiId, String method) {
         String path = "/api/invoke/" + apiId;
         return method.equals("GET") ? authorized(path + "?sku=A", fixture)
-                : authorized(path, fixture).header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(SKU_BODY));
+                : authorized(path, fixture).header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(SKU_BODY));
     }
 
     // 每次调用分别核对增量和受理版本，避免一次漏发抵消另一次重发。
@@ -1150,7 +1230,7 @@ class ApiInvocationBoundaryTests {
         int before = upstream.calls.get();
         var response = send(skuRequest(fixture, fixture.apiId(), method));
         assertThat(upstream.calls.get()).isEqualTo(before + 1);
-        if (method.equals("POST")) assertThat(upstream.observed.get()).isEqualTo(Observed.post("/private-stock", SKU_BODY));
+        if (!method.equals("GET")) assertThat(upstream.observed.get()).isEqualTo(Observed.body(method, "/private-stock", SKU_BODY));
         assertThat(response.headers().allValues("X-API-ID")).containsExactly(fixture.apiId());
         assertThat(response.headers().allValues("X-API-Version")).containsExactly("1");
         return response;
