@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Verify safe refusal of upstream Bearer credential faults for #6 without changing production code, migrations or frontend files. Add 11 real-HTTP cases for corrupt envelopes/tags, truncated and identity-swapped ciphertext, insecure stored origins, and independently started applications with missing or wrong keys. Assert fixed 503 responses before method/input errors, no admission headers or upstream requests, unchanged API rows on failed keep/copy/publication, readable structural metadata, and explicit recovery. Check plaintext storage, platform output and two diagnostic-redaction units. The initial matrix passes full `clean verify` with 637 Surefire and 5 Failsafe tests; the review-strengthened final selection passes all 32 tests. The existing Surefire shutdown warning recurs with Maven exit 0. Bearer five-method, authority/transaction-interleaving, V16-specific upgrade/restart and production acceptance remain pending.
+
 - Verify upstream Bearer credential management through real HTTP for both initial and working drafts. Cover keep, replace, all three clear forms, no resurrection, invalid writes without revision changes, and missing-token/HTTP-origin publication rejection. Independent Key calls prove V1 retains A until V2 publishes B. All 11 new cases and 175 related regressions pass. Bearer concurrency, storage/key faults, the five-method matrix and dedicated V16 upgrade/restart acceptance remain pending.
 
 - Fix V17 upgrade-test fingerprints by comparing every baseline configuration column and independently checking that new ciphertext columns remain NULL. Preserve full-row comparisons for current-schema invocation and restart checks. Full verification passes 613 Surefire and 5 Failsafe tests.
