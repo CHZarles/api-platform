@@ -72,7 +72,7 @@ API 在首次发布时获得稳定编号。工作草稿属于这个 API，保存
 
 `configuration` 只包含现行原始保存字段，不含旧详情的 `id`、`status` 或生效快照的 `timeoutDefaulted`。可选未填项省略。新建从当前版本的冻结来源复制原始保存配置，保留未填超时与显式 30 秒、字段顺序、显式 `false` 和示例原文。缺省与 JSON `null` 已按现行保存规则归一化，不承诺恢复提交前的词法差异。
 
-PUT 只接受 `revision` 和 `configuration`。名称必须有效，其余配置可以暂缺。省略或 `null` 的可选字段清除旧值，空说明仍等同未填。输入定义缺省、`[]`、`[{}]` 保持可区分。保存不注入默认值，不检查发布完整性。相同内容再次保存也增加修订。PUT 不能改变来源编号、归属或基准。
+PUT 只接受 `revision` 和 `configuration`。名称必须有效，其余配置可以暂缺。省略或 `null` 的可选字段清除旧值，计划中的[只写 Token](#上游-bearer-工作来源设计)单独处理。空说明仍等同未填。输入定义缺省、`[]`、`[{}]` 保持可区分。保存不注入默认值，不检查发布完整性。相同内容再次保存也增加修订。PUT 不能改变来源编号、归属或基准。
 
 创建 `201` 的编号和基准须与请求一致。创建 `200` 可能返回已有共享来源的不同编号，客户端必须采用回执里的实际编号。两者的 `Location` 均为 `/api/admin/apis/{apiId}/working-drafts/{实际编号}`，并与正文一致。`200` 表示来源已存在，不表示本次新建成功。
 
@@ -100,6 +100,14 @@ PUT 只接受 `revision` 和 `configuration`。名称必须有效，其余配置
 ```
 
 以上为已确认的契约示例，尚非运行结果。实现后的 `/docs/` 示例必须由通过断言的真实 HTTP 交互生成。该来源以后仍返回 V2，即使当前 API 已到 V3、已下架或关闭了新发布开关。原初始来源永远返回 V1。
+
+## 上游 Bearer 工作来源设计
+
+尚未实现。建立 POST 仍只接受 `id` 和 `baseVersionNumber`。新建 `201` 时沿用当前版本的 Token，无须管理员重填。已有来源返回 `200`，保持该来源的凭据状态。重放建立不会重新复制或恢复已清除的 Token。
+
+PUT 沿用[整体替换和只写例外](API-HTTP-API.md#上游-bearer-配置设计)。保持时提交 `configuration.upstreamAuth` 为 `BEARER`，省略 `configuration.upstreamToken`。替换时填写后者。保存只改变本来源。保存与新发布的凭据错误定位 `configuration.upstreamToken`，HTTP 原点阻止 Bearer 发布时定位 `configuration.upstreamBaseUrl`。
+
+`EDITABLE`、`FROZEN`、`READ_ONLY` 详情和两类来源的历史回执均只在 `configuration` 内投影认证元数据。已发布 Bearer 的 `upstreamTokenConfigured` 恒为 `true`。原发布顺序、历史重放、结果未知恢复和默认关闭的新发布开关不变。
 
 ## 创建竞争与重复请求
 

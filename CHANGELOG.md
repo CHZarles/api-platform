@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-15
+
+- Design upstream Bearer support for #6. Specify write-only draft updates, HTTPS publication, encrypted version snapshots, admission and single-request forwarding. Document the proposed V17 migration, deployment key, TLS tests and V16 upgrade checks. Design only. No runtime, test, migration or frontend changes.
+
 ## 2026-12-14
 
 - Record confirmed upstream Bearer requirements for #6. Define write-only credential management, HTTPS publication and immutable version/admission behavior. Trust upstream JSON and retain byte-preserving forwarding without credential-content scanning or filtering; protect configuration secrets in platform-generated output and logs. Requirements and response-boundary clarification only; no interface structure, implementation, migration or frontend changes.
