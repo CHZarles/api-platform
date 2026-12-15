@@ -192,7 +192,9 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 
 ### 上游 Bearer 验收计划
 
-下表为后续实施用例，尚未执行。复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 的 Key 客户端。给计数上游补 `HttpsServer`，证书 SAN 匹配 `127.0.0.1`，测试进程独立信任测试 CA。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
+下表为实施用例。首条 [HTTPS Bearer 契约](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java)已完成红测：V16 创建草稿预期 `201`，实际 `400`。同路径的临时 `NONE` 对照已验证 HTTPS 与后续调用流程，原有 GET 回归通过；Bearer 创建后的断言尚未执行，其余用例待实现后验收。
+
+复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 的 Key 客户端。计数上游使用 `HttpsServer`，证书 SAN 匹配 `127.0.0.1`，测试进程独立信任测试 CA。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
 
 | 顺序与夹具 | 可观察结果 |
 | --- | --- |

@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Add the first real HTTPS upstream Bearer contract test for #6. Confirm the existing V16 implementation rejects draft creation with 400 where the contract requires 201. Verify the TLS fixture with a temporary NONE control and retain the existing GET regression. RED phase only; no production or migration changes.
+
 - Design upstream Bearer support for #6. Specify write-only draft updates, HTTPS publication, encrypted version snapshots, admission and single-request forwarding. Document the proposed V17 migration, deployment key, TLS tests and V16 upgrade checks. Design only. No runtime, test, migration or frontend changes.
 
 ## 2026-12-14
