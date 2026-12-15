@@ -1,5 +1,6 @@
 package platform.identity;
 
+import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import java.net.InetSocketAddress;
@@ -14,6 +15,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
@@ -25,11 +28,21 @@ final class HttpsUpstream implements AutoCloseable {
 
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final Map<String, String> previous = new HashMap<>();
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final HttpsServer server;
     private final Path keyFile;
 
-    // 在测试临时目录生成独立部署密钥和带回环地址 SAN 的测试证书。
+    // 固定回包的测试沿用原有 JSON 响应。
     HttpsUpstream(Path directory, byte[] payload) throws Exception {
+        this(directory, exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            exchange.getResponseBody().write(payload);
+        });
+    }
+
+    // 使用带回环地址 SAN 的临时证书，独立处理并发请求并在记录后交给测试回包。
+    HttpsUpstream(Path directory, HttpHandler reply) throws Exception {
         keyFile = Files.write(directory.resolve("token.key"), Base64.getEncoder().encode(new SecureRandom().generateSeed(32)));
         var store = directory.resolve("server.p12");
         String password = UUID.randomUUID().toString();
@@ -55,6 +68,7 @@ final class HttpsUpstream implements AutoCloseable {
         tls.init(managers.getKeyManagers(), null, null);
         server = HttpsServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.setHttpsConfigurator(new HttpsConfigurator(tls));
+        server.setExecutor(executor);
         server.createContext("/", exchange -> {
             try (exchange) {
                 if (exchange.getRequestURI().toString().equals("/health")) {
@@ -63,9 +77,7 @@ final class HttpsUpstream implements AutoCloseable {
                 }
                 requests.add(new Request(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
                         HttpHeaders.of(exchange.getRequestHeaders(), (name, value) -> true)));
-                exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(200, payload.length);
-                exchange.getResponseBody().write(payload);
+                reply.handle(exchange);
             }
         });
         server.start();
@@ -100,6 +112,7 @@ final class HttpsUpstream implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+        executor.shutdownNow();
         previous.forEach((name, value) -> {
             if (value == null) System.clearProperty(name);
             else System.setProperty(name, value);

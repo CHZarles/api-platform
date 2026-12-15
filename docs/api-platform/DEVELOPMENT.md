@@ -140,6 +140,7 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 | 个人 Key 创建、元数据与撤销 | `ApiKeyApiTests,ApiKeyMaterialTests` | [Key 模型](API-KEY-DOMAIN-MODEL.md) · [实施设计](API-KEY-IMPLEMENTATION.md) |
 | 五方法调用、PATH、输入与失败边界、受理交错 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
 | Bearer 管理、凭据故障拒绝、回滚及秘密输出 | `ApiBearerCredentialsApiTests,ApiBearerFaultApiTests,BearerDraftRedactionTests,BearerInvocationRedactionTests,UpstreamTokenCodecTests` | [Bearer 验收范围](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
+| Bearer 换版提交、回滚及在途调用隔离 | `ApiBearerConcurrencyApiTests` | [换版及调用交错](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
 | 路由方法、Allow、HEAD/OPTIONS 与网页挑战 | `HttpMethodApiTests,AccountRoleApiTests` | [方法清单与整改](HTTP-METHOD-AUDIT.md) |
 | 下架与已受理调用 | `ApiUnpublicationApiTests` | [下架设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员下架计划) |
 | V9 升级 V10 并重启 | `LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart` | [迁移要求](API-DATABASE-DESIGN.md#旧应用升级计划) |
