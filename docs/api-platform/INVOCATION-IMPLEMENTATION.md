@@ -187,6 +187,7 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 | `ApiPostInvocationPackagedIT` | 真实 V13 写入样本，升级 V14、约束失败回滚、重试及重启。 |
 | `ApiPutPatchInvocationPackagedIT` | 真实 V14 升级 V15，旧 GET/POST 与新方法重启回归。 |
 | `ApiPathDeletePackagedIT` | 真实 V15 升级 V16，原四方法、部分 PATH 草稿、历史回执、新 PATH/DELETE 和旧会话/Key。 |
+| `ApiBearerPackagedIT` | 真实 V16 升级 V17，列与约束失败回滚、同库重试、密钥配置、原五方法与 Bearer 重启。 |
 
 打包测试共用 `PackagedInvocationTestSupport`，停止旧 JAR 后同库升级。V1 至历史版本迁移原文保持不变，约束之间故障必须整体回滚。最终 JAR 不含测试夹具，HTTP 示例从通过断言的交互生成并脱敏。复验命令见[开发指南](DEVELOPMENT.md#http-复验)。正式前端按契约独立验收，不沿用后端内部页面断言。
 
@@ -204,7 +205,7 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 
 [管理 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerManagementApiTests.java)补充两种来源的普通用户、错误 CSRF、真实锁等待后撤权、过时修订及加密写入后回滚。每次拒绝比较四张 API 业务表，后续发布和调用确认未换成被拒绝的 Token。初始与工作来源的创建、保存及发布遇到提交确认丢失或 TCP 断连后，测试只 GET 原编号核对修订和回执，不重发秘密；核对三条写请求日志、业务行数及最终 B 调用。还验证未填超时在版本中生效为 30 秒但复制后仍未填、显式 30 的默认标志为 false、归档保留只读密文，以及默认关闭再次发布时可复制和暂存 B，但仍只能调用 V1/A。测试中的只读恢复流程不代表正式前端已实现同一流程。
 
-现有历史基线升级与重启回归通过。升级指纹逐列保留旧字段，并独立确认新增密文列为空。此结果不替代下表的 V16 专项升级与 Bearer 重启验收。实际命令及结果由 [CHANGELOG](../../CHANGELOG.md) 和 Issue #6 记录。运行期 Bearer 验收已覆盖下表前五组，真实 V16 专项升级、密钥启动配置与重启验收仍待完成，不据此声明完整切片交付。
+[打包测试](../../backend/src/test/java/platform/identity/ApiBearerPackagedIT.java)使用真实 V16 JAR 建立旧样本，停机后验证 V17 迁移失败时列、约束、业务行、会话及 Flyway 历史整体回滚，同库重试后旧五方法仍可调用。新增密文列均为空，旧字段逐列保持。配置固定密钥后保存、发布 Bearer，实际 JAR 重启后仍使用原版本凭据；原会话、Key、来源与历史回执保留。启动错误、错钥调用拒绝、打包文档脱敏及已退出进程的日志均有断言。实际命令及结果由 [CHANGELOG](../../CHANGELOG.md) 和 Issue #6 记录，不代表正式前端验收或生产部署。
 
 复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 存储的 Key 客户端。计数上游使用 `HttpsServer`，证书 SAN 按夹具匹配 `127.0.0.1` 或 `localhost`，测试进程独立信任测试 CA。传输测试先验证两张独立证书各自可握手，再只信任其中一张；访问受信 DNS 证书的 IP 地址验证主机名错误，访问另一张证书的正确 IP 验证不受信。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
 
@@ -215,8 +216,8 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 | 3. `ApiBearerTransportApiTests` | 已验证五方法 PATH、QUERY 或原 JSON 字节、唯一版本 Bearer、HTTP NONE 无认证头，以及显式提交的 Cookie、CSRF 和自定义头不转发。无效 Key、缺必填字段不上游。证书不受信或主机名错误按连接失败结束。重定向不跟随，401 只请求一次并返回平台 502。合法 JSON 回显 Token 逐字节相等。 |
 | 4. `ApiBearerConcurrencyApiTests`、`ApiBearerManagementDisabledApiTests` 与数据库等待点 | 已验证 V1 使用 A，建立工作来源后保持 A 再替换 B。隔离开启再次发布后，调用等待发布锁，回滚仍用 V1/A，提交才用 V2/B。上游闩锁暂停在途 V1 时，V2 发布及新调用先完成，旧响应放行后仍属 V1。核对配置、头、字节及各自一次上游请求。默认关闭新发布开关的上下文可复制和保存 B，发布返回 `API_REPUBLICATION_DISABLED`，V1/A、来源和历史不变。 |
 | 5. `ApiBearerFaultApiTests`、`BearerDraftRedactionTests`、`BearerInvocationRedactionTests` | 已验证同值重新加密的字节不同、数据库无 Token 明文、非法组合被约束拒绝，以及截断、跨行互换、标签损坏、缺钥和错钥的故障边界。区分[元数据读取与实际使用](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)。保持、复制、发布失败无部分写入；受理失败无版本头且零上游，目录仍按投影读取。管理与历史响应、平台错误、捕获日志及脱敏 `toString` 均有断言。 |
-| 6. 沿用 `PackagedInvocationTestSupport` 增加 V16 升级 IT | 用 `2bdb8f659de81c824616e78e94f23a96ea484599` 构建旧 JAR，经 HTTP 写入未选草稿、五方法 NONE、工作来源、历史回执、会话与 Key。停旧进程，在两表约束替换之间注入失败。核对列、约束、业务行及迁移历史全部回滚。移除故障后同库升级，先无密钥复验旧行为，再带密钥保存、发布 Bearer 并重启，复验旧数据和新调用。 |
+| 6. `ApiBearerPackagedIT` | 从 `2bdb8f659de81c824616e78e94f23a96ea484599` 构建真实 V16 JAR，经 HTTP 写入未选草稿、五方法 NONE、工作来源、历史回执、会话与 Key。停旧进程，在两表约束替换之间注入失败，比较列、约束、业务行及迁移历史。移除故障后同库升级，先无密钥复验旧行为，再带固定密钥发布 Bearer 并重启，复验旧数据和新调用。 |
 
-打包验收还须区分密钥配置故障。显式空路径、不可读文件、非规范 Base64 或解码长度错误均启动失败，只输出固定配置错误。未设置变量仍可启动；格式合法的错钥只在解密时失败，不能把这两种情况当成配置格式错误。
+打包验收区分密钥配置故障。显式空路径、不可读文件、非规范 Base64 或解码长度错误均启动失败，只输出固定配置错误。未设置变量仍可启动；格式合法的错钥可以启动和读取历史回执，但调用返回固定 503 且零新增上游请求。
 
 在 `backend` 执行 `./mvnw --batch-mode clean verify`。从通过断言的创建、读取、发布、调用和拒绝样本生成 REST Docs，在写片段前替换测试秘密。核对最终 JAR 的 `/docs/`、服务响应和构建日志。上游回显用例只断言原字节，不作为公开示例。

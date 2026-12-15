@@ -14,13 +14,13 @@
 | 使用 Key 调用 GET、POST、PUT、PATCH、DELETE API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
 | POST、PUT、PATCH 的 JSON 正文 | [正文与传输](INVOCATION-HTTP-API.md#post-正文) · [配置与目录](API-HTTP-API.md#post-配置与目录扩展计划) |
 | 具名 PATH 与 DELETE 空正文 | [路径与输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认) · [保存、发布与目录](API-HTTP-API.md#path-与-delete-配置扩展) |
-| 上游 Bearer，管理、故障拒绝与首条 GET 本地验证通过，完整切片未交付 | [只写 Token 与发布](API-HTTP-API.md#上游-bearer-配置设计) · [工作来源](API-WORKING-DRAFT-HTTP-API.md#上游-bearer-工作来源设计) · [调用](INVOCATION-HTTP-API.md#上游-bearer-调用设计) |
+| 上游 Bearer，本分支已实现，合并状态见 PR #82 | [只写 Token 与发布](API-HTTP-API.md#上游-bearer-配置设计) · [工作来源](API-WORKING-DRAFT-HTTP-API.md#上游-bearer-工作来源设计) · [调用](INVOCATION-HTTP-API.md#上游-bearer-调用设计) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 
 后端构建从已断言的 HTTP 交互生成 `/docs/` 示例，随 JAR 提供。示例用于核对实际交互，不替代完整契约。接入时记录所用的后端版本或提交；文档中的计划端点不代表运行实例已提供该能力。启动、代理和示例构建见[开发指南](DEVELOPMENT.md)。
 
-五方法、PATH 和 HTTP 方法整改已合入主分支。本分支已接入上游 Bearer。凭据管理、发布拒绝、五方法调用及传输边界，以及密文损坏、跨记录互换、缺钥和错钥时的调用拒绝、管理回滚与秘密输出边界通过本地验证。故障调用返回固定 503，无版本头且零上游请求；结构完好的元数据仍可读取。发布与调用交错保持版本和凭据一致，管理权限、冲突、归档只读、默认关闭再次发布及结果未知后的只读核对已有 Bearer 专项验证。旧数据升级回归通过；真实 V16 专项升级、密钥启动配置与 Bearer 重启仍待验收，完整切片尚未交付。测试入口见[调用实施设计](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划)。混合 QUERY+BODY 未实现。正式前端的新方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 独立跟踪；后端合并不代表客户端验收或生产部署。
+五方法、PATH 和 HTTP 方法整改已合入主分支。本分支已实现上游 Bearer，交付与合并状态由 [PR #82](https://github.com/CHZarles/api-platform/pull/82) 记录。验收覆盖凭据管理、五方法传输、凭据故障拒绝、权限与事务、换版一致性，以及真实 V16 升级、密钥配置和 Bearer 重启。可执行测试见[调用实施设计](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划)，部署要求见[升级准备](DEVELOPMENT.md#上游-bearer-升级准备)。混合 QUERY+BODY 未实现。正式前端的新方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 独立跟踪；后端合并不代表客户端验收或生产部署。
 
 ## 契约边界
 

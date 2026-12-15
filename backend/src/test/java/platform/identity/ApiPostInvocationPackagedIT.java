@@ -165,9 +165,17 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
         json(write(admin, port, DRAFTS, "POST", "{\"id\":\"" + id + "\",\"name\":\"初稿\"}"), 201);
         JsonNode saved = json(write(admin, port, source, "PUT", content.deepCopy().put("revision", 0).toString()), 200);
         assertThat(saved.get("revision").asLong()).isOne();
-        assertThat(saved.get("draft")).isEqualTo(content.deepCopy().put("id", id).put("status", "DRAFT"));
+        assertThat(saved.get("draft").equals(metadata(content).put("id", id).put("status", "DRAFT")))
+                .as("Saved draft metadata").isTrue();
         assertThat(json(get(admin, port, source + "/edit", null), 200)).isEqualTo(saved);
         return saved;
+    }
+
+    // 写入的 Token 只能在保存和发布回执中留下设置标志。
+    private ObjectNode metadata(ObjectNode content) {
+        var expected = content.deepCopy();
+        if (expected.remove("upstreamToken") != null) expected.put("upstreamTokenConfigured", true);
+        return expected;
     }
 
     // 比较真实发布回执、当前指针和普通用户目录中的方法、字段及平台路径。
@@ -179,7 +187,8 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
         assertThat(receipt.get("sourceDraftId").asText()).isEqualTo(source);
         assertThat(receipt.get("sourceRevision").asLong()).isOne();
         assertThat(receipt.get("versionNumber").asInt()).isOne();
-        assertThat(receipt.get("configuration")).isEqualTo(content.deepCopy().put("timeoutSeconds", 30).put("timeoutDefaulted", true));
+        assertThat(receipt.get("configuration").equals(metadata(content).put("timeoutSeconds", 30).put("timeoutDefaulted", true)))
+                .as("Published configuration metadata").isTrue();
         JsonNode management = json(get(admin, port, APIS + api, null), 200);
         assertThat(management).isEqualTo(mapper.createObjectNode().put("apiId", api).put("invocationPath", "/api/invoke/" + api)
                 .put("sourceDraftId", source).put("sourceRevision", 1).put("versionNumber", 1).put("status", "PUBLISHED"));
@@ -304,8 +313,13 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
         return Map.of("sessions", tableFingerprint("spring_session"), "attributes", tableFingerprint("spring_session_attributes"));
     }
 
-    // 第一项新约束刚建立时让真实 Flyway 迁移失败，确认旧约束和整份历史原样回滚。
+    // 第一项新约束刚建立时让真实 Flyway 迁移失败，确认列、旧约束和整份历史原样回滚。
     void verifyRollback(int version) throws Exception {
+        String columns = """
+                (SELECT * FROM information_schema.columns WHERE table_schema='public'
+                 AND table_name IN ('api_draft', 'api_config_version'))
+                """;
+        String originalColumns = tableFingerprint(columns);
         String constraints = """
                 (SELECT conrelid, conname, pg_get_constraintdef(oid) FROM pg_constraint
                  WHERE conrelid IN ('api_draft'::regclass, 'api_config_version'::regclass))
@@ -333,9 +347,15 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
                                 AND conname='ck_api_config_version_method' AND pg_get_constraintdef(oid) LIKE '%PUT%PATCH%'
                                 AND pg_get_constraintdef(oid) NOT LIKE '%DELETE%')
                     """;
+            case 17 -> """
+                    EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_draft'::regclass
+                            AND conname='ck_api_draft_upstream_auth' AND contype='c')
+                    AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='api_config_version'::regclass
+                                    AND conname='ck_api_config_version_upstream_auth')
+                    """;
             default -> throw new IllegalArgumentException("Unexpected migration");
         };
-        String message = "injected failure between V" + version + " method checks";
+        String message = "injected failure between V" + version + " checks";
         try (var connection = database(); var statement = connection.createStatement()) {
             try {
                 statement.execute("""
@@ -358,6 +378,7 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
                 statement.execute("DROP FUNCTION IF EXISTS reject_partial_methods()");
             }
         }
+        assertThat(tableFingerprint(columns)).isEqualTo(originalColumns);
         assertThat(tableFingerprint(constraints)).isEqualTo(schema);
         assertThat(tableFingerprint("flyway_schema_history")).isEqualTo(history);
         assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version::int=" + version)).isZero();

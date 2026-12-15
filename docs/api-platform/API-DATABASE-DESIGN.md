@@ -1,6 +1,6 @@
 # API 配置数据库设计
 
-本页定义草稿、API 主体、配置版本及生命周期的数据字典、索引、迁移及事务。迁移包含 [V17 上游 Bearer](#v17-上游-bearer-设计)。现有历史基线升级回归已通过，真实 V16 专项升级与 Bearer 重启仍待验收。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
+本页定义草稿、API 主体、配置版本及生命周期的数据字典、索引、迁移及事务。迁移包含 [V17 上游 Bearer](#v17-上游-bearer-设计)。真实 V16 升级、迁移失败回滚与重试、Bearer 重启由 [打包验收](../../backend/src/test/java/platform/identity/ApiBearerPackagedIT.java)验证。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
 
 <a id="首次保存的迁移与映射"></a>
 ## 草稿表

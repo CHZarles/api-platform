@@ -149,6 +149,7 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 | 真实 V13 升级 V14、方法约束回滚及 POST 重启 | Failsafe：`-Dit.test=ApiPostInvocationPackagedIT clean verify` | [POST 实施与升级验收](INVOCATION-IMPLEMENTATION.md#post-json-调用设计计划) |
 | 真实 V14 升级 V15、约束回滚及四方法重启 | Failsafe：`-Dit.test=ApiPutPatchInvocationPackagedIT clean verify` | [PUT/PATCH 实施与升级验收](INVOCATION-IMPLEMENTATION.md#putpatch-json-调用设计) |
 | 真实 V15 升级 V16、约束回滚及 PATH/DELETE 重启 | Failsafe：`-Dit.test=ApiPathDeletePackagedIT clean verify` | [V16 存储与升级](API-DATABASE-DESIGN.md#path-与-v16-delete-方法设计) |
+| 真实 V16 升级 V17、迁移回滚、密钥配置及 Bearer 重启 | Failsafe：`-Dit.test=ApiBearerPackagedIT clean verify` | [Bearer 打包验收](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
 
 例如，单独复验下架时运行 `./mvnw -Dtest=ApiUnpublicationApiTests test`。这些是定向入口；交付所需完整回归使用上方 `clean verify`，不能以一个选择器替代全部验证。
 
@@ -196,7 +197,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 ### 上游 Bearer 升级准备
 
-以下是 [V17](API-DATABASE-DESIGN.md#v17-上游-bearer-设计) 的升级要求。现有历史基线升级回归已通过，真实 V16 专项升级、Bearer 重启与生产部署仍待验证。当前本地验证范围见[契约入口](API-CONTRACTS.md)。
+以下是 [V17](API-DATABASE-DESIGN.md#v17-上游-bearer-设计) 的升级要求。真实 V16 同库升级、迁移失败重试、密钥启动配置及 Bearer 重启使用实际 JAR 验证，不代表生产部署。验证范围见[契约入口](API-CONTRACTS.md)。
 
 1. 按 [ADR-0020](adr/0020-configuration-secrets.md) 在仓库和镜像外单独生成并保管 32 个安全随机字节。密钥文件使用带填充的标准 Base64，单行 ASCII，末尾允许一个 LF。只读挂载给应用账号，环境变量 `API_UPSTREAM_TOKEN_KEY_FILE` 只传文件路径，对应 Spring 属性 `api.upstream-token.key-file`。所有实例和重启使用同一份密钥。单独受控备份，与数据库配套恢复。
 2. 协调升级[管理客户端及脚本](API-HTTP-API.md#上游-bearer-配置设计)。停入口，排空调用与管理事务，停止全部旧实例，再由新应用迁移。旧版不能识别 Bearer，也不能正确替换密文字段。不得混服或把旧应用接回新库。再次发布仍默认关闭。

@@ -385,7 +385,7 @@ abstract class PackagedApiTestSupport {
     static final String PASSWORD = "packaged-working-draft-test-password";
     static final Path CURRENT_JAR = Path.of("target", "identity-0.1.0.jar").toAbsolutePath();
     final ObjectMapper mapper = new ObjectMapper();
-    private final Path fixture;
+    final Path fixture;
 
     @Container
     final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
@@ -486,7 +486,7 @@ abstract class PackagedApiTestSupport {
     }
 
     // 使用旧应用保存的相对调用路径与 Key，不让 Cookie 替代调用凭证。
-    private HttpResponse<String> invoke(HttpClient client, int port, JsonNode catalog, String secret) throws Exception {
+    HttpResponse<String> invoke(HttpClient client, int port, JsonNode catalog, String secret) throws Exception {
         return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port
                 + catalog.get("invocationPath").asText() + "?sku=A1")).timeout(Duration.ofSeconds(15))
                 .header("Authorization", "Bearer " + secret).GET().build(), HttpResponse.BodyHandlers.ofString());
@@ -560,17 +560,26 @@ abstract class PackagedApiTestSupport {
         }
     }
 
-    // 当前端只以环境变量开启功能，省略时主动清除继承变量以验证真实默认值。
+    // 普通启动沿用打包应用的默认环境。
     RunningApplication launch(Path jar, String name, boolean enabled) throws Exception {
+        return launch(application(jar, name, enabled));
+    }
+
+    // 只继承运行 JVM 必需的环境，不让本机 Spring 配置、密钥和开关进入子进程。
+    ProcessBuilder application(Path jar, String name, boolean enabled) {
         Path log = fixture.resolve(name + ".log");
-        var command = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-jar", jar.toString(),
+        var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-jar", jar.toString(),
                 "--server.port=0", "--spring.datasource.url=" + postgres.getJdbcUrl(),
                 "--spring.datasource.username=" + postgres.getUsername(), "--spring.datasource.password=" + postgres.getPassword(),
                 "--bootstrap.admin.username=admin", "--bootstrap.admin.password=" + PASSWORD, "--identity.session.secure-cookie=false");
-        ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log.toFile());
-        builder.environment().remove("API_REPUBLICATION_ENABLED");
-        builder.environment().remove("API_PUBLICATION_REPUBLISH_ENABLED");
+        builder.environment().keySet().retainAll(List.of("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "SystemRoot", "TEMP", "TMP"));
         if (enabled) builder.environment().put("API_REPUBLICATION_ENABLED", "true");
+        return builder.redirectErrorStream(true).redirectOutput(log.toFile());
+    }
+
+    // 等待真实监听端口，启动失败或超时都回收子进程。
+    RunningApplication launch(ProcessBuilder builder) throws Exception {
+        Path log = builder.redirectOutput().file().toPath();
         Process process = builder.start();
         try {
             Instant deadline = Instant.now().plusSeconds(60);
@@ -599,19 +608,21 @@ abstract class PackagedApiTestSupport {
     }
 
     // 运行中的最终 JAR 必须实际提供本次 HTTP 断言生成的新端点和拒绝示例。
-    void verifyPackagedDocumentation(HttpClient raw, int port) throws Exception {
+    String verifyPackagedDocumentation(HttpClient raw, int port) throws Exception {
         var response = get(raw, port, "/docs/", null);
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Content-Type").orElse("")).contains("text/html");
-        assertThat(response.body()).contains("working-drafts", "baseVersionNumber", "FROZEN",
-                "API_REPUBLICATION_DISABLED", "DRAFT_ALREADY_PUBLISHED");
+        assertThat(List.of("working-drafts", "baseVersionNumber", "FROZEN", "API_REPUBLICATION_DISABLED", "DRAFT_ALREADY_PUBLISHED")
+                .stream().allMatch(response.body()::contains)).as("Packaged working draft examples").isTrue();
         try (var jar = new JarFile(CURRENT_JAR.toFile())) {
             assertThat(jar.getJarEntry("BOOT-INF/classes/static/docs/index.html")).isNotNull();
             assertThat(jar.getJarEntry("BOOT-INF/classes/db/migration/V12__add_api_working_drafts.sql")).isNotNull();
             assertThat(jar.stream().map(java.util.jar.JarEntry::getName).filter(name -> name.startsWith("BOOT-INF/classes/")).toList())
                     .noneMatch(name -> name.contains("TestFaults") || name.contains("TestSupport")
-                            || name.contains("PackagedIT") || name.endsWith("ApiWorkingDraftApiTests.class"));
+                            || name.contains("PackagedIT") || name.contains("HttpsUpstream") || name.endsWith("Tests.class")
+                            || name.endsWith(".p12") || name.endsWith(".key") || name.endsWith("trust.args"));
         }
+        return response.body();
     }
 
     // 成功后记录被测实际 JAR 摘要和提交，证据不包含 Cookie、Key 或数据库凭证。

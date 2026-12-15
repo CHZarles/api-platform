@@ -128,11 +128,41 @@ class ApiBearerCredentialsApiTests extends WorkingDraftHttpTestSupport {
         }
     }
 
-    // 创建时允许暂缺凭据，发布必须拒绝。
+    // 缺少凭据时拒绝发布，补齐后可发布并调用。只用已断言且脱敏的交互生成示例。
     @Test
-    void createsIncompleteBearerDraft() throws Exception {
-        var draft = create(bearer(), bearer().put("upstreamTokenConfigured", false));
-        rejectPublication(draft, 0, "upstreamToken REQUIRED");
+    void completesBearerDraftAfterPublicationRejection() throws Exception {
+        String id = UUID.randomUUID().toString();
+        var draft = new Draft(id, null, DRAFTS + "/" + id);
+        String input = bearer().put("id", id).toString();
+        var created = admin.write(DRAFTS, "POST", input);
+        var incomplete = assertReadback(draft, 0, bearer().put("upstreamTokenConfigured", false));
+        assertThat(incomplete.path("draft").equals(json(created, 201))).as("Incomplete draft metadata").isTrue();
+        var rejected = rejectPublication(draft, 0, "upstreamToken REQUIRED");
+
+        var update = bearer().put("revision", 0).put("upstreamToken", tokenA);
+        var saved = admin.write(draft.path(), "PUT", update.toString());
+        var edited = admin.get(draft.path() + "/edit");
+        var expected = mapper.createObjectNode().put("revision", 1);
+        expected.set("draft", configured().put("id", id).put("status", "DRAFT"));
+        assertThat(expected.equals(json(saved, 200))).as("Saved draft metadata").isTrue();
+        assertThat(expected.equals(json(edited, 200))).as("Editable draft metadata").isTrue();
+
+        String command = "{\"revision\":1}";
+        var published = admin.write(draft.path() + "/publication", "POST", command);
+        String apiId = assertPublished(draft, 1, configured(), published);
+        String key = personalKey();
+        var invoked = invoke(apiId, key, 1, tokenA);
+        assertThat(invoked.body().equals("{}")).as("Original stock response").isTrue();
+
+        String redacted = update.put("upstreamToken", "REDACTED_UPSTREAM_TOKEN").toString();
+        assertThat(redacted.contains(tokenA)).isFalse();
+        String session = admin.session();
+        AuthDocumentation.documentDraft("bearer-create", created, session, input, mapper);
+        AuthDocumentation.documentDraft("bearer-missing-token", rejected, session, "{\"revision\":0}", mapper);
+        AuthDocumentation.documentDraft("bearer-save", saved, session, redacted, mapper);
+        AuthDocumentation.documentDraft("bearer-edit", edited, session, "", mapper);
+        AuthDocumentation.documentDraft("bearer-publish", published, session, command, mapper);
+        InvocationDocumentation.documentText("bearer-invoke", invoked, key);
     }
 
     // HTTP 可暂存，发布时同时报告缺少凭据和原点错误，切换 NONE 后可发布。
@@ -258,9 +288,14 @@ class ApiBearerCredentialsApiTests extends WorkingDraftHttpTestSupport {
         return detail;
     }
 
-    // 发布与按来源读取的全量回执必须相同。
+    // 仅用已保存的修订发起发布。
     private String publish(Draft draft, int revision, ObjectNode metadata) throws Exception {
         var response = admin.write(draft.path() + "/publication", "POST", "{\"revision\":" + revision + "}");
+        return assertPublished(draft, revision, metadata, response);
+    }
+
+    // 发布与按来源读取的全量回执必须相同。
+    private String assertPublished(Draft draft, int revision, ObjectNode metadata, HttpResponse<String> response) throws Exception {
         var receipt = json(response, 200);
         String apiId = draft.initial() ? receipt.path("apiId").asText() : draft.apiId();
         var expected = mapper.createObjectNode().put("apiId", apiId).put("sourceDraftId", draft.id())
@@ -272,12 +307,13 @@ class ApiBearerCredentialsApiTests extends WorkingDraftHttpTestSupport {
     }
 
     // 发布失败保留原来源及修订。
-    private void rejectPublication(Draft draft, int revision, String... errors) throws Exception {
+    private HttpResponse<String> rejectPublication(Draft draft, int revision, String... errors) throws Exception {
         String path = draft.initial() ? draft.path() + "/edit" : draft.path();
         var before = json(admin.get(path), 200);
         var response = admin.write(draft.path() + "/publication", "POST", "{\"revision\":" + revision + "}");
         assertErrors(problem(response, 422, "DRAFT_NOT_PUBLISHABLE"), errors);
         assertThat(before.equals(json(admin.get(path), 200))).as("Unchanged draft after rejection").isTrue();
+        return response;
     }
 
     // 对齐字段路径、错误码及顺序，错误体不得回显提交的凭据。
@@ -301,7 +337,7 @@ class ApiBearerCredentialsApiTests extends WorkingDraftHttpTestSupport {
     }
 
     // 无 Cookie 客户端只发送平台 Key，HTTPS 上游恰好收到一次已发布的凭据。
-    private void invoke(String apiId, String key, int version, String token) throws Exception {
+    private HttpResponse<String> invoke(String apiId, String key, int version, String token) throws Exception {
         try (var caller = HttpClient.newHttpClient()) {
             assertThat(caller.cookieHandler()).isEmpty();
             var request = admin.request("/api/invoke/" + apiId).header("Authorization", "Bearer " + key).GET().build();
@@ -316,6 +352,7 @@ class ApiBearerCredentialsApiTests extends WorkingDraftHttpTestSupport {
             assertThat(requests.size()).isEqualTo(expectedCalls);
             assertThat(requests.getLast().headers().allValues("Authorization").equals(List.of("Bearer " + token)))
                     .as("Exactly one published credential for V%d", version).isTrue();
+            return response;
         }
     }
 }
