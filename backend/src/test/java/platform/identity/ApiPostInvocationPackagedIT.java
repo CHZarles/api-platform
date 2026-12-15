@@ -57,17 +57,18 @@ class ApiPostInvocationPackagedIT extends PackagedInvocationTestSupport {
             }
             String adminCookie = cookie(admin);
             String userCookie = cookie(user);
-            var original = businessRows(13);
+            var original = legacyBusinessRows(13);
             var sessions = sessionRows();
             verifyRollback(14);
-            assertThat(businessRows(13)).isEqualTo(original);
+            assertThat(legacyBusinessRows(13)).isEqualTo(original);
             assertThat(sessionRows()).isEqualTo(sessions);
 
             Publication post;
             Map<String, String> published;
             try (var app = launch(CURRENT_JAR, "v14-upgrade", false)) {
                 verifyMigration(14);
-                assertThat(businessRows(13)).isEqualTo(original);
+                assertNoUpstreamTokens();
+                assertThat(legacyBusinessRows(13)).isEqualTo(original);
                 assertThat(sessionRows()).isEqualTo(sessions);
                 verifyMethodConstraints();
                 int port = app.port();
@@ -79,13 +80,14 @@ class ApiPostInvocationPackagedIT extends PackagedInvocationTestSupport {
             }
             try (var restarted = launch(CURRENT_JAR, "v14-restart", false)) {
                 verifyMigration(14);
+                assertNoUpstreamTokens();
                 var retained = businessRows(13);
                 assertThat(retained).isEqualTo(published);
                 UUID source = UUID.fromString(post.receipt().get("sourceDraftId").asText());
                 UUID api = UUID.fromString(post.receipt().get("apiId").asText());
-                retained.put("api_draft", tableFingerprint("(SELECT * FROM api_draft WHERE id <> '" + source + "')"));
+                retained.put("api_draft", legacyFingerprint("api_draft", 13, " WHERE id <> '" + source + "'"));
                 for (String table : List.of("platform_api", "api_config_version")) {
-                    retained.put(table, tableFingerprint("(SELECT * FROM " + table + " WHERE api_id <> '" + api + "')"));
+                    retained.put(table, legacyFingerprint(table, 13, " WHERE api_id <> '" + api + "'"));
                 }
                 assertThat(retained).isEqualTo(original);
                 int port = restarted.port();
@@ -276,12 +278,22 @@ abstract class PackagedInvocationTestSupport extends PackagedApiTestSupport {
         assertThat(order.body()).containsExactly(ORDER);
     }
 
-    // 对比所有业务表和旧迁移历史的完整行摘要，调用前后也不得增加正文存储。
+    // 跨版本核对旧业务行及原迁移历史。
+    Map<String, String> legacyBusinessRows(int baseline) throws Exception {
+        return businessRows(baseline, true);
+    }
+
+    // 当前版本调用和重启前后比较完整行，包括新列。
     Map<String, String> businessRows(int baseline) throws Exception {
+        return businessRows(baseline, false);
+    }
+
+    // 迁移历史始终按指定版本截取，业务表只在跨版本比较时投影。
+    private Map<String, String> businessRows(int baseline, boolean legacy) throws Exception {
         Map<String, String> result = new LinkedHashMap<>();
         for (String table : List.of("platform_user", "account_role_change", "api_key", "api_draft",
                 "api_config_version", "api_working_draft", "platform_api", "bootstrap_state")) {
-            result.put(table, tableFingerprint(table));
+            result.put(table, legacy ? legacyFingerprint(table, baseline, "") : tableFingerprint(table));
         }
         result.put("V1-V" + baseline, tableFingerprint("(SELECT * FROM flyway_schema_history WHERE version::int <= " + baseline + ")"));
         return result;

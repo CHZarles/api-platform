@@ -45,8 +45,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @Testcontainers
 class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
     private static final String BASELINE = "72381bc0706d4b38cfd13ec38f5bc030475b0418";
-    private static final String OLD_DRAFT_COLUMNS = "id,name,description,method,upstream_base_url,upstream_path,"
-            + "input_fields_json,upstream_auth,timeout_seconds,request_example,response_example,revision";
     record LegacyData(JsonNode adminIdentity, JsonNode userIdentity, String adminCookie, String userCookie,
                       List<JsonNode> drafts, List<JsonNode> versions, List<JsonNode> states,
                       List<JsonNode> catalog, List<String> secrets, JsonNode keyList) { }
@@ -81,6 +79,7 @@ class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
             String workId = UUID.randomUUID().toString();
             String workPath = management + "/working-drafts/" + workId;
             try (var app = launch(CURRENT_JAR, "default-off", false)) {
+                assertNoUpstreamTokens();
                 assertThat(dataFingerprint()).as("V12 preserves every old persisted field before HTTP access")
                         .isEqualTo(originalRows);
                 assertThat(number("SELECT count(*) FROM api_draft WHERE owner_api_id IS NOT NULL "
@@ -111,6 +110,7 @@ class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
             JsonNode v2;
             JsonNode v2Catalog;
             try (var app = launch(CURRENT_JAR, "environment-on", true)) {
+                assertNoUpstreamTokens();
                 assertThat(json(get(admin, app.port(), workPath, null), 200)).isEqualTo(saved);
                 v2 = json(write(admin, app.port(), workPath + "/publication", "POST", "{\"revision\":1}"), 200);
                 assertThat(v2.get("apiId").asText()).isEqualTo(api);
@@ -130,6 +130,7 @@ class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
             String nextId = UUID.randomUUID().toString();
             String nextPath = management + "/working-drafts/" + nextId;
             try (var app = launch(CURRENT_JAR, "off-with-v2", false)) {
+                assertNoUpstreamTokens();
                 assertThat(json(get(user, app.port(), "/api/catalog/" + api, null), 200)).isEqualTo(v2Catalog);
                 for (String secret : legacy.secrets()) {
                     assertInvocation(raw, app.port(), v2Catalog, secret, 2, "/stock-v2", calls);
@@ -154,6 +155,7 @@ class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
                 verifyPackagedDocumentation(raw, app.port());
             }
             try (var app = launch(CURRENT_JAR, "down-restart", false)) {
+                assertNoUpstreamTokens();
                 assertThat(json(get(admin, app.port(), nextPath, null), 200)).isEqualTo(nextSaved);
                 assertThat(json(get(admin, app.port(), management + "/working-draft", null), 200)).isEqualTo(nextSaved);
                 assertThat(json(get(admin, app.port(), management, null), 200).get("status").asText()).isEqualTo("UNPUBLISHED");
@@ -365,8 +367,7 @@ class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
         Map<String, String> result = new LinkedHashMap<>();
         for (String table : List.of("api_draft", "api_config_version", "platform_api", "platform_user", "api_key",
                 "spring_session", "spring_session_attributes")) {
-            String source = table.equals("api_draft") ? "(SELECT " + OLD_DRAFT_COLUMNS + " FROM api_draft)" : table;
-            result.put(table, tableFingerprint(source));
+            result.put(table, legacyFingerprint(table, 11, ""));
         }
         return result;
     }
@@ -375,6 +376,12 @@ class ApiWorkingDraftPackagedIT extends PackagedApiTestSupport {
 
 // 两套同库升级验收共用进程与 HTTP 工具，各自持有独立数据库和进程日志。
 abstract class PackagedApiTestSupport {
+    private static final String V11_DRAFT_COLUMNS = "id,name,description,method,upstream_base_url,upstream_path,"
+            + "input_fields_json,upstream_auth,timeout_seconds,request_example,response_example,revision";
+    private static final String V12_DRAFT_COLUMNS = V11_DRAFT_COLUMNS + ",owner_api_id,base_version_number";
+    private static final String V8_VERSION_COLUMNS = "api_id,version_number,source_draft_id,source_revision,name,"
+            + "description,method,upstream_base_url,upstream_path,input_fields_json,upstream_auth,"
+            + "timeout_seconds,timeout_defaulted,request_example,response_example";
     static final String PASSWORD = "packaged-working-draft-test-password";
     static final Path CURRENT_JAR = Path.of("target", "identity-0.1.0.jar").toAbsolutePath();
     final ObjectMapper mapper = new ObjectMapper();
@@ -483,6 +490,23 @@ abstract class PackagedApiTestSupport {
         return client.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port
                 + catalog.get("invocationPath").asText() + "?sku=A1")).timeout(Duration.ofSeconds(15))
                 .header("Authorization", "Bearer " + secret).GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    // 跨版本只比较基线已有的全部字段，按需排除升级后发布的新行。
+    String legacyFingerprint(String table, int baseline, String where) throws Exception {
+        String columns = switch (table) {
+            case "api_draft" -> baseline == 11 ? V11_DRAFT_COLUMNS : V12_DRAFT_COLUMNS;
+            case "api_config_version" -> V8_VERSION_COLUMNS;
+            default -> "*";
+        };
+        return tableFingerprint("(SELECT " + columns + " FROM " + table + where + ")");
+    }
+
+    // 升级和重启都不能为无上游凭证的草稿或版本生成密文。
+    void assertNoUpstreamTokens() throws SQLException {
+        for (String table : List.of("api_draft", "api_config_version")) {
+            assertThat(number("SELECT count(upstream_token_ciphertext) FROM " + table)).as(table).isZero();
+        }
     }
 
     // 表名和投影均为测试内固定常量，聚合完整原行并只返回摘要。

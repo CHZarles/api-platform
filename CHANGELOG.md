@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Fix V17 upgrade-test fingerprints by comparing every baseline configuration column and independently checking that new ciphertext columns remain NULL. Preserve full-row comparisons for current-schema invocation and restart checks. Full verification passes 613 Surefire and 5 Failsafe tests.
+
 - Implement version-bound upstream Bearer credentials for #6. Add V17 ciphertext columns, deployment-key loading, write-only draft handling, encrypted publication copies and request-local Authorization injection. The unchanged HTTPS GET contract and 424 affected tests pass locally. Full Bearer failure, concurrency, packaged upgrade and deployment acceptance remain pending.
 
 - Add the first real HTTPS upstream Bearer contract test for #6. Confirm the existing V16 implementation rejects draft creation with 400 where the contract requires 201. Verify the TLS fixture with a temporary NONE control and retain the existing GET regression. RED phase only; no production or migration changes.

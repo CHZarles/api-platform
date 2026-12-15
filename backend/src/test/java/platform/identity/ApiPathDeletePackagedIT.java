@@ -62,11 +62,11 @@ class ApiPathDeletePackagedIT extends PackagedInvocationTestSupport {
             }
             String adminCookie = cookie(admin);
             String userCookie = cookie(user);
-            var original = businessRows(15);
+            var original = legacyBusinessRows(15);
             var sessions = sessionRows();
             verifyRollback(16);
             verifyDeleteStillRejected();
-            assertThat(businessRows(15)).isEqualTo(original);
+            assertThat(legacyBusinessRows(15)).isEqualTo(original);
             assertThat(sessionRows()).isEqualTo(sessions);
 
             var named = new ArrayList<Publication>();
@@ -75,10 +75,11 @@ class ApiPathDeletePackagedIT extends PackagedInvocationTestSupport {
                 try (var app = launch(CURRENT_JAR, run, false)) {
                     int port = app.port();
                     verifyMigration(16);
+                    assertNoUpstreamTokens();
                     verifyInvocationDocs(raw, port, secret);
                     assertThat(sessionRows()).isEqualTo(sessions);
                     if (published == null) {
-                        assertThat(businessRows(15)).isEqualTo(original);
+                        assertThat(legacyBusinessRows(15)).isEqualTo(original);
                         verifyMethodConstraints();
                         for (String method : List.of("GET", "DELETE")) {
                             var content = completeContent(origin, "/orders/{sku}").put("method", method);
