@@ -202,7 +202,7 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 
 [传输 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerTransportApiTests.java)覆盖五方法的具名 PATH、GET/DELETE 查询及 POST/PUT/PATCH 原始 JSON。调用端显式提交会话 Cookie、CSRF 和私有头，上游仅收到版本 Bearer，不收到这些调用端材料。另有 HTTP NONE、无效 Key、缺必填字段、证书不受信、主机名错误、重定向、上游 401 和合法 JSON 回显 Token 的对照。TLS 两类负例均有先前成功握手，保持默认信任与主机名校验。受理后故障保留版本头，不重试；重定向不跟随，合法回显保留原字节，不生成公开秘密示例。
 
-[管理 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerManagementApiTests.java)补充两种来源的普通用户、错误 CSRF、真实锁等待后撤权、过时修订及加密写入后回滚。每次拒绝比较四张 API 业务表，后续发布和调用确认未换成被拒绝的 Token。初始与工作来源的创建、保存及发布遇到提交确认丢失或 TCP 断连后，测试只 GET 原编号核对修订和回执，不重发秘密；检查实际写入次数、行数及最终 B 调用。还验证未填超时在版本中生效为 30 秒但复制后仍未填、显式 30 的默认标志为 false、归档保留只读密文，以及默认关闭再次发布时可复制和暂存 B，但仍只能调用 V1/A。测试中的只读恢复流程不代表正式前端已实现同一流程。
+[管理 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerManagementApiTests.java)补充两种来源的普通用户、错误 CSRF、真实锁等待后撤权、过时修订及加密写入后回滚。每次拒绝比较四张 API 业务表，后续发布和调用确认未换成被拒绝的 Token。初始与工作来源的创建、保存及发布遇到提交确认丢失或 TCP 断连后，测试只 GET 原编号核对修订和回执，不重发秘密；核对三条写请求日志、业务行数及最终 B 调用。还验证未填超时在版本中生效为 30 秒但复制后仍未填、显式 30 的默认标志为 false、归档保留只读密文，以及默认关闭再次发布时可复制和暂存 B，但仍只能调用 V1/A。测试中的只读恢复流程不代表正式前端已实现同一流程。
 
 现有历史基线升级与重启回归通过。升级指纹逐列保留旧字段，并独立确认新增密文列为空。此结果不替代下表的 V16 专项升级与 Bearer 重启验收。实际命令及结果由 [CHANGELOG](../../CHANGELOG.md) 和 Issue #6 记录。运行期 Bearer 验收已覆盖下表前五组，真实 V16 专项升级、密钥启动配置与重启验收仍待完成，不据此声明完整切片交付。
 
