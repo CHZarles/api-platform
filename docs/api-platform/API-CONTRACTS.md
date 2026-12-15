@@ -14,13 +14,13 @@
 | 使用 Key 调用 GET、POST、PUT、PATCH、DELETE API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
 | POST、PUT、PATCH 的 JSON 正文 | [正文与传输](INVOCATION-HTTP-API.md#post-正文) · [配置与目录](API-HTTP-API.md#post-配置与目录扩展计划) |
 | 具名 PATH 与 DELETE 空正文 | [路径与输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认) · [保存、发布与目录](API-HTTP-API.md#path-与-delete-配置扩展) |
-| 上游 Bearer，首条 GET 本地验证通过，完整切片未交付 | [只写 Token 与发布](API-HTTP-API.md#上游-bearer-配置设计) · [工作来源](API-WORKING-DRAFT-HTTP-API.md#上游-bearer-工作来源设计) · [调用](INVOCATION-HTTP-API.md#上游-bearer-调用设计) |
+| 上游 Bearer，凭据管理与首条 GET 本地验证通过，完整切片未交付 | [只写 Token 与发布](API-HTTP-API.md#上游-bearer-配置设计) · [工作来源](API-WORKING-DRAFT-HTTP-API.md#上游-bearer-工作来源设计) · [调用](INVOCATION-HTTP-API.md#上游-bearer-调用设计) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 
 后端构建从已断言的 HTTP 交互生成 `/docs/` 示例，随 JAR 提供。示例用于核对实际交互，不替代完整契约。接入时记录所用的后端版本或提交；文档中的计划端点不代表运行实例已提供该能力。启动、代理和示例构建见[开发指南](DEVELOPMENT.md)。
 
-五方法、PATH 和 HTTP 方法整改已合入主分支。本分支已接入上游 Bearer，首条 HTTPS GET 的保存、读取、发布、目录与 Key 调用通过本地真实 HTTP 验证；失败路径、换版并发、真实 V16 升级与重启仍待验收，完整切片尚未交付。混合 QUERY+BODY 未实现。正式前端的新方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 独立跟踪；后端合并不代表客户端验收或生产部署。
+五方法、PATH 和 HTTP 方法整改已合入主分支。本分支已接入上游 Bearer。初始及工作草稿的凭据保持、替换、清除、非法输入、缺凭据与 HTTP 原点发布拒绝，以及首条 HTTPS GET 的目录与 Key 调用通过本地真实 HTTP 验证。旧数据升级回归通过；Bearer 五方法矩阵、存储及密钥故障、换版并发、真实 V16 专项升级与 Bearer 重启仍待验收，完整切片尚未交付。测试入口见[调用实施设计](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划)。混合 QUERY+BODY 未实现。正式前端的新方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 独立跟踪；后端合并不代表客户端验收或生产部署。
 
 ## 契约边界
 

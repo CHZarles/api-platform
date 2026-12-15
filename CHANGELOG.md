@@ -2,6 +2,8 @@
 
 ## 2026-12-15
 
+- Verify upstream Bearer credential management through real HTTP for both initial and working drafts. Cover keep, replace, all three clear forms, no resurrection, invalid writes without revision changes, and missing-token/HTTP-origin publication rejection. Independent Key calls prove V1 retains A until V2 publishes B. All 11 new cases and 175 related regressions pass. Bearer concurrency, storage/key faults, the five-method matrix and dedicated V16 upgrade/restart acceptance remain pending.
+
 - Fix V17 upgrade-test fingerprints by comparing every baseline configuration column and independently checking that new ciphertext columns remain NULL. Preserve full-row comparisons for current-schema invocation and restart checks. Full verification passes 613 Surefire and 5 Failsafe tests.
 
 - Implement version-bound upstream Bearer credentials for #6. Add V17 ciphertext columns, deployment-key loading, write-only draft handling, encrypted publication copies and request-local Authorization injection. The unchanged HTTPS GET contract and 424 affected tests pass locally. Full Bearer failure, concurrency, packaged upgrade and deployment acceptance remain pending.

@@ -192,7 +192,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 ### 上游 Bearer 升级准备
 
-以下是 [V17](API-DATABASE-DESIGN.md#v17-上游-bearer-设计) 的升级要求，真实旧版本升级与生产部署仍待验证。当前本地验证范围见[契约入口](API-CONTRACTS.md)。
+以下是 [V17](API-DATABASE-DESIGN.md#v17-上游-bearer-设计) 的升级要求。现有历史基线升级回归已通过，真实 V16 专项升级、Bearer 重启与生产部署仍待验证。当前本地验证范围见[契约入口](API-CONTRACTS.md)。
 
 1. 按 [ADR-0020](adr/0020-configuration-secrets.md) 在仓库和镜像外单独生成并保管 32 个安全随机字节。密钥文件使用带填充的标准 Base64，单行 ASCII，末尾允许一个 LF。只读挂载给应用账号，环境变量 `API_UPSTREAM_TOKEN_KEY_FILE` 只传文件路径，对应 Spring 属性 `api.upstream-token.key-file`。所有实例和重启使用同一份密钥。单独受控备份，与数据库配套恢复。
 2. 协调升级[管理客户端及脚本](API-HTTP-API.md#上游-bearer-配置设计)。停入口，排空调用与管理事务，停止全部旧实例，再由新应用迁移。旧版不能识别 Bearer，也不能正确替换密文字段。不得混服或把旧应用接回新库。再次发布仍默认关闭。

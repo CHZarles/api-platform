@@ -392,7 +392,7 @@ DELETE 按 D6-Q2 使用空正文，不沿用 U-Q1 的 JSON 对象要求。HTTP �
 
 ## 上游 Bearer 凭据需求
 
-本节属于 #6。B-Q1 至 B-Q3 已于 2026-12-14 获用户确认，[配置契约](API-HTTP-API.md#上游-bearer-配置设计)和[版本规则](API-DOMAIN-MODEL.md#上游-bearer-版本设计)已接入后端。首条 HTTPS GET 全流程通过本地验证，完整验收仍待完成，见[交付状态](API-CONTRACTS.md)。
+本节属于 #6。B-Q1 至 B-Q3 已于 2026-12-14 获用户确认，[配置契约](API-HTTP-API.md#上游-bearer-配置设计)和[版本规则](API-DOMAIN-MODEL.md#上游-bearer-版本设计)已接入后端。当前验证范围及未完成项见[交付状态](API-CONTRACTS.md)。
 
 ### Bearer 参与者与范围
 
