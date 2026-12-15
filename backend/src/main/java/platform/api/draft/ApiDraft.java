@@ -19,6 +19,7 @@ class ApiDraft {
     @Column(name = "upstream_path", columnDefinition = "text") private String upstreamPath;
     @Column(name = "input_fields_json", columnDefinition = "text") private String inputFieldsJson;
     @Column(name = "upstream_auth", length = 8) private String upstreamAuth;
+    @Column(name = "upstream_token_ciphertext", columnDefinition = "bytea") private byte[] ciphertext;
     @Column(name = "timeout_seconds") private Integer timeoutSeconds;
     @Column(name = "request_example", columnDefinition = "text") private String requestExample;
     @Column(name = "response_example", columnDefinition = "text") private String responseExample;
@@ -30,7 +31,7 @@ class ApiDraft {
     protected ApiDraft() { }
 
     // 示例原文直接存储，字段定义保留顺序及可空成员。
-    ApiDraft(CreateDraft command, ObjectMapper mapper) {
+    ApiDraft(CreateDraft command, byte[] ciphertext, ObjectMapper mapper) {
         id = command.id();
         var draft = command.content();
         name = draft.name();
@@ -40,6 +41,7 @@ class ApiDraft {
         upstreamPath = draft.upstreamPath();
         inputFieldsJson = draft.inputFields() == null ? null : mapper.writeValueAsString(draft.inputFields());
         upstreamAuth = draft.upstreamAuth();
+        this.ciphertext = ciphertext == null ? null : ciphertext.clone();
         timeoutSeconds = draft.timeoutSeconds();
         requestExample = draft.requestExample();
         responseExample = draft.responseExample();
@@ -55,18 +57,20 @@ class ApiDraft {
         return ownerApiId == null && baseVersionNumber == null;
     }
 
+    // 保存或发布只使用当前行的凭据，不暴露实体数组。
+    byte[] ciphertext() {
+        DraftCredentials.configured(upstreamAuth, ciphertext);
+        return ciphertext == null ? null : ciphertext.clone();
+    }
+
     // 详情只从已保存的配置构造，不生成发布状态或调用地址。
     DraftDetail detail(ObjectMapper mapper) {
-        java.util.List<InputField> fields = inputFieldsJson == null ? null : mapper.readValue(inputFieldsJson,
-                mapper.getTypeFactory().constructCollectionType(java.util.List.class, InputField.class));
-        return new DraftDetail(id, name, "DRAFT", description, method, upstreamBaseUrl, upstreamPath, fields,
-                upstreamAuth, timeoutSeconds, requestExample, responseExample);
+        return content(mapper).detail(id);
     }
 
     // 发布只读取已持久化字段，不使用请求中的配置。
     DraftContent content(ObjectMapper mapper) {
-        var detail = detail(mapper);
-        return new DraftContent(name, description, method, upstreamBaseUrl, upstreamPath, detail.inputFields(),
-                upstreamAuth, timeoutSeconds, requestExample, responseExample);
+        return DraftSnapshots.content(new DraftSnapshots.StoredContent(name, description, method, upstreamBaseUrl,
+                upstreamPath, inputFieldsJson, upstreamAuth, ciphertext, timeoutSeconds, requestExample, responseExample), mapper);
     }
 }

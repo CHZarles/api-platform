@@ -19,7 +19,7 @@
 | `UpstreamResponse` | 已校验的状态和原始 JSON 字节，或 204 空正文。不携带未验证的网络流。 |
 | `InvocationProblem` | 固定状态、错误码、可选字段错误与受限 Allow 集合。不拼接请求、响应原文或异常文本。 |
 
-所有方法共用安全链、受理、输入校验和网络客户端。没有独立方法服务、插件注册表或通用代理框架。上游认证当前仅支持 NONE，不使用网页登录资格替代 Key 调用资格。
+所有方法共用安全链、受理、输入校验和网络客户端。没有独立方法服务、插件注册表或通用代理框架。上游认证支持 NONE 和版本绑定的 Bearer，不使用网页登录资格替代 Key 调用资格。
 
 ## 组件与方法
 
@@ -67,7 +67,7 @@ WHERE a.api_id = ? AND a.status='PUBLISHED';
 
 ## 上游 Bearer 受理设计
 
-以下是[调用目标契约](INVOCATION-HTTP-API.md#上游-bearer-调用设计)的实施顺序，尚未实现。保持 `invocation-admit` 的锁、事务时限和版本选择。查询只增加同一行的 `v.upstream_token_ciphertext`，不读取草稿或历史版本。
+以下是[调用契约](INVOCATION-HTTP-API.md#上游-bearer-调用设计)的实施顺序。保持 `invocation-admit` 的锁、事务时限和版本选择。查询只增加同一行的 `v.upstream_token_ciphertext`，不读取草稿或历史版本。
 
 ```mermaid
 sequenceDiagram
@@ -192,7 +192,7 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 
 ### 上游 Bearer 验收计划
 
-下表为实施用例。首条 [HTTPS Bearer 契约](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java)已完成红测：V16 创建草稿预期 `201`，实际 `400`。同路径的临时 `NONE` 对照已验证 HTTPS 与后续调用流程，原有 GET 回归通过；Bearer 创建后的断言尚未执行，其余用例待实现后验收。
+首条 [HTTPS Bearer 契约](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java)已先红后绿。保存、重读、发布、独立目录读取及 Key 调用通过，管理操作零上游请求，调用只发送一次、注入版本 Token 并返回原 JSON 与 V1 头；原有 NONE GET 回归通过。下表其余 Bearer 用例仍待验收，不据此声明完整切片交付。
 
 复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 的 Key 客户端。计数上游使用 `HttpsServer`，证书 SAN 匹配 `127.0.0.1`，测试进程独立信任测试 CA。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
 

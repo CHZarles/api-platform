@@ -12,9 +12,9 @@
 | API 配置 | 草稿保存与查阅、未发布草稿修改、首次发布和版本查阅；管理员通过 HTTP 下架并读取当前状态 |
 | API 目录 | 正常登录用户通过 HTTP 分页读取尚未下架的已发布 API，按编号读取文档详情 |
 | 个人 API Key | 普通用户通过 HTTP 创建、分页读取本人元数据和永久撤销；完整值仅随创建成功返回 |
-| API 调用 | Key 调用五种已支持方法，支持固定路径与具名 PATH；上游认证仅 NONE，状态与 JSON 按调用契约返回，含输入校验及明确错误 |
+| API 调用 | Key 调用五种已支持方法，支持固定路径与具名 PATH；上游认证支持 NONE，并已打通 Bearer 首条 GET，验证范围见[契约入口](docs/api-platform/API-CONTRACTS.md) |
 
-下架停止新的目录读取和调用，保留管理历史及已受理调用。共享工作草稿和再次发布已实现，再次发布默认关闭。归档保留只读草稿和发布历史。五方法、具名 PATH 与 HTTP 协议整改均已合入主分支。调用记录、上游 Bearer、QUERY+BODY 混合输入、重新上架和版本回滚尚未实现。完整目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)，后端验证记录见[开发日志](CHANGELOG.md)。正式前端的方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 跟踪，不从后端能力表推断网页交付或生产部署。
+下架停止新的目录读取和调用，保留管理历史及已受理调用。共享工作草稿和再次发布已实现，再次发布默认关闭。归档保留只读草稿和发布历史。五方法、具名 PATH 与 HTTP 协议整改均已合入主分支。本分支的 Bearer 首条 HTTPS GET 已通过本地验证，完整验收尚未完成。调用记录、QUERY+BODY 混合输入、重新上架和版本回滚尚未实现。完整目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)，后端验证记录见[开发日志](CHANGELOG.md)。正式前端的方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 跟踪，不从后端能力表推断网页交付或生产部署。
 
 ## 快速开始
 

@@ -61,6 +61,7 @@ class UpstreamClient implements DisposableBean {
         request.setPath(call.target().getRawPath() + (call.target().getRawQuery() == null ? "" : "?" + call.target().getRawQuery()));
         request.setHeader("Accept", "application/json");
         request.setHeader("Accept-Encoding", "identity");
+        call.published().upstreamToken().ifPresent(token -> request.setHeader("Authorization", token.authorizationValue()));
         request.setConfig(RequestConfig.custom().setAuthenticationEnabled(false).setHardCancellationEnabled(true)
                 .setConnectTimeout(Timeout.ofSeconds(seconds)).setConnectionRequestTimeout(Timeout.ofSeconds(seconds))
                 .setResponseTimeout(Timeout.ofSeconds(seconds)).build());

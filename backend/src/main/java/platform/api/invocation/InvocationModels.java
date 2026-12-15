@@ -9,6 +9,7 @@ import platform.api.ApiInputs.InputField;
 import platform.api.ApiInputs.InvocationMethod;
 import platform.api.ApiInputs.Location;
 import platform.api.PathTemplate;
+import platform.api.UpstreamToken;
 import tools.jackson.core.JsonToken;
 
 // 调用快照只携带已经校验的配置和本次执行材料。
@@ -42,10 +43,12 @@ final class InvocationModels {
         @Override public String toString() { return "JsonBody[REDACTED]"; }
     }
     record PublishedInvocation(UUID apiId, int versionNumber, InvocationMethod method, URI origin, PathTemplate template,
-                               List<InputField> fields, int timeoutSeconds) {
+                               List<InputField> fields, int timeoutSeconds, Optional<UpstreamToken> upstreamToken) {
         // 受理前核实模板与字段一一对应，不能把坏快照当作调用者缺参。
         PublishedInvocation {
             fields = List.copyOf(fields);
+            if (upstreamToken.isPresent() && !"https".equalsIgnoreCase(origin.getScheme()))
+                throw new IllegalArgumentException("Invalid credential target");
             var names = fields.stream().filter(field -> field.location() == Location.PATH)
                     .map(InputField::name).collect(java.util.stream.Collectors.toSet());
             if (!template.names().equals(names)) throw new IllegalArgumentException("Invalid template fields");

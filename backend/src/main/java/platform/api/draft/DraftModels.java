@@ -2,7 +2,9 @@ package platform.api.draft;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import platform.api.UpstreamToken;
 
 final class DraftModels {
     // 类型只描述已填写配置，不注入发布或调用默认值。
@@ -14,16 +16,28 @@ final class DraftModels {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record DraftContent(String name, String description, String method, String upstreamBaseUrl,
                        String upstreamPath, List<InputField> inputFields, String upstreamAuth,
-                       Integer timeoutSeconds, String requestExample, String responseExample) {
+                       Boolean upstreamTokenConfigured, Integer timeoutSeconds, String requestExample, String responseExample) {
+        // 只在持久化结果确定后附加认证元数据。
+        DraftContent withTokenConfigured(Boolean configured) {
+            return new DraftContent(name, description, method, upstreamBaseUrl, upstreamPath, inputFields,
+                    upstreamAuth, configured, timeoutSeconds, requestExample, responseExample);
+        }
+
         // 用同一配置构造回执，避免提交后另读产生竞争结果。
         DraftDetail detail(UUID id) {
             return new DraftDetail(id, name, "DRAFT", description, method, upstreamBaseUrl, upstreamPath,
-                    inputFields, upstreamAuth, timeoutSeconds, requestExample, responseExample);
+                    inputFields, upstreamAuth, upstreamTokenConfigured, timeoutSeconds, requestExample, responseExample);
         }
     }
 
-    record CreateDraft(UUID id, DraftContent content) { }
-    record UpdateDraft(long revision, DraftContent content) { }
+    record CreateDraft(UUID id, DraftContent content, Optional<UpstreamToken> replacement) {
+        // 创建命令不输出请求内容。
+        @Override public String toString() { return "CreateDraft[REDACTED]"; }
+    }
+    record UpdateDraft(long revision, DraftContent content, Optional<UpstreamToken> replacement) {
+        // 保存命令不输出请求内容。
+        @Override public String toString() { return "UpdateDraft[REDACTED]"; }
+    }
     record PublishCommand(long revision) { }
     record PublishedInputField(String location, String name, String type, boolean required) {
         // 已发布行必须完整，损坏存储不能作为成功快照返回。
@@ -37,7 +51,8 @@ final class DraftModels {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record PublishableContent(String name, String description, String method, String upstreamBaseUrl,
                               String upstreamPath, List<PublishedInputField> inputFields, String upstreamAuth,
-                              int timeoutSeconds, boolean timeoutDefaulted, String requestExample, String responseExample) {
+                              Boolean upstreamTokenConfigured, int timeoutSeconds, boolean timeoutDefaulted,
+                              String requestExample, String responseExample) {
         // 复制字段集合，避免快照被调用方修改。
         PublishableContent {
             java.util.Objects.requireNonNull(name);
@@ -70,7 +85,8 @@ final class DraftModels {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record DraftDetail(UUID id, String name, String status, String description, String method,
                        String upstreamBaseUrl, String upstreamPath, List<InputField> inputFields,
-                       String upstreamAuth, Integer timeoutSeconds, String requestExample, String responseExample) { }
+                       String upstreamAuth, Boolean upstreamTokenConfigured, Integer timeoutSeconds,
+                       String requestExample, String responseExample) { }
 
     record DraftSummary(UUID id, String name, String status) { }
     record DraftPage(List<DraftSummary> items, UUID nextAfter) { }

@@ -2,8 +2,10 @@ package platform.api.draft;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import platform.api.UpstreamToken;
 import platform.identity.auth.web.ErrorResponses.FieldError;
 import tools.jackson.databind.JsonNode;
 import static platform.api.draft.DraftModels.*;
@@ -11,7 +13,7 @@ import static platform.api.draft.WorkingDraftModels.*;
 
 final class WorkingDraftValidation {
     private static final Set<String> CONFIGURATION_FIELDS = Set.of("name", "description", "method", "upstreamBaseUrl",
-            "upstreamPath", "inputFields", "upstreamAuth", "timeoutSeconds", "requestExample", "responseExample");
+            "upstreamPath", "inputFields", "upstreamAuth", "upstreamToken", "timeoutSeconds", "requestExample", "responseExample");
 
     // 只在新接口边界包装原始配置规则，不改变初始草稿契约。
     private WorkingDraftValidation() { }
@@ -33,15 +35,17 @@ final class WorkingDraftValidation {
         long revision = integer(body, "revision", 0, 9007199254740991L, errors);
         JsonNode configuration = body.get("configuration");
         DraftContent content = null;
+        Optional<UpstreamToken> replacement = Optional.empty();
         if (configuration == null) DraftValidation.add(errors, "configuration", "REQUIRED");
         else if (!configuration.isObject()) DraftValidation.add(errors, "configuration", "INVALID_TYPE");
         else {
             var nested = new ArrayList<FieldError>();
             DraftValidation.unexpected(configuration, CONFIGURATION_FIELDS, "$", nested);
             content = DraftValidation.validateContent(configuration, nested);
+            replacement = DraftValidation.validateToken(configuration, nested);
             errors.addAll(configurationErrors(nested));
         }
-        return errors.isEmpty() ? new SaveWorkingDraft(revision, content) : null;
+        return errors.isEmpty() ? new SaveWorkingDraft(revision, content, replacement) : null;
     }
 
     // JSON 整数字面量不接受指数、小数、字符串或显式 null。
