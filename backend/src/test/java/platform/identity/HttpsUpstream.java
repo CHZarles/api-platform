@@ -24,13 +24,44 @@ import org.apache.hc.client5.http.impl.classic.HttpClients;
 
 // 仅供隔离测试类使用，在 Spring 创建上游客户端前安装临时信任库。
 final class HttpsUpstream implements AutoCloseable {
-    record Request(String method, String target, HttpHeaders headers) { }
+    enum Certificate {
+        LOOPBACK("127.0.0.1", "IP"), LOCALHOST("localhost", "DNS");
+
+        final String host;
+        final String san;
+
+        // 临时证书只含一种主机标识，便于单独检验名称不匹配。
+        Certificate(String host, String type) {
+            this.host = host;
+            this.san = "SAN=" + type + ":" + host;
+        }
+    }
+
+    record Request(String method, String target, HttpHeaders headers, byte[] body) {
+        // 保存独立的原始字节快照。
+        Request {
+            body = body.clone();
+        }
+
+        // 各次断言不共享可写的正文。
+        @Override
+        public byte[] body() {
+            return body.clone();
+        }
+
+        // 测试失败时不展开私有目标、认证头或正文。
+        @Override
+        public String toString() {
+            return "Request[method=" + method + "]";
+        }
+    }
 
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private final Map<String, String> previous = new HashMap<>();
     private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     private final HttpsServer server;
     private final Path keyFile;
+    private final Certificate certificate;
 
     // 固定回包的测试沿用原有 JSON 响应。
     HttpsUpstream(Path directory, byte[] payload) throws Exception {
@@ -43,12 +74,18 @@ final class HttpsUpstream implements AutoCloseable {
 
     // 使用带回环地址 SAN 的临时证书，独立处理并发请求并在记录后交给测试回包。
     HttpsUpstream(Path directory, HttpHandler reply) throws Exception {
+        this(directory, reply, Certificate.LOOPBACK);
+    }
+
+    // 只改变证书名称与匹配的访问地址，不修改客户端校验策略。
+    HttpsUpstream(Path directory, HttpHandler reply, Certificate certificate) throws Exception {
+        this.certificate = certificate;
         keyFile = Files.write(directory.resolve("token.key"), Base64.getEncoder().encode(new SecureRandom().generateSeed(32)));
         var store = directory.resolve("server.p12");
         String password = UUID.randomUUID().toString();
         var keytool = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
                 "-genkeypair", "-alias", "upstream", "-keyalg", "EC", "-dname", "CN=Test Upstream",
-                "-ext", "BC=ca:true", "-ext", "SAN=IP:127.0.0.1", "-validity", "1",
+                "-ext", "BC=ca:true", "-ext", certificate.san, "-validity", "1",
                 "-storetype", "PKCS12", "-keystore", store.toString(), "-storepass:env", "STORE_PASSWORD");
         keytool.environment().put("STORE_PASSWORD", password);
         if (keytool.inheritIO().start().waitFor() != 0) throw new IllegalStateException("Test certificate generation failed");
@@ -76,7 +113,8 @@ final class HttpsUpstream implements AutoCloseable {
                     return;
                 }
                 requests.add(new Request(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
-                        HttpHeaders.of(exchange.getRequestHeaders(), (name, value) -> true)));
+                        HttpHeaders.of(exchange.getRequestHeaders(), (name, value) -> true),
+                        exchange.getRequestBody().readAllBytes()));
                 reply.handle(exchange);
             }
         });
@@ -93,13 +131,18 @@ final class HttpsUpstream implements AutoCloseable {
 
     // 只公开本次随机端口上的 HTTPS 原点。
     String origin() {
-        return "https://127.0.0.1:" + server.getAddress().getPort();
+        return "https://" + certificate.host + ":" + server.getAddress().getPort();
     }
 
     // 用与正式客户端相同的默认 TLS 和主机名校验完成真实握手。
     int healthStatus() throws Exception {
+        return healthStatus(origin());
+    }
+
+    // 可对同一监听端口使用不同主机名，区分握手校验失败和连接拒绝。
+    int healthStatus(String origin) throws Exception {
         try (var client = HttpClients.createDefault()) {
-            return client.execute(new HttpGet(origin() + "/health"), response -> response.getCode());
+            return client.execute(new HttpGet(origin + "/health"), response -> response.getCode());
         }
     }
 

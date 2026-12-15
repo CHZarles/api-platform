@@ -200,15 +200,17 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 
 [换版并发 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerConcurrencyApiTests.java)验证三种交错。发布暂停在真实版本 INSERT 之后，通过 `pg_locks` 和 `pg_blocking_pids` 确认调用正在等待该发布事务，释放前零上游请求。提交后仅调用 V2/B，回滚后仅调用 V1/A，四张 API 业务表保持不变。已受理的 V1/A 暂停上游回包时，V2 发布和新调用先完成；放行后旧调用仍返回 V1/A 的结果。各次调用核对私有路径、唯一 Authorization、状态码、原始 JSON 字节和版本头，每次仅一条上游请求，不以 sleep 推测先后。
 
-现有历史基线升级与重启回归通过。升级指纹逐列保留旧字段，并独立确认新增密文列为空。此结果不替代下表的 V16 专项升级与 Bearer 重启验收。实际命令及结果由 [CHANGELOG](../../CHANGELOG.md) 和 Issue #6 记录。Bearer 五方法矩阵、专项权限与其他事务故障等剩余项仍待完成，不据此声明完整切片交付。
+[传输 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerTransportApiTests.java)覆盖五方法的具名 PATH、GET/DELETE 查询及 POST/PUT/PATCH 原始 JSON。调用端显式提交会话 Cookie、CSRF 和私有头，上游仅收到版本 Bearer，不收到这些调用端材料。另有 HTTP NONE、无效 Key、缺必填字段、证书不受信、主机名错误、重定向、上游 401 和合法 JSON 回显 Token 的对照。TLS 两类负例均有先前成功握手，保持默认信任与主机名校验。受理后故障保留版本头，不重试；重定向不跟随，合法回显保留原字节，不生成公开秘密示例。
 
-复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 的 Key 客户端。计数上游使用 `HttpsServer`，证书 SAN 匹配 `127.0.0.1`，测试进程独立信任测试 CA。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
+现有历史基线升级与重启回归通过。升级指纹逐列保留旧字段，并独立确认新增密文列为空。此结果不替代下表的 V16 专项升级与 Bearer 重启验收。实际命令及结果由 [CHANGELOG](../../CHANGELOG.md) 和 Issue #6 记录。Bearer 专项权限与其他事务故障等剩余项仍待完成，不据此声明完整切片交付。
+
+复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 存储的 Key 客户端。计数上游使用 `HttpsServer`，证书 SAN 按夹具匹配 `127.0.0.1` 或 `localhost`，测试进程独立信任测试 CA。传输测试先验证两张独立证书各自可握手，再只信任其中一张；访问受信 DNS 证书的 IP 地址验证主机名错误，访问另一张证书的正确 IP 验证不受信。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
 
 | 顺序与夹具 | 可观察结果 |
 | --- | --- |
 | 1. `ApiInvocationApiTests` 先在 V16 跑 GET 契约 | 管理员创建 HTTPS `/stock/{sku}`，必填 STRING PATH `sku`、可选 QUERY `q`，`BEARER` 配 A。首条断言要求 `201` 和已设置元数据，旧实现预期 `400`。实现后重读、发布、普通用户读目录，均零上游请求。用 Key 调用 `sku=42`、`q=a b`，上游只收到一次 `/stock/42?q=a%20b` 和唯一的 A 认证头。返回原 JSON 和 V1 头。 |
 | 2. `ApiBearerCredentialsApiTests`、`ApiBearerFaultApiTests` 与草稿边界测试 | 凭据保持、替换、清除、非法 PUT、两种发布错误路径和缺凭据与 HTTP 同时报错已通过。故障下历史重放、加解密失败的确定回滚已通过。Bearer 专项的原始超时复制、归档只读、修订冲突、锁内失权、普通用户拒绝、CSRF、提交结果未知和丢失回执核对仍待验收；原有 NONE 回归不替代这些检查。 |
-| 3. `ApiInvocationBoundaryTests` | 五方法分别验 PATH、QUERY 或原 JSON 字节。对照 HTTP `NONE` 无认证头。附加 Cookie、CSRF 和自定义头均不转发。无效 Key、字段拒绝不上游。证书或主机名错误按连接失败结束。重定向不跟随，401 只请求一次并返回平台 502。合法 JSON 回显 A 时逐字节相等。 |
+| 3. `ApiBearerTransportApiTests` | 已验证五方法 PATH、QUERY 或原 JSON 字节、唯一版本 Bearer、HTTP NONE 无认证头，以及显式提交的 Cookie、CSRF 和自定义头不转发。无效 Key、缺必填字段不上游。证书不受信或主机名错误按连接失败结束。重定向不跟随，401 只请求一次并返回平台 502。合法 JSON 回显 Token 逐字节相等。 |
 | 4. `ApiBearerConcurrencyApiTests`、`InvocationTestFaults` 与数据库等待点 | 已验证 V1 使用 A，建立工作来源后保持 A 再替换 B。隔离开启再次发布后，调用等待发布锁，回滚仍用 V1/A，提交才用 V2/B。上游闩锁暂停在途 V1 时，V2 发布及新调用先完成，旧响应放行后仍属 V1。核对配置、头、字节及各自一次上游请求。Bearer 配置下关闭新发布开关的专项拒绝仍待验收。 |
 | 5. `ApiBearerFaultApiTests`、`BearerDraftRedactionTests`、`BearerInvocationRedactionTests` | 已验证同值重新加密的字节不同、数据库无 Token 明文、非法组合被约束拒绝，以及截断、跨行互换、标签损坏、缺钥和错钥的故障边界。区分[元数据读取与实际使用](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)。保持、复制、发布失败无部分写入；受理失败无版本头且零上游，目录仍按投影读取。管理与历史响应、平台错误、捕获日志及脱敏 `toString` 均有断言。 |
 | 6. 沿用 `PackagedInvocationTestSupport` 增加 V16 升级 IT | 用 `2bdb8f659de81c824616e78e94f23a96ea484599` 构建旧 JAR，经 HTTP 写入未选草稿、五方法 NONE、工作来源、历史回执、会话与 Key。停旧进程，在两表约束替换之间注入失败。核对列、约束、业务行及迁移历史全部回滚。移除故障后同库升级，先无密钥复验旧行为，再带密钥保存、发布 Bearer 并重启，复验旧数据和新调用。 |
