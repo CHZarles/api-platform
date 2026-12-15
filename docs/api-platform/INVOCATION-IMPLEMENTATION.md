@@ -15,7 +15,7 @@
 | `PublishedInvocation` | API 编号、版本、方法、原点、模板、不可变字段列表和生效超时。读取时完整验证，模板与 PATH 定义对应。 |
 | `InvocationPayload` | 已解析方法、分别冻结的 PATH 与 QUERY 映射、可选 `JsonBody`。解码先检测重复，不能让 Map 覆盖重复输入。 |
 | `JsonBody` | 正文方法、原始 UTF-8 字节及顶层 token 索引。字节防御复制，诊断脱敏，不将数字转成 Java 数值。 |
-| `AdmittedCall` | 内部 Key/用户编号、版本快照、最终 URI 和可选正文。正文存在性及方法与版本一致，无网页身份或完整凭证。 |
+| `AdmittedCall` | 内部 Key/用户编号、版本快照、最终 URI 和可选正文。正文存在性及方法与版本一致，无网页身份或完整平台 Key。 |
 | `UpstreamResponse` | 已校验的状态和原始 JSON 字节，或 204 空正文。不携带未验证的网络流。 |
 | `InvocationProblem` | 固定状态、错误码、可选字段错误与受限 Allow 集合。不拼接请求、响应原文或异常文本。 |
 
@@ -64,6 +64,40 @@ WHERE a.api_id = ? AND a.status='PUBLISHED';
 3. 比较请求方法，再检查未知字段及已定义字段，构造最终 URI 和正文快照。
 4. 事务正常结束后交付拒绝或 `AdmittedCall`。事务结束异常覆盖预备结果，返回 `503 INVOCATION_READ_FAILED`，零上游请求。
 5. 释放锁与连接后才开始网络请求。后续撤销、禁用、下架或归档不取消已受理调用。
+
+## 上游 Bearer 受理设计
+
+以下是[调用目标契约](INVOCATION-HTTP-API.md#上游-bearer-调用设计)的实施顺序，尚未实现。保持 `invocation-admit` 的锁、事务时限和版本选择。查询只增加同一行的 `v.upstream_token_ciphertext`，不读取草稿或历史版本。
+
+```mermaid
+sequenceDiagram
+    participant Client as Key 客户端
+    participant Admission as InvocationAdmission
+    participant DB as PostgreSQL
+    participant Codec as UpstreamTokenCodec
+    participant HTTP as UpstreamClient
+    participant Target as HTTPS 上游
+    Client->>Admission: 通过入口检查的请求
+    Admission->>DB: 取锁、复核 Key 与账号、读取在线版本
+    Admission->>Codec: 确认 HTTPS 后按 API 编号和版本号解密
+    alt 版本解码失败
+        Admission->>DB: 结束事务并释放锁
+        Admission-->>Client: 503，无版本头，零上游请求
+    else 解码成功
+        Admission->>Admission: 比较方法、校验字段并构造 AdmittedCall
+        Admission->>DB: 结束事务并释放锁
+        opt 受理成功且事务结束已确认
+            Admission-->>HTTP: 由控制器交付已绑定的调用
+            HTTP->>Target: 附带一个 Authorization
+            Target-->>HTTP: 本次上游响应
+            HTTP-->>Client: 原响应规则和受理版本头
+        end
+    end
+```
+
+`InvocationAdmission.published` 先校验版本标识和目标。`NONE` 要求密文为空。`BEARER` 要求 HTTPS 和密文，调用[同一编解码器](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)的 `open`。未知方式、非法组合、密钥或解密故障都按版本读取失败退出，不继续比较方法或处理字段。
+
+`PublishedInvocation` 增加 `Optional<UpstreamToken>`，空值只表示已验证的 `NONE`。`AdmittedCall` 持有该快照。`UpstreamClient.execute` 在五种方法构造完请求后、提交执行器前，从本次快照设置一次 Authorization。继续禁用自动认证、重定向和重试。凭据只供本次请求，用完或失败后不缓存，不进入响应模型、共享客户端默认头或日志。不保证 JVM 立即擦除内存。
 
 <a id="当前版本选择的演进计划"></a>
 ## 当前版本与管理操作交错
@@ -155,3 +189,20 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 | `ApiPathDeletePackagedIT` | 真实 V15 升级 V16，原四方法、部分 PATH 草稿、历史回执、新 PATH/DELETE 和旧会话/Key。 |
 
 打包测试共用 `PackagedInvocationTestSupport`，停止旧 JAR 后同库升级。V1 至历史版本迁移原文保持不变，约束之间故障必须整体回滚。最终 JAR 不含测试夹具，HTTP 示例从通过断言的交互生成并脱敏。复验命令见[开发指南](DEVELOPMENT.md#http-复验)。正式前端按契约独立验收，不沿用后端内部页面断言。
+
+### 上游 Bearer 验收计划
+
+下表为后续实施用例，尚未执行。复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 的 Key 客户端。给计数上游补 `HttpsServer`，证书 SAN 匹配 `127.0.0.1`，测试进程独立信任测试 CA。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
+
+| 顺序与夹具 | 可观察结果 |
+| --- | --- |
+| 1. `ApiInvocationApiTests` 先在 V16 跑 GET 契约 | 管理员创建 HTTPS `/stock/{sku}`，必填 STRING PATH `sku`、可选 QUERY `q`，`BEARER` 配 A。首条断言要求 `201` 和已设置元数据，旧实现预期 `400`。实现后重读、发布、普通用户读目录，均零上游请求。用 Key 调用 `sku=42`、`q=a b`，上游只收到一次 `/stock/42?q=a%20b` 和唯一的 A 认证头。返回原 JSON 和 V1 头。 |
+| 2. `ApiDraftApiTests`、`ApiWorkingDraftApiTests` 与现有边界、故障测试 | 遍历[写入表](API-HTTP-API.md#上游-bearer-配置设计)，覆盖两种发布错误路径、缺凭据与 HTTP 同时报错、显式清除后再选、原始超时复制、重放、归档只读、修订冲突及锁内失权。验证普通用户拒绝、CSRF、确认回滚、丢失回执后只读核对。 |
+| 3. `ApiInvocationBoundaryTests` | 五方法分别验 PATH、QUERY 或原 JSON 字节。对照 HTTP `NONE` 无认证头。附加 Cookie、CSRF 和自定义头均不转发。无效 Key、字段拒绝不上游。证书或主机名错误按连接失败结束。重定向不跟随，401 只请求一次并返回平台 502。合法 JSON 回显 A 时逐字节相等。 |
+| 4. `ApiWorkingDraftTestFaults`、`InvocationTestFaults` 与数据库等待点 | V1 使用 A，建立工作来源后保持 A 再替换 B。开关关闭时新发布拒绝。隔离开启后观察调用等待发布锁，回滚仍用 A，提交才用 B。用上游闩锁暂停在途 V1，V2 发布及新调用均可完成。放行后核对旧请求 A、V1 头，新请求 B、V2 头及各自次数。 |
+| 5. 存储与输出边界 | 核对同值重新加密的字节不同，数据库无 Token 明文。注入非法组合、截断、跨行互换、标签损坏、缺钥和错钥，区分[元数据读取与实际使用](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)。检查保持、复制、发布失败均无部分写入。受理失败无版本头且零上游请求，目录仍按投影读取。检查管理与历史响应、平台错误、捕获日志及脱敏 `toString`。 |
+| 6. 沿用 `PackagedInvocationTestSupport` 增加 V16 升级 IT | 用 `2bdb8f659de81c824616e78e94f23a96ea484599` 构建旧 JAR，经 HTTP 写入未选草稿、五方法 NONE、工作来源、历史回执、会话与 Key。停旧进程，在两表约束替换之间注入失败。核对列、约束、业务行及迁移历史全部回滚。移除故障后同库升级，先无密钥复验旧行为，再带密钥保存、发布 Bearer 并重启，复验旧数据和新调用。 |
+
+打包验收还须区分密钥配置故障。显式空路径、不可读文件、非规范 Base64 或解码长度错误均启动失败，只输出固定配置错误。未设置变量仍可启动；格式合法的错钥只在解密时失败，不能把这两种情况当成配置格式错误。
+
+在 `backend` 执行 `./mvnw --batch-mode clean verify`。从通过断言的创建、读取、发布、调用和拒绝样本生成 REST Docs，在写片段前替换测试秘密。核对最终 JAR 的 `/docs/`、服务响应和构建日志。上游回显用例只断言原字节，不作为公开示例。

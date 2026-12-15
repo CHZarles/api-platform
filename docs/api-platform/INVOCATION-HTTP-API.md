@@ -12,6 +12,14 @@
 
 调用入口支持 GET、POST、PUT、PATCH、DELETE。HEAD、OPTIONS 和其他方法在凭证解析前返回 `405 INVOCATION_METHOD_NOT_ALLOWED`，带 `Allow: GET, POST, PUT, PATCH, DELETE`，不能经 MVC 隐式 HEAD 触发 GET 调用。已支持的方法若与实际版本不符，按[方法与错误顺序](#方法与错误顺序)返回该版本的 Allow。拒绝不请求上游。此入口不新增跨源浏览器调用支持。
 
+## 上游 Bearer 调用设计
+
+[上游 Bearer](PRODUCT-SCOPE.md#发布版本与调用) 尚未实现。五种方法沿用个人 Key、目录、调用路径与业务输入。调用者没有上游认证参数。`NONE` 不发 Authorization。`BEARER` 只向受理版本的 HTTPS 目标发送一个 `Authorization: Bearer <该版本 Token>`。平台 Key、Cookie、CSRF 和自定义头不转发。
+
+锁内先复核 Key 和账号，再读在线版本。完整解码包括认证方式、HTTPS、凭据及其解密，先于方法匹配和业务字段检查。配置损坏或凭据不可用返回 `503 INVOCATION_READ_FAILED`，来源 `platform`，无版本头，不请求上游，不降级或换版。
+
+受理后即使发布换版，原请求仍只用原 Token。TLS 失败、重定向、上游 `401` 等沿用[返回与错误归属](#返回与错误归属)，保留受理版本头，不刷新、不重试。符合原规则的 JSON 即使回显 Token 也按原字节返回。
+
 ## 查询输入
 
 原始查询串在调用边界严格解码一次。以 `&` 分项，以首个 `=` 分隔名称和值；没有 `=` 表示空字符串值。空查询串表示没有参数，非空串中的空项目拒绝。使用 UTF-8，`+` 解码为空格，`%HH` 按字节解码；畸形转义或无效 UTF-8 返回请求错误。名称精确比较，区分大小写，不去除空白。

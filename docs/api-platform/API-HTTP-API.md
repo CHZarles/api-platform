@@ -30,7 +30,7 @@
 | `upstreamBaseUrl` | 可选绝对 HTTP 或 HTTPS 原点，含主机，可含 1 至 65535 的显式端口及结尾 `/`。允许域名、IPv4 与方括号 IPv6。按 URI 语法解析，scheme 忽略大小写，保留原文。用户名密码、查询、片段和非根路径不属于原点。路径另填。允许本机、内网及云元数据地址，保存和读取都不解析 DNS、不探测目标。[ADR-0003](adr/0003-administrator-owned-upstream-review.md) |
 | `upstreamPath` | 可选绝对路径或完整段占位模板，以 `/` 开头，不得以 `//` 开头。字面段接受 URI path 字符和合法百分号编码，拒绝原始空格、查询和片段。可单独填写 `/`。占位符使用 `{名称}`，名称不套用字面段限制，语法与发布关系见[PATH 规则](#path-与-delete-配置扩展)。 |
 | `inputFields` | 可选数组，最多 100 项，保持顺序。每项是对象，只接受下表四个成员。保存时不要求补齐成员。`[]` 和缺项可区分。 |
-| `upstreamAuth` | 只接受 `NONE`。没有凭证输入项，也没有凭证字段进入存储或响应。 |
+| `upstreamAuth` | 当前只接受 `NONE`。[上游 Bearer 配置设计](#上游-bearer-配置设计)尚未实现。 |
 | `timeoutSeconds` | 可选 JSON 整数字面量，1 至 120（含边界）。不接受字符串、指数和小数表示。 |
 | `requestExample`、`responseExample` | 分别传字符串，字符串内必须是一个完整严格 JSON 值。接受对象、数组和标量，拒绝重复成员和尾随值。按 JSON 词法验证，原文保存、原文读出，保留数字写法、成员顺序和空白。字符串 `"null"` 表示已填 JSON 空值示例。 |
 
@@ -98,6 +98,35 @@
 
 创建请求的未识别错误、响应中断或无效成功回执均按结果未知处理。未知结果及编号冲突保留原编号，不重发创建。后端自用验证客户端只自动 GET 一次，后续由管理员手动重读。查到记录只说明该编号已有草稿；冲突不能报告本次创建成功，同名记录也不能证明创建成功。一次 `404` 不能证明原创建以后不会提交。读取失败不能解释为记录不存在，核对链接继续保留。确认未写入后，手动重提沿用原编号；主动另行新建则分配新编号。
 
+## 上游 Bearer 配置设计
+
+本节是 [B-Q1、B-Q2](PRODUCT-SCOPE.md#凭据管理与传输) 的目标契约，尚未实现。初始创建和两种草稿 PUT 在配置内增加只写 `upstreamToken`。初始请求放在根对象，工作来源放在 `configuration`。`upstreamAuth` 增加区分大小写的 `BEARER`。
+
+| 提交的 `upstreamAuth` | `upstreamToken` | 保存结果 |
+| --- | --- | --- |
+| `BEARER` | 合法字符串 | 设置或替换，只影响本草稿。 |
+| `BEARER` | 省略 | 保持本草稿已有 Token。新建或本草稿无 Token 时保存为未设置。 |
+| `NONE` | 省略 | 明确无认证，清除本草稿 Token。 |
+| 省略或 `null` | 省略 | 沿用整体替换，认证回到未选，清除本草稿 Token。 |
+| `NONE` 或未选 | 合法字符串 | 拒绝，`upstreamToken / INVALID_FORMAT`。 |
+| 任意 | 显式 `null` 或其他非字符串 | 拒绝，`upstreamToken / INVALID_TYPE`。 |
+| 任意 | 空串或格式不符的字符串 | 拒绝，`upstreamToken / INVALID_FORMAT`。 |
+
+仅在显式选择 `BEARER` 且省略 Token 时保留旧值。清除后再选 `BEARER` 不恢复先前值。字符串须整串匹配 [RFC 6750 §2.1](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1) 的 `[A-Za-z0-9._~+/-]+=*`，按原 ASCII 发送。禁止空白、换行和 `Bearer ` 前缀，不裁剪或解码。沿用整个请求 256 KiB 上限。
+
+字段错误沿用 [400 VALIDATION_FAILED 与拒绝顺序](#拒绝顺序与恢复)。认证枚举未知报 `upstreamAuth / INVALID_FORMAT`，非空非字符串报 `INVALID_TYPE`。独立检查 Token 类型和格式，认证值非法时不再报组合错误。回传只读字段按未知成员处理，定位 `$` 或 `configuration`。工作来源字段错误加 `configuration.` 前缀。
+
+创建、详情、编辑与保存回执在原配置位置只返回认证元数据。选中 Bearer 时必有 `"upstreamAuth":"BEARER","upstreamTokenConfigured":true`，未设置则布尔值为 `false`。未选或 `NONE` 省略该布尔值，原响应不变。`draft`、工作来源、发布回执和历史版本同样投影，绝不返回 Token、片段、掩码或密文。列表、管理状态和目录不增加字段。
+
+两种发布仍只提交 `revision`。按原顺序处理权限、来源、历史结果、状态、开关和并发冲突。对新发布，在原 `422 DRAFT_NOT_PUBLISHABLE` 中合并以下字段错误。
+
+- 未选报 `upstreamAuth / REQUIRED`。选择 `BEARER` 却未设置报 `upstreamToken / REQUIRED`。
+- 缺原点报 `upstreamBaseUrl / REQUIRED`。Bearer 草稿可保存 HTTP，发布时 HTTP 报 `upstreamBaseUrl / INVALID_FORMAT`。HTTPS 按 scheme 忽略大小写。`NONE` 仍允许 HTTP 和 HTTPS。
+
+配置读取仅报告是否保存了凭据，不证明可解密或上游仍接受。配置结构损坏沿用 `503 DRAFT_READ_FAILED`，版本读取用 `503 DRAFT_PUBLICATION_READ_FAILED`。结构完整但无法解密时，仍可读取元数据、重放历史回执、清除或用可用密钥明确替换。保持已设置的 Token、从版本新建工作来源、发布新版本都必须先能解密原凭据。需要加解密时发生故障，确认回滚后按操作返回 `503 DRAFT_CREATE_FAILED`、`DRAFT_UPDATE_FAILED`、`WORKING_DRAFT_CREATE_FAILED` 或 `DRAFT_PUBLISH_FAILED`。不把故障解释为未设置。提交结果不明仍用各命令原 `*_OUTCOME_UNKNOWN`。
+
+结果未知时丢弃待提交 Token，只按原编号 GET 核对修订或来源回执。已设置标志不能证明保存的是哪次输入。不得自动重发秘密或发布命令。启用前须协调升级会读取或整体替换配置的管理客户端和脚本，避免旧客户端拒读新字段或漏交认证方式而清除 Token。
+
 ## 未发布草稿修改
 
 修改沿用上述会话、CSRF、拒绝顺序、JSON 媒体类型、UTF-8、256 KiB 上限、嵌套深度、字段错误及 `Cache-Control: no-store`。过时保存遵循 [E-Q1](PRODUCT-SCOPE.md#未发布草稿修改的并发决定)。
@@ -110,7 +139,7 @@
 
 PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创建字段](#创建字段)相同。正文不接受 `id`、`status` 或其他成员。`revision` 只接受安全范围内的 JSON 整数字面量，不接受小数、指数、字符串、布尔值或 `null`。缺失使用字段错误 `REQUIRED`，类型错误使用 `INVALID_TYPE`，超界使用 `OUT_OF_RANGE`。服务端不信任客户端提供新修订号。
 
-这是整体替换，不是合并 PATCH。省略或 `null` 的可选字段清除旧值；空说明仍等同未填。示例空字符串在页面转为省略，非空文本保留原文，只有空白的示例会得到格式错误。JSON 文本 `"null"` 仍表示显式示例。输入定义缺省、`[]`、`[{}]` 保持可区分。不得在保存阶段应用发布默认值或完整性校验。
+这是整体替换，不是合并 PATCH。省略或 `null` 的可选字段清除旧值，计划中的[只写 Token](#上游-bearer-配置设计)单独处理。空说明仍等同未填。示例空字符串在页面转为省略，非空文本保留原文，只有空白的示例会得到格式错误。JSON 文本 `"null"` 仍表示显式示例。输入定义缺省、`[]`、`[{}]` 保持可区分。不得在保存阶段应用发布默认值或完整性校验。
 
 ```json
 {"revision":0,"name":"库存查询（修正）","description":"补齐后的说明","timeoutSeconds":5,"responseExample":"{\"count\":9007199254740993}"}

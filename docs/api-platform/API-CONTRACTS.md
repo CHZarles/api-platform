@@ -14,6 +14,7 @@
 | 使用 Key 调用 GET、POST、PUT、PATCH、DELETE API | [调用 HTTP 接口](INVOCATION-HTTP-API.md) |
 | POST、PUT、PATCH 的 JSON 正文 | [正文与传输](INVOCATION-HTTP-API.md#post-正文) · [配置与目录](API-HTTP-API.md#post-配置与目录扩展计划) |
 | 具名 PATH 与 DELETE 空正文 | [路径与输入规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认) · [保存、发布与目录](API-HTTP-API.md#path-与-delete-配置扩展) |
+| 上游 Bearer，目标契约，尚无可用版本 | [只写 Token 与发布](API-HTTP-API.md#上游-bearer-配置设计) · [工作来源](API-WORKING-DRAFT-HTTP-API.md#上游-bearer-工作来源设计) · [调用](INVOCATION-HTTP-API.md#上游-bearer-调用设计) |
 
 接口的路径、方法、字段、约束、状态码、错误码、响应头、认证方式、可见性和重复请求语义，以这些参考页为准。会话与 CSRF 恢复、秘密处理、结果未知时的核对和重试语义也属于契约。各端可选择自己的界面和代码结构来满足这些行为。
 

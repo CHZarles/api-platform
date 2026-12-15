@@ -32,6 +32,56 @@
 
 服务只依赖本地数据库，没有 HTTP 客户端、DNS 解析或上游后台任务。日志与错误省略配置正文、示例、Cookie 和令牌，沿用 [ADR-0017](adr/0017-structured-logging-errors.md) 与 [ADR-0020](adr/0020-configuration-secrets.md)。
 
+## 上游 Bearer 配置实施设计
+
+目标设计，尚未实现。[配置契约](API-HTTP-API.md#上游-bearer-配置设计)定义写入组合、字段错误和恢复。[存储设计](API-DATABASE-DESIGN.md#密文格式与归属)定义加密格式。沿用现有管理服务和事务，保存和发布都不请求上游。
+
+| 组件 | 计划改动 |
+| --- | --- |
+| `DraftValidation`、`WorkingDraftValidation` | 扩展创建和两种保存白名单。先用 `has` 区分省略和显式 `null`，按契约解析一次。`CreateDraft`、`UpdateDraft`、`SaveWorkingDraft` 各增加 `Optional<UpstreamToken>` 表示是否替换。认证方式仍在 `DraftContent`。`forPublication` 用已保存的设置标志和原点检查门槛，工作来源复用 `configurationErrors`。 |
+| `platform.api.UpstreamToken` | 不可变秘密值，`parse` 校验完整字符串，唯一的请求头构造方法 `authorizationValue()` 仅供[上游执行](INVOCATION-IMPLEMENTATION.md#上游-bearer-受理设计)。不提供可序列化的取值属性。 |
+| `platform.api.UpstreamTokenCodec` | 在 `IdentityApplication` 注册单例 Bean，启动时加载[密钥文件](DEVELOPMENT.md#上游-bearer-升级准备)。`seal(binding, token)` 返回密文字节，`open(binding, bytes)` 在标签验证通过后才按严格 ASCII 和同一语法还原 Token。`binding` 只接受草稿编号或版本主键。每次操作独立创建 `Cipher`，密钥不可用或加解密失败统一抛固定的 `UpstreamTokenCodec.CredentialFailure`。 |
+| `ApiDraft`、`DraftSnapshots` | JPA 和 JDBC 只映射密文。`StoredContent` 保留防御复制的字节，`WorkingDraftService.SNAPSHOT` 分别选来源和带 `p_` 前缀的版本列。存储内容重验时只构造原有可写字段的 JSON，不把密文或 `upstreamTokenConfigured` 放进 `valueToTree` 或命令校验；校验后再装配推导标志。密文不进入响应对象。 |
+| `DraftModels`、`WorkingDraftModels` | `DraftContent`、`DraftDetail` 和 `PublishableContent` 仅增加可省略的 `Boolean upstreamTokenConfigured`。命令不从请求读取标志。按保存结果或读到的行计算标志，供 `EditableDraftDetail`、`WorkingDraftDetail` 与 `PublishedVersion` 嵌套返回。 |
+
+`UpstreamTokenCodec.Binding` 只包含 `DraftBinding(UUID draftId)` 或 `VersionBinding(UUID apiId, int versionNumber)`，版本构造须为正整数。编解码器从该类型生成[固定 AAD](API-DATABASE-DESIGN.md#密文格式与归属)，调用者不拼接字符串，HTTP 不接受绑定参数。`CredentialFailure` 只携带固定类别，不向响应或日志传递原始异常消息。
+
+初始详情、`DraftSnapshots.content/version`、`frozen` 和合法回执重放只检查认证组合、非空密文的格式字节与最小长度，以及已发布 Bearer 的 HTTPS。冻结关系仍比较来源与版本的非秘密配置和标志，不能比较随机密文。结构错误走原读取或写事务故障路径。标签损坏或密钥不匹配不影响结构完好的元数据读取，直到实际使用才会发现。列表、管理状态与 `ApiCatalogService` 不选密文，不调用解密。
+
+```mermaid
+sequenceDiagram
+    participant Admin as 管理员
+    participant Service as 草稿服务
+    participant DB as PostgreSQL
+    participant Codec as UpstreamTokenCodec
+    Admin->>Service: 创建或整体保存
+    Service->>DB: 管理锁内复核权限、编号、冻结及修订
+    alt 保持已设置的 Token
+        Service->>Codec: 按草稿编号解密验证，沿用密文
+    else 新设或替换
+        Service->>Codec: 以目标草稿绑定加密
+    else 无凭据
+        Service->>Service: 密文为空
+    end
+    Service->>DB: 同行写配置、密文或 NULL、修订并提交
+    Service-->>Admin: 提交确认后返回配置元数据
+    Admin->>Service: 按已保存修订发布
+    Service->>DB: 锁内复核权限、来源和已有结果
+    alt 已发布
+        Service-->>Admin: 事务正常结束后返回原回执
+    else 新发布通过全部门槛
+        opt 已设置 Bearer
+            Service->>Codec: 解密来源，按新版本绑定加密
+        end
+        Service->>DB: 同事务插入版本、设置当前引用、按需释放活动槽
+        Service-->>Admin: 提交确认后返回版本元数据
+    end
+```
+
+- `ApiDraftService.create` 先在锁内检查编号冲突，再加密并插入，保留主键冲突处理。`update` 和 `WorkingDraftService.save` 在原条件 UPDATE 同时写密文。显式替换或清除不解密旧值，保持已设置的凭据才解密。无 Token 的草稿不需要密钥。
+- `WorkingDraftService.create` 仅在[新建来源](API-WORKING-DRAFT-HTTP-API.md#创建竞争与重复请求)时调用 `frozenCurrent`，从版本解密并为新来源加密。原 `INSERT … SELECT` 复制冻结来源的普通字段，密文用新参数。两个 `publish` 在完整性及版本上限检查后再处理凭据。
+- 各管理写事务在原内部 `catch` 中增加 `CredentialFailure`，标记回滚并返回该操作的 `ROLLED_BACK`；不能让未捕获的加密异常变成 500。锁内复核失权异常仍走原身份处理。只有提交结果不明才返回原 `OUTCOME_UNKNOWN`，不把提交前的已知密钥故障归为未知。调用受理沿用其读取失败边界。禁止记录请求树、SQL 参数、认证头、密文、密钥和原异常消息。秘密值和持有秘密的命令、存储对象与调用对象使用脱敏 `toString`，不能交给响应序列化器。
+
 ## 页面与结果核对
 
 | 地址 | 读取与页面用途 |

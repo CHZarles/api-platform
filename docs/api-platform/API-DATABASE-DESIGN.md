@@ -1,6 +1,6 @@
 # API 配置数据库设计
 
-本页定义草稿、API 主体、配置版本及生命周期的数据字典、索引、迁移及事务。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
+本页定义草稿、API 主体、配置版本及生命周期的数据字典、索引、迁移及事务。现有迁移到 V16，[V17 上游 Bearer](#v17-上游-bearer-设计)尚未实现。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
 
 <a id="首次保存的迁移与映射"></a>
 ## 草稿表
@@ -285,3 +285,28 @@ PATH 本身无迁移不代表旧程序可读取新模板。升级先排空请求
 两约束替换处于同一 Flyway 事务。真实 V14 基线固定为 `709bce9da01c3c1d72372143499749f12684cbfc`，先启动旧 JAR 经 HTTP 写 GET/POST 和历史样本，完全停旧进程后升级。在第一项新约束完成、第二项尚未完成时注入失败，确认旧约束、所有业务行和迁移历史整体保留，无成功 V15 记录；移除故障后重新升级并重启，验证新方法及旧样本。
 
 旧应用只识别 GET/POST，升级须排空请求和管理事务、停止所有旧实例，禁止与新方法数据混服。先核对旧接口，再用新管理契约配置 PUT/PATCH。数据库升级不会自行转换或发布 API；再次发布开关仍默认关闭。不提供降级脚本或生产部署。
+
+## V17 上游 Bearer 设计
+
+计划追加一份 Flyway 迁移，尚无脚本。`api_draft` 和 `api_config_version` 各增加 `upstream_token_ciphertext bytea`，可空，无默认值。原 `upstream_auth varchar(8)` 保持草稿可空、版本非空。无需凭据表、索引、已设置标志或 Token 回填。V16 旧行新列均为 NULL。
+
+V6、V8 没有显式命名认证 CHECK。沿用 [V14](#v14-post-方法设计计划) 的 `pg_constraint` 查询，按表、唯一涉及的 `upstream_auth` 列和原 `NONE` 定义定位，未命中或不唯一则中止。同一事务内替换为 `ck_api_draft_upstream_auth`、`ck_api_config_version_upstream_auth`。只允许下表组合。认证未选时显式检查 `upstream_auth IS NULL AND upstream_token_ciphertext IS NULL`，其他分支先检查 `upstream_auth IS NOT NULL`，并按表限定密文，避免 SQL UNKNOWN 放过非法行。
+
+| `upstream_auth` | 草稿密文 | 版本密文 |
+| --- | --- | --- |
+| NULL | 必须 NULL | 禁止 |
+| `NONE` | 必须 NULL | 必须 NULL |
+| `BEARER` | NULL 或至少 30 字节 | 非 NULL 且至少 30 字节 |
+
+长度用 `octet_length`。应用校验格式、HTTPS 和认证标签。V1 至 V16 不改，旧行、修订、活动槽、版本、当前指针和生命周期不变。迁移中途失败时两表及 Flyway 历史整体回滚。停旧实例与恢复见[升级准备](DEVELOPMENT.md#上游-bearer-升级准备)。
+
+### 密文格式与归属
+
+平台 Key 只需校验摘要，上游 Token 必须能还原。按 [OWASP 存储建议](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#cipher-modes)选用认证加密。使用 JDK 21 的 [Cipher](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html) `AES/GCM/NoPadding`、256 位[部署密钥](DEVELOPMENT.md#上游-bearer-升级准备)和 [GCMParameterSpec](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/spec/GCMParameterSpec.html) `(128, iv)`。明文为经过校验的 ASCII Token，不含方案名。存储字节按顺序为 `0x01`、每次加密用 `SecureRandom` 新取的 12 字节 IV、非空密文、16 字节标签。不得复用 IV。
+
+加解密均先调用 `updateAAD` 绑定下列 UTF-8 文本，再用 `doFinal` 一次处理全部数据。花括号替换为小写规范 UUID 和无前导零十进制版本号。最后不加换行。
+
+- 草稿用 `bearer/1/draft/{draftId}`。
+- 版本用 `bearer/1/version/{apiId}/{versionNumber}`。
+
+同一草稿保持 Token 时解密验证后沿用原密文。发布从来源修订转到目标版本，新工作草稿从当前版本转到新来源修订 0。跨行复制都需解密并按新归属重新加密。绑定只保护凭据的行归属，不保证其他列完整性或防止同一草稿旧密文重放。清除只把本草稿列写为 NULL，不抹除冻结来源、历史版本或备份。
