@@ -4,7 +4,7 @@
 
 状态：W-Q1、W-Q2 已于 2026-12-12 经用户确认；工作草稿契约、V12 迁移和验收测试已随 #44 合入，实际运行结果见 #43 及 CHANGELOG，不代表已部署或正式前端已交付。新发布默认关闭。本页与 [API 配置与目录契约](API-HTTP-API.md)共同定义同一个 API 的下一轮配置编辑与发布，不改变已经确认的 [L-Q1 至 L-Q3](API-DOMAIN-MODEL.md#已确认的业务选择)。具体决定见[对外选择](#对外选择)。
 
-API 在首次发布时获得稳定编号。工作草稿属于这个 API，保存不改变线上配置。再次发布产生下一不可变版本，保持 `apiId` 和基础调用路径 `/api/invoke/{apiId}`。当前支持 GET、POST、PUT、PATCH、DELETE 和具名 PATH，上游认证仅 NONE；字段及发布检查沿用[配置契约](API-HTTP-API.md#创建字段)与[PATH 规则](API-HTTP-API.md#path-与-delete-配置扩展)。重新上架、回滚及并行草稿尚未提供。
+API 在首次发布时获得稳定编号。工作草稿属于这个 API，保存不改变线上配置。再次发布产生下一不可变版本，保持 `apiId` 和基础调用路径 `/api/invoke/{apiId}`。支持 GET、POST、PUT、PATCH、DELETE 和具名 PATH；字段、认证及发布检查沿用[配置契约](API-HTTP-API.md#创建字段)与[PATH 规则](API-HTTP-API.md#path-与-delete-配置扩展)。重新上架、回滚及并行草稿尚未提供。
 
 ## 资源与值域
 
@@ -72,7 +72,7 @@ API 在首次发布时获得稳定编号。工作草稿属于这个 API，保存
 
 `configuration` 只包含现行原始保存字段，不含旧详情的 `id`、`status` 或生效快照的 `timeoutDefaulted`。可选未填项省略。新建从当前版本的冻结来源复制原始保存配置，保留未填超时与显式 30 秒、字段顺序、显式 `false` 和示例原文。缺省与 JSON `null` 已按现行保存规则归一化，不承诺恢复提交前的词法差异。
 
-PUT 只接受 `revision` 和 `configuration`。名称必须有效，其余配置可以暂缺。省略或 `null` 的可选字段清除旧值，计划中的[只写 Token](#上游-bearer-工作来源设计)单独处理。空说明仍等同未填。输入定义缺省、`[]`、`[{}]` 保持可区分。保存不注入默认值，不检查发布完整性。相同内容再次保存也增加修订。PUT 不能改变来源编号、归属或基准。
+PUT 只接受 `revision` 和 `configuration`。名称必须有效，其余配置可以暂缺。省略或 `null` 的可选字段清除旧值，[只写 Token](#上游-bearer-工作来源设计)单独处理。空说明仍等同未填。输入定义缺省、`[]`、`[{}]` 保持可区分。保存不注入默认值，不检查发布完整性。相同内容再次保存也增加修订。PUT 不能改变来源编号、归属或基准。
 
 创建 `201` 的编号和基准须与请求一致。创建 `200` 可能返回已有共享来源的不同编号，客户端必须采用回执里的实际编号。两者的 `Location` 均为 `/api/admin/apis/{apiId}/working-drafts/{实际编号}`，并与正文一致。`200` 表示来源已存在，不表示本次新建成功。
 
@@ -103,7 +103,7 @@ PUT 只接受 `revision` 和 `configuration`。名称必须有效，其余配置
 
 ## 上游 Bearer 工作来源设计
 
-尚未实现。建立 POST 仍只接受 `id` 和 `baseVersionNumber`。新建 `201` 时沿用当前版本的 Token，无须管理员重填。已有来源返回 `200`，保持该来源的凭据状态。重放建立不会重新复制或恢复已清除的 Token。
+建立 POST 仍只接受 `id` 和 `baseVersionNumber`。新建 `201` 时沿用当前版本的 Token，无须管理员重填。已有来源返回 `200`，保持该来源的凭据状态。重放建立不会重新复制或恢复已清除的 Token。[交付与验证状态](API-CONTRACTS.md)单独记录。
 
 PUT 沿用[整体替换和只写例外](API-HTTP-API.md#上游-bearer-配置设计)。保持时提交 `configuration.upstreamAuth` 为 `BEARER`，省略 `configuration.upstreamToken`。替换时填写后者。保存只改变本来源。保存与新发布的凭据错误定位 `configuration.upstreamToken`，HTTP 原点阻止 Bearer 发布时定位 `configuration.upstreamBaseUrl`。
 

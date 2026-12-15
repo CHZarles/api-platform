@@ -34,13 +34,14 @@
 
 ## 上游 Bearer 配置实施设计
 
-目标设计，尚未实现。[配置契约](API-HTTP-API.md#上游-bearer-配置设计)定义写入组合、字段错误和恢复。[存储设计](API-DATABASE-DESIGN.md#密文格式与归属)定义加密格式。沿用现有管理服务和事务，保存和发布都不请求上游。
+[配置契约](API-HTTP-API.md#上游-bearer-配置设计)定义写入组合、字段错误和恢复。[存储设计](API-DATABASE-DESIGN.md#密文格式与归属)定义加密格式，[交付状态](API-CONTRACTS.md)单独记录。沿用现有管理服务和事务，保存和发布都不请求上游。
 
-| 组件 | 计划改动 |
+| 组件 | 职责 |
 | --- | --- |
 | `DraftValidation`、`WorkingDraftValidation` | 扩展创建和两种保存白名单。先用 `has` 区分省略和显式 `null`，按契约解析一次。`CreateDraft`、`UpdateDraft`、`SaveWorkingDraft` 各增加 `Optional<UpstreamToken>` 表示是否替换。认证方式仍在 `DraftContent`。`forPublication` 用已保存的设置标志和原点检查门槛，工作来源复用 `configurationErrors`。 |
 | `platform.api.UpstreamToken` | 不可变秘密值，`parse` 校验完整字符串，唯一的请求头构造方法 `authorizationValue()` 仅供[上游执行](INVOCATION-IMPLEMENTATION.md#上游-bearer-受理设计)。不提供可序列化的取值属性。 |
 | `platform.api.UpstreamTokenCodec` | 在 `IdentityApplication` 注册单例 Bean，启动时加载[密钥文件](DEVELOPMENT.md#上游-bearer-升级准备)。`seal(binding, token)` 返回密文字节，`open(binding, bytes)` 在标签验证通过后才按严格 ASCII 和同一语法还原 Token。`binding` 只接受草稿编号或版本主键。每次操作独立创建 `Cipher`，密钥不可用或加解密失败统一抛固定的 `UpstreamTokenCodec.CredentialFailure`。 |
+| `DraftCredentials` | 两种草稿共享保持、替换、清除规则；读取时只校验认证组合和密文格式，推导只读标志。 |
 | `ApiDraft`、`DraftSnapshots` | JPA 和 JDBC 只映射密文。`StoredContent` 保留防御复制的字节，`WorkingDraftService.SNAPSHOT` 分别选来源和带 `p_` 前缀的版本列。存储内容重验时只构造原有可写字段的 JSON，不把密文或 `upstreamTokenConfigured` 放进 `valueToTree` 或命令校验；校验后再装配推导标志。密文不进入响应对象。 |
 | `DraftModels`、`WorkingDraftModels` | `DraftContent`、`DraftDetail` 和 `PublishableContent` 仅增加可省略的 `Boolean upstreamTokenConfigured`。命令不从请求读取标志。按保存结果或读到的行计算标志，供 `EditableDraftDetail`、`WorkingDraftDetail` 与 `PublishedVersion` 嵌套返回。 |
 

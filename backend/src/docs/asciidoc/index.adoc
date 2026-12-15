@@ -316,6 +316,30 @@ include::{snippets}/draft-publish-outcome-unknown/http-response.adoc[]
 include::{snippets}/draft-already-published/http-request.adoc[]
 include::{snippets}/draft-already-published/http-response.adoc[]
 
+== 配置上游 Bearer 并调用
+
+选择 `BEARER` 后可以暂不填写 `upstreamToken`。此时 `upstreamTokenConfigured` 为 `false`，发布返回 `422 DRAFT_NOT_PUBLISHABLE`。
+
+include::{snippets}/bearer-create/http-request.adoc[]
+include::{snippets}/bearer-create/http-response.adoc[]
+include::{snippets}/bearer-missing-token/http-request.adoc[]
+include::{snippets}/bearer-missing-token/http-response.adoc[]
+
+保存时只填写 Token 原值，不加 `Bearer ` 前缀。`upstreamToken` 只写，回执和编辑基线只返回是否已设置的标志。
+再次保存时，显式选择 `BEARER` 并省略 `upstreamToken` 会保留原值。改为 `NONE`、省略 `upstreamAuth` 或将其设为 `null` 都会清除原值。
+
+include::{snippets}/bearer-save/http-request.adoc[]
+include::{snippets}/bearer-save/http-response.adoc[]
+include::{snippets}/bearer-edit/http-request.adoc[]
+include::{snippets}/bearer-edit/http-response.adoc[]
+
+发布要求上游使用 HTTPS。调用者向平台发送个人 Key。平台只向上游发送发布版本的 Token，不转发个人 Key。
+
+include::{snippets}/bearer-publish/http-request.adoc[]
+include::{snippets}/bearer-publish/http-response.adoc[]
+include::{snippets}/bearer-invoke/http-request.adoc[]
+include::{snippets}/bearer-invoke/http-response.adoc[]
+
 == 同一 API 的共享工作草稿
 
 管理员通过 `POST /api/admin/apis/{apiId}/working-drafts` 明确建立下一份工作来源。

@@ -14,7 +14,7 @@
 
 ## 上游 Bearer 调用设计
 
-[上游 Bearer](PRODUCT-SCOPE.md#发布版本与调用) 尚未实现。五种方法沿用个人 Key、目录、调用路径与业务输入。调用者没有上游认证参数。`NONE` 不发 Authorization。`BEARER` 只向受理版本的 HTTPS 目标发送一个 `Authorization: Bearer <该版本 Token>`。平台 Key、Cookie、CSRF 和自定义头不转发。
+[上游 Bearer](PRODUCT-SCOPE.md#发布版本与调用)的[交付状态](API-CONTRACTS.md)单独记录。五种方法沿用个人 Key、目录、调用路径与业务输入。调用者没有上游认证参数。`NONE` 不发 Authorization。`BEARER` 只向受理版本的 HTTPS 目标发送一个 `Authorization: Bearer <该版本 Token>`。平台 Key、Cookie、CSRF 和自定义头不转发。
 
 锁内先复核 Key 和账号，再读在线版本。完整解码包括认证方式、HTTPS、凭据及其解密，先于方法匹配和业务字段检查。配置损坏或凭据不可用返回 `503 INVOCATION_READ_FAILED`，来源 `platform`，无版本头，不请求上游，不降级或换版。
 
@@ -47,7 +47,7 @@ GET/DELETE 的非空请求体拒绝，不因缺少 Content-Length 而跳过检�
 
 需要 JSON 的上游响应只接受 `application/json` 或 `application/*+json`，charset 缺省或为 UTF-8。Content-Encoding 只能缺省或为 identity，平台不自动解压。非 identity 编码、无媒体类型、其他字符集、空正文、多个 JSON 值、重复成员、无效 UTF-8 或畸形 JSON 均返回 `502 UPSTREAM_RESPONSE_INVALID`。顶层 JSON 字符串、数字、布尔、数组、对象及 `null` 都合法。不根据保存的示例校验业务内容。
 
-符合上述状态、媒体和 JSON 规则的上游正文按原字节转发，不扫描凭据文本，不因正文包含 Token 而新增拒绝、脱敏或改写。平台自身不得把保存的配置秘密加入目录、管理响应、平台生成的调用响应或日志。此边界也适用于后续的上游 Bearer，见[已确认的需求](PRODUCT-SCOPE.md#响应保密边界)；Bearer 认证本身尚未实现。
+符合上述状态、媒体和 JSON 规则的上游正文按原字节转发，不扫描凭据文本，不因正文包含 Token 而新增拒绝、脱敏或改写。平台自身不得把保存的配置秘密加入目录、管理响应、平台生成的调用响应或日志。此边界也适用于上游 Bearer，见[已确认的需求](PRODUCT-SCOPE.md#响应保密边界)。
 
 状态限制由用户在 HTTP 方法审计中确认：平台不提供上游认证挑战、方法能力或范围请求协议，继续禁止复制上游头。因此不能透传依赖这些强制头的 `401`、`405`、单段 `206`。此规则收窄旧契约的状态透传范围；旧客户端若依赖这些状态，应改按 `502 UPSTREAM_RESPONSE_INVALID` 处理，不把它解释为平台 Key 失效或方法不匹配，也不自动重发。合法空 `205` 仍按现有非 JSON 错误处理，本次不新增其支持。
 

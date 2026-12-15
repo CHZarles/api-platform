@@ -873,7 +873,7 @@ class ApiDraftApiTests {
                     {"\"name\":1", "name", "INVALID_TYPE"}, {"\"name\":\"" + "名".repeat(129) + "\"", "name", "OUT_OF_RANGE"},
                     {"\"description\":false", "description", "INVALID_TYPE"}, {"\"description\":\"" + "x".repeat(4097) + "\"", "description", "OUT_OF_RANGE"},
                     {"\"description\":\"\\u0000\"", "description", "INVALID_FORMAT"}, {"\"description\":\"\\ud800\"", "description", "INVALID_FORMAT"},
-                    {"\"method\":\"TRACE\"", "method", "INVALID_FORMAT"}, {"\"upstreamAuth\":\"BEARER\"", "upstreamAuth", "INVALID_FORMAT"},
+                    {"\"method\":\"TRACE\"", "method", "INVALID_FORMAT"}, {"\"upstreamAuth\":\"Bearer\"", "upstreamAuth", "INVALID_FORMAT"},
                     {"\"timeoutSeconds\":\"30\"", "timeoutSeconds", "INVALID_TYPE"}, {"\"timeoutSeconds\":1e1", "timeoutSeconds", "INVALID_TYPE"},
                     {"\"timeoutSeconds\":1.0", "timeoutSeconds", "INVALID_TYPE"}, {"\"timeoutSeconds\":0", "timeoutSeconds", "OUT_OF_RANGE"},
                     {"\"timeoutSeconds\":121", "timeoutSeconds", "OUT_OF_RANGE"}, {"\"timeoutSeconds\":999999999999", "timeoutSeconds", "OUT_OF_RANGE"},

@@ -50,11 +50,11 @@ class ApiPutPatchInvocationPackagedIT extends PackagedInvocationTestSupport {
             }
             String adminCookie = cookie(admin);
             String userCookie = cookie(user);
-            var original = businessRows(14);
+            var original = legacyBusinessRows(14);
             var sessions = sessionRows();
             verifyRollback(15);
             verifyOldConstraints();
-            assertThat(businessRows(14)).isEqualTo(original);
+            assertThat(legacyBusinessRows(14)).isEqualTo(original);
             assertThat(sessionRows()).isEqualTo(sessions);
 
             Publication put;
@@ -62,7 +62,8 @@ class ApiPutPatchInvocationPackagedIT extends PackagedInvocationTestSupport {
             Map<String, String> published;
             try (var app = launch(CURRENT_JAR, "v15-upgrade", false)) {
                 verifyMigration(15);
-                assertThat(businessRows(14)).isEqualTo(original);
+                assertNoUpstreamTokens();
+                assertThat(legacyBusinessRows(14)).isEqualTo(original);
                 assertThat(sessionRows()).isEqualTo(sessions);
                 verifyMethodConstraints();
                 int port = app.port();
@@ -78,6 +79,7 @@ class ApiPutPatchInvocationPackagedIT extends PackagedInvocationTestSupport {
             var upgradedSessions = sessionRows();
             try (var restarted = launch(CURRENT_JAR, "v15-restart", false)) {
                 verifyMigration(15);
+                assertNoUpstreamTokens();
                 assertThat(businessRows(15)).isEqualTo(published);
                 assertThat(sessionRows()).isEqualTo(upgradedSessions);
                 assertThat(legacyRows(put, patch)).isEqualTo(original);
@@ -120,15 +122,15 @@ class ApiPutPatchInvocationPackagedIT extends PackagedInvocationTestSupport {
 
     // 仅排除升级后两个新来源和对应 API，旧行及旧迁移历史逐表核对。
     private Map<String, String> legacyRows(Publication put, Publication patch) throws Exception {
-        var retained = businessRows(14);
+        var retained = legacyBusinessRows(14);
         for (String table : List.of("api_draft", "platform_api", "api_config_version")) {
             boolean draft = table.equals("api_draft");
             String field = draft ? "sourceDraftId" : "apiId";
             String column = draft ? "id" : "api_id";
             UUID first = UUID.fromString(put.receipt().get(field).asText());
             UUID second = UUID.fromString(patch.receipt().get(field).asText());
-            retained.put(table, tableFingerprint("(SELECT * FROM " + table + " WHERE " + column
-                    + " NOT IN ('" + first + "','" + second + "'))"));
+            retained.put(table, legacyFingerprint(table, 14, " WHERE " + column
+                    + " NOT IN ('" + first + "','" + second + "')"));
         }
         return retained;
     }

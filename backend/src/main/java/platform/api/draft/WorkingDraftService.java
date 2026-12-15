@@ -19,6 +19,10 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.support.TransactionTemplate;
+import platform.api.UpstreamTokenCodec;
+import platform.api.UpstreamTokenCodec.CredentialFailure;
+import platform.api.UpstreamTokenCodec.DraftBinding;
+import platform.api.UpstreamTokenCodec.VersionBinding;
 import platform.identity.auth.SessionPrincipal;
 import platform.identity.auth.web.ErrorResponses.FieldError;
 import platform.identity.user.ManagementAuthority;
@@ -66,13 +70,14 @@ class WorkingDraftService {
                    cv.source_draft_id AS current_source_id, w.draft_id AS active_source_id,
                    d.id AS draft_id, d.owner_api_id, d.base_version_number, d.revision,
                    d.name, d.description, d.method, d.upstream_base_url, d.upstream_path,
-                   d.input_fields_json, d.upstream_auth, d.timeout_seconds, d.request_example, d.response_example,
+                   d.input_fields_json, d.upstream_auth, d.upstream_token_ciphertext, d.timeout_seconds, d.request_example, d.response_example,
                    sw.api_id AS source_slot_owner,
                    v.api_id AS p_api_id, v.version_number AS p_version_number,
                    v.source_draft_id AS p_source_draft_id, v.source_revision AS p_source_revision,
                    v.name AS p_name, v.description AS p_description, v.method AS p_method,
                    v.upstream_base_url AS p_upstream_base_url, v.upstream_path AS p_upstream_path,
                    v.input_fields_json AS p_input_fields_json, v.upstream_auth AS p_upstream_auth,
+                   v.upstream_token_ciphertext AS p_upstream_token_ciphertext,
                    v.timeout_seconds AS p_timeout_seconds, v.timeout_defaulted AS p_timeout_defaulted,
                    v.request_example AS p_request_example, v.response_example AS p_response_example
             FROM (SELECT CAST(? AS uuid) AS api_id) requested
@@ -86,6 +91,7 @@ class WorkingDraftService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final ManagementAuthority authority;
+    private final UpstreamTokenCodec tokens;
     private final boolean republishEnabled;
     private final TransactionTemplate creates;
     private final TransactionTemplate saves;
@@ -94,11 +100,12 @@ class WorkingDraftService {
 
     // 管理命令沿用同一物理事务和管理锁，开关只影响尚未形成版本的发布。
     WorkingDraftService(JdbcTemplate jdbc, ObjectMapper mapper, ManagementAuthority authority,
-                        PlatformTransactionManager manager,
+                        PlatformTransactionManager manager, UpstreamTokenCodec tokens,
                         @Value("${api.publication.republish-enabled:false}") boolean republishEnabled) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.authority = authority;
+        this.tokens = tokens;
         this.republishEnabled = republishEnabled;
         creates = writeTransaction(manager, "api-working-draft-create");
         saves = writeTransaction(manager, "api-working-draft-update");
@@ -134,18 +141,20 @@ class WorkingDraftService {
                     }
                     Snapshot current = load(apiId, snapshot.api().sourceId());
                     SourceData original = frozenCurrent(current);
+                    byte[] ciphertext = tokens.rebind(new VersionBinding(apiId, current.api().version()),
+                            new DraftBinding(command.id()), original.publication().configuration().ciphertext());
                     requireOneRow(jdbc.update("""
                             INSERT INTO api_draft (id,name,description,method,upstream_base_url,upstream_path,
-                                input_fields_json,upstream_auth,timeout_seconds,request_example,response_example,
+                                input_fields_json,upstream_auth,upstream_token_ciphertext,timeout_seconds,request_example,response_example,
                                 revision,owner_api_id,base_version_number)
                             SELECT ?,name,description,method,upstream_base_url,upstream_path,input_fields_json,
-                                upstream_auth,timeout_seconds,request_example,response_example,0,?,?
+                                upstream_auth,?,timeout_seconds,request_example,response_example,0,?,?
                             FROM api_draft WHERE id=? AND revision=?
-                            """, command.id(), apiId, command.baseVersionNumber(), current.api().sourceId(), original.revision()));
+                            """, command.id(), ciphertext, apiId, command.baseVersionNumber(), current.api().sourceId(), original.revision()));
                     requireOneRow(jdbc.update("INSERT INTO api_working_draft (api_id,draft_id) VALUES (?,?)", apiId, command.id()));
                     return new Created(new WorkingDraftDetail(command.id(), apiId, command.baseVersionNumber(), 0,
                             SourceState.EDITABLE, DraftSnapshots.content(original.raw(), mapper)));
-                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                } catch (CredentialFailure | DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new CreateRejected(CreateFailure.ROLLED_BACK);
                 }
@@ -172,19 +181,22 @@ class WorkingDraftService {
                     if (previous.revision() != command.revision()) return new SaveRejected(SaveFailure.CONFLICT);
                     if (previous.revision() == 9007199254740991L) return new SaveRejected(SaveFailure.REVISION_LIMIT);
                     DraftContent content = command.configuration();
+                    byte[] ciphertext = DraftCredentials.save(tokens, draftId, content.upstreamAuth(), command.replacement(),
+                            source.data().raw().ciphertext());
                     requireOneRow(jdbc.update("""
                             UPDATE api_draft SET name=?,description=?,method=?,upstream_base_url=?,upstream_path=?,
-                                input_fields_json=?,upstream_auth=?,timeout_seconds=?,request_example=?,response_example=?,revision=revision+1
+                                input_fields_json=?,upstream_auth=?,upstream_token_ciphertext=?,timeout_seconds=?,
+                                request_example=?,response_example=?,revision=revision+1
                             WHERE id=? AND owner_api_id=? AND base_version_number=? AND revision=? AND revision<9007199254740991
                               AND NOT EXISTS (SELECT 1 FROM api_config_version WHERE source_draft_id=api_draft.id)
                               AND EXISTS (SELECT 1 FROM api_working_draft WHERE api_id=? AND draft_id=api_draft.id)
                             """, content.name(), content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
                             content.inputFields() == null ? null : mapper.writeValueAsString(content.inputFields()),
-                            content.upstreamAuth(), content.timeoutSeconds(), content.requestExample(), content.responseExample(),
+                            content.upstreamAuth(), ciphertext, content.timeoutSeconds(), content.requestExample(), content.responseExample(),
                             draftId, apiId, previous.baseVersionNumber(), command.revision(), apiId));
                     return new Saved(new WorkingDraftDetail(draftId, apiId, previous.baseVersionNumber(), previous.revision() + 1,
-                            SourceState.EDITABLE, content));
-                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                            SourceState.EDITABLE, content.withTokenConfigured(DraftCredentials.configured(content.upstreamAuth(), ciphertext))));
+                } catch (CredentialFailure | DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new SaveRejected(SaveFailure.ROLLED_BACK);
                 }
@@ -217,20 +229,22 @@ class WorkingDraftService {
                     if (!errors.isEmpty()) return new InvalidContent(WorkingDraftValidation.configurationErrors(errors));
                     if (snapshot.api().version() == Integer.MAX_VALUE) return new PublishRejected(PublishFailure.VERSION_LIMIT);
                     int next = snapshot.api().version() + 1;
+                    byte[] ciphertext = tokens.rebind(new DraftBinding(draftId), new VersionBinding(apiId, next),
+                            source.data().raw().ciphertext());
                     requireOneRow(jdbc.update("""
                             INSERT INTO api_config_version (api_id,version_number,source_draft_id,source_revision,
                                 name,description,method,upstream_base_url,upstream_path,input_fields_json,upstream_auth,
-                                timeout_seconds,timeout_defaulted,request_example,response_example)
-                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                upstream_token_ciphertext,timeout_seconds,timeout_defaulted,request_example,response_example)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                             """, apiId, next, draftId, source.data().revision(), content.name(), content.description(), content.method(),
                             content.upstreamBaseUrl(), content.upstreamPath(), mapper.writeValueAsString(content.inputFields()),
-                            content.upstreamAuth(), content.timeoutSeconds(), content.timeoutDefaulted(), content.requestExample(), content.responseExample()));
+                            content.upstreamAuth(), ciphertext, content.timeoutSeconds(), content.timeoutDefaulted(), content.requestExample(), content.responseExample()));
                     requireOneRow(jdbc.update("UPDATE platform_api SET current_version_number=? WHERE api_id=?"
                                     + " AND current_version_number=? AND status='PUBLISHED'", next, apiId, source.identity().base()));
                     requireOneRow(jdbc.update("DELETE FROM api_working_draft WHERE api_id=? AND draft_id=?", apiId, draftId));
                     jdbc.execute("SET CONSTRAINTS fk_platform_api_current_version IMMEDIATE");
                     return new Published(new PublishedVersion(apiId, next, draftId, source.data().revision(), content));
-                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                } catch (CredentialFailure | DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new PublishRejected(PublishFailure.ROLLED_BACK);
                 }

@@ -146,7 +146,7 @@ class InvocationInputTests {
     @Test
     void bindsPercentOnceAndRejectsInvalidSegments() {
         var version = new PublishedInvocation(UUID.randomUUID(), 1, InvocationMethod.GET, URI.create("https://example.test/"),
-                PathTemplate.parse("/%7Bstatic%7D/{id}"), List.of(new InputField(Location.PATH, "id", InputType.STRING, true)), 5);
+                PathTemplate.parse("/%7Bstatic%7D/{id}"), List.of(new InputField(Location.PATH, "id", InputType.STRING, true)), 5, Optional.empty());
         var input = new InvocationPayload(InvocationMethod.GET, InvocationInput.decodePath("id/%252F+%25"), Map.of(), Optional.empty());
         assertThat(InvocationInput.validateAndEncode(version, input).toASCIIString()).isEqualTo("https://example.test/%7Bstatic%7D/%252F%2B%25");
         assertThat(input.toString()).doesNotContain("%2F");
@@ -173,11 +173,11 @@ class InvocationInputTests {
 
     // 正文版本不包含查询字段。
     private PublishedInvocation bodyVersion(InvocationMethod method, List<InputField> fields) {
-        return new PublishedInvocation(UUID.randomUUID(), 1, method, URI.create("http://example.test"), PathTemplate.parse("/orders"), fields, 5);
+        return new PublishedInvocation(UUID.randomUUID(), 1, method, URI.create("http://example.test"), PathTemplate.parse("/orders"), fields, 5, Optional.empty());
     }
 
     // 测试配置只提供受理后纯函数所需的数据。
     private PublishedInvocation version(List<InputField> fields) {
-        return new PublishedInvocation(UUID.randomUUID(), 1, InvocationMethod.GET, URI.create("http://example.test"), PathTemplate.parse("/a%2Fb//./c"), fields, 5);
+        return new PublishedInvocation(UUID.randomUUID(), 1, InvocationMethod.GET, URI.create("http://example.test"), PathTemplate.parse("/a%2Fb//./c"), fields, 5, Optional.empty());
     }
 }

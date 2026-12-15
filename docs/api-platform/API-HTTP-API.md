@@ -30,7 +30,7 @@
 | `upstreamBaseUrl` | 可选绝对 HTTP 或 HTTPS 原点，含主机，可含 1 至 65535 的显式端口及结尾 `/`。允许域名、IPv4 与方括号 IPv6。按 URI 语法解析，scheme 忽略大小写，保留原文。用户名密码、查询、片段和非根路径不属于原点。路径另填。允许本机、内网及云元数据地址，保存和读取都不解析 DNS、不探测目标。[ADR-0003](adr/0003-administrator-owned-upstream-review.md) |
 | `upstreamPath` | 可选绝对路径或完整段占位模板，以 `/` 开头，不得以 `//` 开头。字面段接受 URI path 字符和合法百分号编码，拒绝原始空格、查询和片段。可单独填写 `/`。占位符使用 `{名称}`，名称不套用字面段限制，语法与发布关系见[PATH 规则](#path-与-delete-配置扩展)。 |
 | `inputFields` | 可选数组，最多 100 项，保持顺序。每项是对象，只接受下表四个成员。保存时不要求补齐成员。`[]` 和缺项可区分。 |
-| `upstreamAuth` | 当前只接受 `NONE`。[上游 Bearer 配置设计](#上游-bearer-配置设计)尚未实现。 |
+| `upstreamAuth` | 接受 `NONE`、`BEARER`，凭据规则见[上游 Bearer 配置](#上游-bearer-配置设计)。 |
 | `timeoutSeconds` | 可选 JSON 整数字面量，1 至 120（含边界）。不接受字符串、指数和小数表示。 |
 | `requestExample`、`responseExample` | 分别传字符串，字符串内必须是一个完整严格 JSON 值。接受对象、数组和标量，拒绝重复成员和尾随值。按 JSON 词法验证，原文保存、原文读出，保留数字写法、成员顺序和空白。字符串 `"null"` 表示已填 JSON 空值示例。 |
 
@@ -100,7 +100,7 @@
 
 ## 上游 Bearer 配置设计
 
-本节是 [B-Q1、B-Q2](PRODUCT-SCOPE.md#凭据管理与传输) 的目标契约，尚未实现。初始创建和两种草稿 PUT 在配置内增加只写 `upstreamToken`。初始请求放在根对象，工作来源放在 `configuration`。`upstreamAuth` 增加区分大小写的 `BEARER`。
+本节定义 [B-Q1、B-Q2](PRODUCT-SCOPE.md#凭据管理与传输) 的配置契约，[交付状态](API-CONTRACTS.md)单独记录。初始创建和两种草稿 PUT 在配置内接受只写 `upstreamToken`。初始请求放在根对象，工作来源放在 `configuration`。`upstreamAuth` 接受区分大小写的 `BEARER`。
 
 | 提交的 `upstreamAuth` | `upstreamToken` | 保存结果 |
 | --- | --- | --- |
@@ -139,7 +139,7 @@
 
 PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创建字段](#创建字段)相同。正文不接受 `id`、`status` 或其他成员。`revision` 只接受安全范围内的 JSON 整数字面量，不接受小数、指数、字符串、布尔值或 `null`。缺失使用字段错误 `REQUIRED`，类型错误使用 `INVALID_TYPE`，超界使用 `OUT_OF_RANGE`。服务端不信任客户端提供新修订号。
 
-这是整体替换，不是合并 PATCH。省略或 `null` 的可选字段清除旧值，计划中的[只写 Token](#上游-bearer-配置设计)单独处理。空说明仍等同未填。示例空字符串在页面转为省略，非空文本保留原文，只有空白的示例会得到格式错误。JSON 文本 `"null"` 仍表示显式示例。输入定义缺省、`[]`、`[{}]` 保持可区分。不得在保存阶段应用发布默认值或完整性校验。
+这是整体替换，不是合并 PATCH。省略或 `null` 的可选字段清除旧值，[只写 Token](#上游-bearer-配置设计)单独处理。空说明仍等同未填。示例空字符串在页面转为省略，非空文本保留原文，只有空白的示例会得到格式错误。JSON 文本 `"null"` 仍表示显式示例。输入定义缺省、`[]`、`[{}]` 保持可区分。不得在保存阶段应用发布默认值或完整性校验。
 
 ```json
 {"revision":0,"name":"库存查询（修正）","description":"补齐后的说明","timeoutSeconds":5,"responseExample":"{\"count\":9007199254740993}"}
