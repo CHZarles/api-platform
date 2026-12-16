@@ -65,7 +65,7 @@ function isInputField(value: unknown): value is InputField {
   return isObject(value)
     && Object.keys(value).every(key => ['location', 'name', 'type', 'required'].includes(key))
     && (value.location === undefined || value.location === 'PATH' || value.location === 'QUERY' || value.location === 'BODY')
-    && (value.name === undefined || isFieldName(value.name))
+    && (value.name === undefined || typeof value.name === 'string')
     && (value.type === undefined || ['STRING', 'NUMBER', 'BOOLEAN', 'ARRAY', 'OBJECT'].some(type => type === value.type))
     && (value.required === undefined || typeof value.required === 'boolean')
 }
@@ -246,7 +246,7 @@ function validPublishedFields(method: HttpMethod, upstreamPath: string, fields: 
   const seen = new Set<string>()
   const pathFields = new Set<string>()
   for (const value of fields) {
-    if (!isInputField(value) || !value.location || !value.name || !value.type || value.required === undefined
+    if (!isInputField(value) || !value.location || !isFieldName(value.name) || !value.type || value.required === undefined
       || !allowed.includes(value.location)) return false
     if (value.location === 'PATH') {
       if (!value.required || !isPathFieldName(value.name)) return false
