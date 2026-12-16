@@ -2,6 +2,8 @@
 
 ## 2026-12-16
 
+- Start frontend Issue #77: add contract support for all five invocation methods, method-specific PATH/QUERY/BODY inputs, named path templates and write-only upstream Bearer credential handling. Adapter and UI regressions are being added; CI and real-service acceptance remain pending.
+
 - Align backend capability summaries with merged Bearer delivery in #82. Remove obsolete branch-only and GET-only status descriptions, preserve deployment and frontend boundaries, and correct the old claim that mixed QUERY+BODY input blocks #6 closure. Analyze #7 invocation-record requirements in the product scope, including ownership, version history, failure cases and acceptance. Mark pre-admission coverage, record-write failures and future concurrency rejection semantics as proposals awaiting confirmation. Documentation only; no interface, database, runtime or frontend changes.
 
 ## 2026-12-15
