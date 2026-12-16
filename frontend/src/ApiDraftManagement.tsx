@@ -17,7 +17,7 @@ type Props = {
 const emptyBox = 'rounded-lg border border-dashed border-input px-4 py-4 text-center text-sm text-muted-foreground'
 type Read<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed' } | { kind: 'missing' }
 type PublicationRead = Read<PublishedVersion> | { kind: 'unpublished' }
-type FormValues = Omit<CreateDraft, 'timeoutSeconds' | 'inputFields'> & { timeoutSeconds: string; inputFields: InputField[] | null }
+type FormValues = Omit<CreateDraft, 'timeoutSeconds' | 'inputFields'> & { timeoutSeconds: string; inputFields: InputField[] | null; upstreamTokenConfigured?: boolean }
 type Editor = { form: FormValues; phase: 'editing' | 'submitting' | 'refreshing' | 'conflict' | 'limit' | 'missing' | 'frozen'; errors: Record<string, string>; notice: string }
 type Page =
   | { kind: 'list'; after: string | undefined; result: Read<DraftPage> }
@@ -65,10 +65,16 @@ function payload(form: FormValues): CreateDraft {
     ...(form.upstreamPath ? { upstreamPath: form.upstreamPath } : {}),
     ...(form.inputFields !== null ? { inputFields: form.inputFields } : {}),
     ...(form.upstreamAuth ? { upstreamAuth: form.upstreamAuth } : {}),
+    ...(form.upstreamToken !== undefined ? { upstreamToken: form.upstreamToken } : {}),
     ...(form.timeoutSeconds !== '' ? { timeoutSeconds: Number(form.timeoutSeconds) } : {}),
     ...(form.requestExample ? { requestExample: form.requestExample } : {}),
     ...(form.responseExample ? { responseExample: form.responseExample } : {}),
   }
+}
+
+// 核对页只显示脱敏后的输入；未知写入结果不会继续保留待提交 Token。
+function redactToken(input: CreateDraft): CreateDraft {
+  return input.upstreamToken === undefined ? input : { ...input, upstreamToken: '[已隐藏]' }
 }
 
 // 以完整已读基线初始化编辑，未保存输入只存在当前页面内存。
@@ -85,7 +91,9 @@ function Detail({ draft, version = false, omitName = false }: { draft: DraftDeta
       ...(omitName ? [] : [['名称', draft.name]] as [string, string | undefined][]),
       ['说明', draft.description], ['HTTP 方法', draft.method],
     ]],
-    ['上游配置', [['上游地址', draft.upstreamBaseUrl], ['上游路径', draft.upstreamPath], ['上游认证', draft.upstreamAuth], ['超时（秒）', draft.timeoutSeconds]]],
+    ['上游配置', [['上游地址', draft.upstreamBaseUrl], ['上游路径', draft.upstreamPath],
+      ['上游认证', draft.upstreamAuth === 'BEARER' ? 'BEARER（凭据' + (draft.upstreamTokenConfigured ? '已配置）' : '未配置）') : draft.upstreamAuth],
+      ['超时（秒）', draft.timeoutSeconds]]],
   ]
   const examples: [string, string | undefined][] = [['请求示例', draft.requestExample], ['响应示例', draft.responseExample]]
   return <div className="space-y-6">
@@ -311,7 +319,12 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
     setPage({ ...original, phase: 'submitting', errors: {}, notice: '正在保存…' })
     try {
       const { id, ...content } = input
-      const draft = original.kind === 'edit' ? (await updateDraft(id, { ...content, revision: original.baseline.revision }, csrf)).draft : await createDraft(input, csrf)
+      const expectedTokenConfigured = input.upstreamAuth === 'BEARER'
+        ? input.upstreamToken !== undefined || (original.kind === 'edit' && original.form.upstreamTokenConfigured === true)
+        : undefined
+      const draft = original.kind === 'edit'
+        ? (await updateDraft(id, { ...content, revision: original.baseline.revision }, csrf, expectedTokenConfigured)).draft
+        : await createDraft(input, csrf)
       if (generation.current !== started || request.current !== sequence) return
       try { replaceAddress(`#/drafts/${input.id}`) } catch {
         if (original.kind !== 'edit') throw new Error('Draft detail address was not retained')
@@ -353,9 +366,10 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
           setPage({ ...original, phase: 'editing', errors, notice: '页面验证信息已更新或待重试获取，请手动保存。' })
         }
       } else {
+        const safeInput = redactToken(input)
         const check: Page = original.kind === 'edit'
-          ? { kind: 'check-update', id: input.id, input, result: { kind: 'loading' }, notice: '暂时无法确认此次修改。以下仅为当前保存内容，不能据此判定此次请求结果。' }
-          : { kind: 'check', id: input.id, input, result: { kind: 'loading' }, notice: code === 'DRAFT_ID_EXISTS' ? '编号已存在，本次未新建。请按编号核对。' : '暂时无法确认此次保存，请按编号核对。' }
+          ? { kind: 'check-update', id: input.id, input: safeInput, result: { kind: 'loading' }, notice: '暂时无法确认此次修改。以下仅为当前保存内容，不能据此判定此次请求结果。' }
+          : { kind: 'check', id: input.id, input: safeInput, result: { kind: 'loading' }, notice: code === 'DRAFT_ID_EXISTS' ? '编号已存在，本次未新建。请按编号核对。' : '暂时无法确认此次保存，请按编号核对。' }
         setPage(check)
         await read(check)
       }
@@ -543,7 +557,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
           <Button type="button" variant="secondary" disabled={page.latest?.kind === 'loading'} onClick={() => void read(page)}>重新读取草稿</Button>
           <div className="space-y-2">
             <h4 className="text-sm font-semibold">本地未保存输入</h4>
-            <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(payload(page.form), null, 2)}</pre>
+            <pre className="overflow-x-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(redactToken(payload(page.form)), null, 2)}</pre>
           </div>
           {page.latest?.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取最新内容…</p>}
           {page.latest?.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
@@ -567,8 +581,10 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
             {textField('name', 'API 名称')}
             <div className="min-w-0 space-y-2">
               <Label htmlFor="draft-method">HTTP 方法</Label>
-              <SelectNative id="draft-method" value={page.form.method ?? ''} onChange={event => edit({ method: event.target.value === 'GET' ? 'GET' : undefined })} {...described('method')}>
-                <option value="">未填写</option><option value="GET">GET</option>
+              <SelectNative id="draft-method" value={page.form.method ?? ''} onChange={event => edit({ method: (['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const).find(value => value === event.target.value) })} {...described('method')}>
+                <option value="">未填写</option>
+                <option value="GET">GET</option><option value="POST">POST</option><option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option><option value="DELETE">DELETE</option>
               </SelectNative>
               {fieldError('method')}
             </div>
@@ -582,10 +598,29 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
             {textField('upstreamPath', '上游路径')}
             <div className="min-w-0 space-y-2">
               <Label htmlFor="draft-auth">上游认证</Label>
-              <SelectNative id="draft-auth" value={page.form.upstreamAuth ?? ''} onChange={event => edit({ upstreamAuth: event.target.value === 'NONE' ? 'NONE' : undefined })} {...described('upstreamAuth')}>
-                <option value="">未填写</option><option value="NONE">NONE（无认证）</option>
+              <SelectNative id="draft-auth" value={page.form.upstreamAuth ?? ''} onChange={event => {
+                const auth = event.target.value === 'NONE' || event.target.value === 'BEARER'
+                  ? event.target.value as CreateDraft['upstreamAuth'] : undefined
+                edit({
+                  upstreamAuth: auth,
+                  upstreamToken: undefined,
+                  upstreamTokenConfigured: page.form.upstreamTokenConfigured,
+                })
+              }} {...described('upstreamAuth')}>
+                <option value="">未填写</option><option value="NONE">NONE（无认证）</option><option value="BEARER">BEARER（上游 Token）</option>
               </SelectNative>
               {fieldError('upstreamAuth')}
+              {page.form.upstreamAuth === 'BEARER' && <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor="draft-upstream-token">上游 Bearer Token</Label>
+                <Input id="draft-upstream-token" type="password" autoComplete="new-password" value={page.form.upstreamToken ?? ''}
+                  onChange={event => edit({ upstreamToken: event.target.value === '' ? undefined : event.target.value })} {...described('upstreamToken')} />
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {page.form.upstreamTokenConfigured
+                    ? '凭据已保存。留空保持现有凭据；输入新值会替换。'
+                    : '只写入、不回显。留空表示尚未配置；发布前必须配置。'}
+                </p>
+                {fieldError('upstreamToken')}
+              </div>}
             </div>
             <div className="min-w-0">{textField('timeoutSeconds', '超时（秒）')}</div>
           </div>
@@ -594,6 +629,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
           <h3 className="text-sm font-semibold text-foreground">输入字段定义</h3>
           <fieldset className="space-y-3">
             <legend className="sr-only">输入字段定义</legend>
+            <p className="text-xs leading-5 text-muted-foreground">GET/DELETE 发布时支持 PATH、QUERY；POST/PUT/PATCH 支持 PATH、BODY。PATH 字段必须必填，并与上游路径中的同名完整段占位符对应。草稿可以先保存未完成定义，发布时再校验。</p>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-primary" checked={page.form.inputFields !== null} onChange={event => edit({ inputFields: event.target.checked ? [] : null })} />填写输入字段定义</label>
             {page.form.inputFields?.map((field, index) => {
               const update = (change: Partial<InputField>) => edit({ inputFields: page.form.inputFields?.map((item, position) => position === index ? { ...item, ...change } : item) ?? [] })
@@ -663,7 +699,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       </div>
       {page.input && <details className="rounded-lg border border-border px-3 py-2">
         <summary className="cursor-pointer text-sm font-medium">对照本次输入</summary>
-        <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input, null, 2)}</pre>
+        <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input ? redactToken(page.input) : null, null, 2)}</pre>
       </details>}
       {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取草稿…</p>}
       {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
@@ -681,7 +717,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
           <p className="text-sm text-muted-foreground">离开前请保留原编号。另行新建会使用新编号，不会重发此次保存。</p>
           {page.input && <details className="rounded-lg border border-border px-3 py-2">
             <summary className="cursor-pointer text-sm font-medium">对照本次输入</summary>
-            <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input, null, 2)}</pre>
+            <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input ? redactToken(page.input) : null, null, 2)}</pre>
           </details>}
         </>}
         {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取草稿…</p>}
