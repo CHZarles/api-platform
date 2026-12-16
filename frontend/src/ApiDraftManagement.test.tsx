@@ -412,7 +412,7 @@ test('编辑先读取基线，原编号保存成功切普通详情，刷新继�
   fill('API 名称', '修改库存')
   fill('说明', '说明')
   await user.click(screen.getByRole('button', { name: '保存草稿' }))
-  await screen.findByText(/BEARER（凭据已配置）/g)
+  await screen.findByText(/BEARER（凭据已配置）/)
   expect(screen.getByText('修改库存')).toBeTruthy()
   expect(window.location.hash).toBe(`#/drafts/${id}`)
   expect(screen.queryByText(/暂时无法确认/)).toBeNull()
