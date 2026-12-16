@@ -416,3 +416,23 @@ test.each([0, 2147483648, '2'])('无效当前版本 %s 不展示旧文档或复�
   expect(recoverSession).not.toHaveBeenCalled()
   expect(reloadIdentity).not.toHaveBeenCalled()
 })
+
+
+test('非 GET 目录文档展示 PATH/BODY 参数和正确的调用形态', async () => {
+  window.history.replaceState(null, '', '#/catalog/' + apiId)
+  const receipt = {
+    ...detail, method: 'POST',
+    inputFields: [
+      { location: 'PATH', name: 'warehouse', type: 'STRING', required: true },
+      { location: 'BODY', name: 'sku', type: 'STRING', required: true },
+    ],
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(json(receipt)))
+  mount()
+  await screen.findByText('库存查询')
+  expect(screen.getByText('POST')).toBeTruthy()
+  expect(screen.getByText('PATH')).toBeTruthy()
+  expect(screen.getByText('BODY')).toBeTruthy()
+  expect(document.body.textContent).toContain('JSON 请求正文传入')
+  expect(document.body.textContent).toContain('warehouse')
+})

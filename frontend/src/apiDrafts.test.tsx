@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { getDraft, getEditableDraft, getPublication, publishDraft, updateDraft, type UpdateDraft } from './apiDrafts'
+import { createDraft, getDraft, getEditableDraft, getPublication, publishDraft, updateDraft, type UpdateDraft } from './apiDrafts'
 import { AuthError } from './auth'
 
 const id = '8836246c-f58c-4c17-bd79-a3ab963c9383'
@@ -133,4 +133,136 @@ test('传输保留错误实际状态，旧 AuthError 构造仍保留 problem', a
   await expect(getPublication(id)).rejects.toMatchObject({ status: 503, problem })
   expect(new AuthError(problem).problem).toBe(problem)
   expect(new AuthError(problem).status).toBeUndefined()
+})
+
+
+test('创建与读取接受非 GET 配置；Bearer Token 只写入请求，不进入详情回执', async () => {
+  const secret = 'upstream-secret-value'
+  const payload = {
+    id, name: '创建订单', method: 'POST' as const, upstreamAuth: 'BEARER' as const,
+    upstreamToken: secret, upstreamBaseUrl: 'https://upstream.example.test',
+    upstreamPath: '/orders', inputFields: [{ location: 'BODY' as const, name: 'sku', type: 'STRING' as const, required: true }],
+  }
+  const receipt = {
+    id, name: '创建订单', status: 'DRAFT', method: 'POST', upstreamAuth: 'BEARER',
+    upstreamTokenConfigured: true, upstreamBaseUrl: payload.upstreamBaseUrl, upstreamPath: payload.upstreamPath,
+    inputFields: payload.inputFields,
+  }
+  const fetchMock = vi.fn().mockResolvedValue(Response.json(receipt, { status: 201 }))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await createDraft(payload, csrf)).toEqual(receipt)
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(payload)
+  expect(JSON.stringify(receipt)).not.toContain(secret)
+})
+
+test('整体替换省略 Token 时保留已配置的 Bearer 凭据元数据', async () => {
+  const saved = {
+    ...draft, name: '修改订单', method: 'POST', upstreamAuth: 'BEARER',
+    upstreamTokenConfigured: true, inputFields: [{ location: 'BODY', name: 'sku', type: 'STRING', required: true }],
+  }
+  const payload: UpdateDraft = {
+    name: '修改订单', revision: 4, method: 'POST', upstreamAuth: 'BEARER',
+    inputFields: [{ location: 'BODY', name: 'sku', type: 'STRING', required: true }],
+  }
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ draft: saved, revision: 5 }))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await updateDraft(id, payload, csrf, true)).toEqual({ draft: saved, revision: 5 })
+  const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+  expect(request).toEqual({ name: '修改订单', method: 'POST', upstreamAuth: 'BEARER', inputFields: payload.inputFields, revision: 4 })
+  expect(JSON.stringify(request)).not.toContain('upstreamTokenConfigured')
+})
+
+test('替换 Bearer Token 时只发送写入字段，回执仍只含已配置标记', async () => {
+  const secret = 'replacement-secret'
+  const payload: UpdateDraft = { name: '修改订单', revision: 1, method: 'PUT', upstreamAuth: 'BEARER', upstreamToken: secret }
+  const saved = { ...draft, name: '修改订单', method: 'PUT', upstreamAuth: 'BEARER', upstreamTokenConfigured: true }
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ draft: saved, revision: 2 }))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await updateDraft(id, payload, csrf, false)).toEqual({ draft: saved, revision: 2 })
+  const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+  expect(request.upstreamToken).toBe(secret)
+  expect(request.upstreamTokenConfigured).toBeUndefined()
+})
+
+test('普通草稿回执拒绝服务端回显 Token', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...draft, upstreamAuth: 'BEARER', upstreamTokenConfigured: true, upstreamToken: 'must-not-return' })))
+  await expect(getDraft(id)).rejects.toThrow()
+})
+
+test.each([
+  ['GET', '/stock', [{ location: 'QUERY', name: 'sku', type: 'STRING', required: true }]],
+  ['POST', '/orders', [{ location: 'BODY', name: 'sku', type: 'STRING', required: true }]],
+  ['PUT', '/orders', [{ location: 'BODY', name: 'quantity', type: 'NUMBER', required: true }]],
+  ['PATCH', '/orders', [{ location: 'BODY', name: 'metadata', type: 'OBJECT', required: true }]],
+  ['DELETE', '/orders', [{ location: 'QUERY', name: 'force', type: 'BOOLEAN', required: false }]],
+] as const)('发布回执接受 %s 的方法与对应字段位置', async (method, upstreamPath, inputFields) => {
+  const receipt = { ...version, configuration: { ...version.configuration, method, upstreamPath, inputFields } }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
+  expect(await getPublication(id)).toEqual(receipt)
+})
+
+test('发布回执接受匹配的具名 PATH 模板及跨位置同名字段', async () => {
+  const receipt = { ...version, configuration: {
+    ...version.configuration, method: 'DELETE', upstreamPath: '/warehouses/{warehouse}/items/{sku}',
+    inputFields: [
+      { location: 'PATH', name: 'warehouse', type: 'STRING', required: true },
+      { location: 'PATH', name: 'sku', type: 'STRING', required: true },
+      { location: 'QUERY', name: 'sku', type: 'STRING', required: false },
+    ],
+  } }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
+  expect(await getPublication(id)).toEqual(receipt)
+})
+
+test('发布回执只返回 Bearer 配置标记，并要求 HTTPS 与真实凭据状态', async () => {
+  const receipt = { ...version, configuration: {
+    ...version.configuration, upstreamBaseUrl: 'https://upstream.example.test', upstreamAuth: 'BEARER',
+    upstreamTokenConfigured: true,
+  } }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
+  const saved = await getPublication(id)
+  expect(saved).toEqual(receipt)
+  expect(JSON.stringify(saved)).not.toContain('upstreamToken')
+})
+
+test.each([
+  { upstreamAuth: 'BEARER', upstreamBaseUrl: 'http://upstream.example.test', upstreamTokenConfigured: true },
+  { upstreamAuth: 'BEARER', upstreamBaseUrl: 'https://upstream.example.test', upstreamTokenConfigured: false },
+  { upstreamAuth: 'BEARER', upstreamBaseUrl: 'https://upstream.example.test', upstreamTokenConfigured: undefined },
+  { upstreamAuth: 'NONE', upstreamTokenConfigured: true },
+  { upstreamToken: 'must-not-return' },
+])('发布回执拒绝不安全或不符合契约的认证元数据：%j', async authentication => {
+  const receipt = { ...version, configuration: { ...version.configuration, ...authentication } }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
+  await expect(getPublication(id)).rejects.toThrow()
+})
+
+
+test('省略 Bearer Token 的整体替换必须携带已读凭据状态', async () => {
+  const fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(updateDraft(id, {
+    name: '修改订单', revision: 1, method: 'POST', upstreamAuth: 'BEARER',
+  }, csrf)).rejects.toThrow('Bearer credential state is required')
+  expect(fetchMock).not.toHaveBeenCalled()
+})
+
+
+test('草稿详情保留未完成输入字段，发布回执仍拒绝不完整字段', async () => {
+  const incomplete = { ...draft, inputFields: [{}] }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(incomplete)))
+  expect(await getDraft(id)).toEqual(incomplete)
+})
+
+
+test('显式选择 NONE 时整体替换清除 Bearer 配置且不发送 Token', async () => {
+  const payload: UpdateDraft = { name: '修改订单', revision: 2, upstreamAuth: 'NONE' }
+  const saved = { ...draft, name: '修改订单', upstreamAuth: 'NONE' }
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ draft: saved, revision: 3 }))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await updateDraft(id, payload, csrf)).toEqual({ draft: saved, revision: 3 })
+  const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+  expect(request.upstreamAuth).toBe('NONE')
+  expect(request.upstreamToken).toBeUndefined()
+  expect(request.upstreamTokenConfigured).toBeUndefined()
 })
