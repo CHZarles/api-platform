@@ -25,7 +25,7 @@ test.each([
   ['完整配置', { ...detail, configuration: { upstreamBaseUrl: 'secret' } }],
   ['错误编号', { ...detail, apiId: otherId, invocationPath: `/api/invoke/${otherId}` }],
   ['错误版本', { ...detail, versionNumber: 0 }],
-  ['错误方法', { ...detail, method: 'POST' }],
+  ['错误方法', { ...detail, method: 'TRACE' }],
   ['缺少字段数组', { apiId, invocationPath: detail.invocationPath, versionNumber: 1, name: '库存查询', method: 'GET' }],
   ['空说明', { ...detail, description: null }],
   ['数字示例', { ...detail, requestExample: 123 }],
@@ -120,5 +120,42 @@ test.each([
   { ...detail, versionNumber: 2, configuration: { upstreamBaseUrl: 'not-public' } },
 ])('合法 V2 不能绕过稳定路径或公共白名单', async body => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
+  await expect(getCatalogApi(apiId)).rejects.toThrow('Invalid catalog detail')
+})
+
+
+test.each([
+  ['GET', [
+    { location: 'PATH', name: 'warehouse', type: 'STRING', required: true },
+    { location: 'QUERY', name: 'warehouse', type: 'STRING', required: false },
+  ]],
+  ['POST', [
+    { location: 'PATH', name: 'orderId', type: 'STRING', required: true },
+    { location: 'BODY', name: 'quantity', type: 'NUMBER', required: true },
+  ]],
+  ['PUT', [{ location: 'BODY', name: 'enabled', type: 'BOOLEAN', required: false }]],
+  ['PATCH', [{ location: 'BODY', name: 'metadata', type: 'OBJECT', required: true }]],
+  ['DELETE', [
+    { location: 'PATH', name: 'sku', type: 'STRING', required: true },
+    { location: 'QUERY', name: 'force', type: 'BOOLEAN', required: false },
+  ]],
+] as const)('目录接受 %s 的契约输入位置并保留字段顺序', async (method, inputFields) => {
+  const receipt = { ...detail, method, inputFields }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
+  expect(await getCatalogApi(apiId)).toEqual(receipt)
+})
+
+test.each([
+  ['GET 不接受 BODY', { ...detail, inputFields: [{ location: 'BODY', name: 'sku', type: 'STRING', required: true }] }],
+  ['POST 不接受 QUERY', { ...detail, method: 'POST', inputFields: [{ location: 'QUERY', name: 'sku', type: 'STRING', required: true }] }],
+  ['PATH 必须必填', { ...detail, inputFields: [{ location: 'PATH', name: 'sku', type: 'STRING', required: false }] }],
+  ['同位置字段不得重复', { ...detail, inputFields: [
+    { location: 'QUERY', name: 'sku', type: 'STRING', required: true },
+    { location: 'QUERY', name: 'sku', type: 'NUMBER', required: false },
+  ] }],
+  ['PATH 名称不得含百分号', { ...detail, inputFields: [{ location: 'PATH', name: 'sku%', type: 'STRING', required: true }] }],
+  ['PATH 名称不得含分号', { ...detail, inputFields: [{ location: 'PATH', name: 'sku;id', type: 'STRING', required: true }] }],
+])('目录拒绝与已发布契约不一致的字段：%s', async (_label, receipt) => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
   await expect(getCatalogApi(apiId)).rejects.toThrow('Invalid catalog detail')
 })
