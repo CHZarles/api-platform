@@ -20,11 +20,15 @@ function pending() {
   const promise = new Promise<Response>(done => { resolve = done })
   return { promise, resolve }
 }
-function setup(address = hash, role = 'ADMIN', replies: (url: string) => Response | Promise<Response> = () => response(current), csrf: Response | Promise<Response> = Response.json(token)) {
+function setup(address = hash, role = 'ADMIN', replies: (url: string) => Response | Promise<Response> = () => response(current), csrf: Response | Promise<Response> = Response.json(token),
+  workingReplies?: (url: string, options?: RequestInit) => Response | Promise<Response>) {
   window.history.replaceState(null, '', '/' + address)
   const fetchMock = vi.fn((url: string, _options?: RequestInit) => {
     if (url === '/api/auth/me') return Promise.resolve(Response.json({ ...identity, user: { ...identity.user, role } }))
     if (url === '/api/auth/csrf') return Promise.resolve(csrf)
+    if (url === path + '/working-draft' || url === path + '/working-drafts' || url.startsWith(path + '/working-drafts/')) {
+      return Promise.resolve(workingReplies ? workingReplies(url, _options) : rejection(404, 'WORKING_DRAFT_NOT_FOUND'))
+    }
     return Promise.resolve(replies(url))
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -64,6 +68,199 @@ test('admin deep link shows current V2 without waiting for CSRF; refresh shows d
   expect(fetchMock.mock.calls.filter(([url]) => url === path)).toHaveLength(2)
   expect(fetchMock.mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true)
   await act(async () => { csrf.resolve(Response.json(token)) })
+})
+
+
+test.each(['absent', 'shared', 'failed'] as const)('management refresh preserves unknown create reconciliation (%s)', async scenario => {
+  let reads = 0
+  let original: { id: string; baseVersionNumber: number } | undefined
+  let appeared = false
+  const specificIds: string[] = []
+  const draftPath = path + '/working-drafts'
+  const configuration = { name: '工作草稿', method: 'GET', upstreamAuth: 'NONE' }
+  const fetchMock = setup(hash, 'ADMIN', () => {
+    reads += 1
+    if (scenario === 'failed' && reads === 2) return rejection(500, 'ADMIN_API_NOT_FOUND')
+    return response({ ...current, versionNumber: scenario === 'shared' && reads > 1 ? 2 : 1 })
+  }, Response.json(token), (url, options) => {
+    if (url === draftPath && options?.method === 'POST') {
+      original = JSON.parse(String(options.body))
+      return rejection(503, 'WORKING_DRAFT_CREATE_OUTCOME_UNKNOWN')
+    }
+    if (url === path + '/working-draft') {
+      if (scenario === 'shared' && reads > 1) {
+        return response({ id: otherId, apiId, baseVersionNumber: 2, revision: 0, state: 'EDITABLE', configuration })
+      }
+      return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+    }
+    const id = url.slice(draftPath.length + 1)
+    specificIds.push(id)
+    if (appeared && id === original?.id) {
+      return response({ id, apiId, baseVersionNumber: 1, revision: 0, state: 'EDITABLE', configuration })
+    }
+    return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+  })
+  const user = userEvent.setup()
+  await screen.findByText('当前没有活动工作草稿')
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText(/尚未查到原请求编号或活动工作草稿/)
+  expect(original).toEqual({ id: expect.stringMatching(/^[0-9a-f-]{36}$/), baseVersionNumber: 1 })
+  const originalId = original!.id
+  expect(specificIds).toEqual([originalId])
+  await user.click(screen.getByRole('button', { name: '重新读取状态' }))
+  if (scenario === 'failed') {
+    await screen.findByText('暂时无法读取 API 当前状态，请重试。')
+    expect(screen.queryByRole('region', { name: 'API 工作草稿' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '重新读取状态' }))
+  }
+  await waitFor(() => expect(specificIds).toEqual([originalId, originalId]))
+  if (scenario === 'shared') {
+    await screen.findByText(/发现当前共享工作草稿的编号与本次请求不同/)
+    expect((screen.getByLabelText('API 名称') as HTMLInputElement).disabled).toBe(true)
+  } else await screen.findByText(/尚未查到原请求编号或活动工作草稿/)
+  expect(screen.queryByRole('button', { name: /建立工作草稿|使用原编号重试建立|保存工作草稿/ })).toBeNull()
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  if (scenario === 'shared') {
+    await user.click(screen.getByRole('button', { name: '继续核对原编号' }))
+    await waitFor(() => expect(specificIds).toEqual([originalId, originalId, originalId]))
+    await screen.findByText(/发现当前共享工作草稿的编号与本次请求不同/)
+    expect((screen.getByLabelText('API 名称') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /建立工作草稿|使用原编号重试建立|保存工作草稿/ })).toBeNull()
+  } else {
+    appeared = true
+    await user.click(screen.getByRole('button', { name: '继续核对结果' }))
+    await screen.findByText(/已按原编号查到工作草稿/)
+    expect(specificIds).toEqual([originalId, originalId, originalId])
+    expect(screen.getByText(originalId, { exact: true })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '保存工作草稿' })).toBeTruthy()
+  }
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST' || options?.method === 'PUT')).toHaveLength(1)
+})
+
+test('management refresh during an in-flight create retains its ID and ignores the old panel response', async () => {
+  const deferred = pending()
+  let original: { id: string; baseVersionNumber: number } | undefined
+  const specificIds: string[] = []
+  const draftPath = path + '/working-drafts'
+  const fetchMock = setup(hash, 'ADMIN', () => response({ ...current, versionNumber: 1 }),
+    Response.json(token), (url, options) => {
+      if (url === draftPath && options?.method === 'POST') {
+        original = JSON.parse(String(options.body))
+        return deferred.promise
+      }
+      if (url.startsWith(draftPath + '/')) specificIds.push(url.slice(draftPath.length + 1))
+      return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+    })
+  const user = userEvent.setup()
+  await screen.findByText('当前没有活动工作草稿')
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await waitFor(() => expect(original).toBeDefined())
+  await user.click(screen.getByRole('button', { name: '重新读取状态' }))
+  await screen.findByText(/尚未查到原请求编号或活动工作草稿/)
+  expect(specificIds).toEqual([original!.id])
+  await act(async () => deferred.resolve(rejection(503, 'WORKING_DRAFT_CREATE_FAILED')))
+  expect(screen.getByRole('button', { name: '继续核对结果' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /建立工作草稿|使用原编号重试建立|保存工作草稿/ })).toBeNull()
+  expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+})
+
+test('confirmed base conflict refreshes V2 and requires a new explicit create with base V2', async () => {
+  let reads = 0
+  const submissions: { id: string; baseVersionNumber: number }[] = []
+  const draftPath = path + '/working-drafts'
+  const configuration = { name: '工作草稿' }
+  setup(hash, 'ADMIN', () => response({ ...current, versionNumber: ++reads === 1 ? 1 : 2 }),
+    Response.json(token), (url, options) => {
+      if (url === draftPath && options?.method === 'POST') {
+        const body = JSON.parse(String(options.body)) as { id: string; baseVersionNumber: number }
+        submissions.push(body)
+        if (submissions.length === 1) return rejection(409, 'WORKING_DRAFT_BASE_CONFLICT')
+        return Response.json({ ...body, apiId, revision: 0, state: 'EDITABLE', configuration },
+          { status: 201, headers: { ...headers, Location: draftPath + '/' + body.id } })
+      }
+      if (url === draftPath + '/' + sourceDraftId) {
+        return response({ id: sourceDraftId, apiId, baseVersionNumber: 1, revision: 1, state: 'FROZEN', configuration })
+      }
+      return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+    })
+  const user = userEvent.setup()
+  await screen.findByText('当前没有活动工作草稿')
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText('V2', { exact: true })
+  await screen.findByText('FROZEN')
+  expect(submissions).toHaveLength(1)
+  expect(submissions[0].baseVersionNumber).toBe(1)
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText('工作草稿已建立。')
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1].baseVersionNumber).toBe(2)
+  expect(submissions[1].id).not.toBe(submissions[0].id)
+})
+
+test.each([false, true])('confirmed create rollback recovers safely after management refresh (shared=%s)', async shared => {
+  let reads = 0
+  const submissions: { id: string; baseVersionNumber: number }[] = []
+  const draftPath = path + '/working-drafts'
+  setup(hash, 'ADMIN', () => { reads += 1; return response({ ...current, versionNumber: 1 }) }, Response.json(token), (url, options) => {
+    if (url === draftPath && options?.method === 'POST') {
+      const body = JSON.parse(String(options.body)) as { id: string; baseVersionNumber: number }
+      submissions.push(body)
+      if (submissions.length === 1) return rejection(503, 'WORKING_DRAFT_CREATE_FAILED')
+      return Response.json({ ...body, apiId, revision: 0, state: 'EDITABLE', configuration: { name: '工作草稿' } },
+        { status: 201, headers: { ...headers, Location: draftPath + '/' + body.id } })
+    }
+    if (shared && reads > 1 && url === path + '/working-draft') {
+      return response({ id: otherId, apiId, baseVersionNumber: 1, revision: 0, state: 'EDITABLE', configuration: { name: '共享草稿' } })
+    }
+    return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+  })
+  const user = userEvent.setup()
+  await screen.findByText('当前没有活动工作草稿')
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByRole('button', { name: '使用原编号重试建立' })
+  await user.click(screen.getByRole('button', { name: '重新读取状态' }))
+  if (shared) {
+    await screen.findByText(/已重新读取当前共享工作草稿/)
+    expect(screen.getByRole('button', { name: '保存工作草稿' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '使用原编号重试建立' })).toBeNull()
+    expect(submissions).toHaveLength(1)
+    return
+  }
+  await screen.findByText(/服务端已确认本次未建立工作草稿/)
+  expect(submissions).toHaveLength(1)
+  await user.click(screen.getByRole('button', { name: '使用原编号重试建立' }))
+  await screen.findByText('工作草稿已建立。')
+  expect(submissions).toHaveLength(2)
+  expect(submissions[1]).toEqual(submissions[0])
+})
+
+test.each([false, true])('API_ARCHIVED rejection refreshes management state before allowing actions (historical=%s)', async historical => {
+  let managementReads = 0
+  const published = { ...current, versionNumber: historical ? 2 : 1, status: 'PUBLISHED' }
+  const archived = { ...published, status: 'ARCHIVED' }
+  const configuration = { name: '历史库存配置', method: 'GET', upstreamAuth: 'NONE', inputFields: [] }
+  const fetchMock = setup(hash, 'ADMIN', url => {
+    if (url === path) return response(++managementReads === 1 ? published : archived)
+    throw new Error('Unexpected management request: ' + url)
+  }, Response.json(token), (url, options) => {
+    if (url === path + '/working-draft') return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+    if (url === path + '/working-drafts' && options?.method === 'POST') return rejection(409, 'API_ARCHIVED')
+    if (historical && url === path + '/working-drafts/' + sourceDraftId) {
+      return response({ id: sourceDraftId, apiId, baseVersionNumber: 1, revision: 1, state: 'FROZEN', configuration })
+    }
+    return rejection(404, 'WORKING_DRAFT_NOT_FOUND')
+  })
+  const user = userEvent.setup()
+  if (historical) await screen.findByText('FROZEN', { exact: true })
+  else await screen.findByText('当前没有活动工作草稿')
+  expect(screen.getByRole('button', { name: '建立工作草稿' })).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: '建立工作草稿' }))
+  await screen.findByText('已归档', { exact: true })
+  expect(managementReads).toBe(2)
+  expect(screen.queryByRole('button', { name: '建立工作草稿' })).toBeNull()
+  if (historical) expect(screen.getByText('FROZEN', { exact: true })).toBeTruthy()
+  expect(fetchMock.mock.calls.filter(([url, options]) => url === path + '/working-drafts' && options?.method === 'POST')).toHaveLength(1)
 })
 
 test('normal user management deep link is denied locally without admin GET', async () => {
