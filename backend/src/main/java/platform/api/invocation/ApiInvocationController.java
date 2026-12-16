@@ -4,6 +4,8 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
@@ -18,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import platform.api.ApiInputs.InvocationMethod;
 import platform.api.key.KeyDigest;
+import platform.identity.auth.web.ErrorResponses;
 import tools.jackson.databind.ObjectMapper;
 import static platform.api.invocation.InvocationModels.*;
 
@@ -28,19 +31,26 @@ class ApiInvocationController {
     private static final Logger LOGGER = LoggerFactory.getLogger(ApiInvocationController.class);
     private final InvocationAdmission admission;
     private final UpstreamClient upstream;
+    private final InvocationRecordService records;
+    private final Clock clock;
     private final ObjectMapper mapper;
 
-    // 控制器只连接 HTTP、受理和网络三个边界。
-    ApiInvocationController(InvocationAdmission admission, UpstreamClient upstream, ObjectMapper mapper) {
+    // 控制器持有调用计时，网络执行只接收受理快照。
+    ApiInvocationController(InvocationAdmission admission, UpstreamClient upstream, InvocationRecordService records,
+                            Clock clock, ObjectMapper mapper) {
         this.admission = admission;
         this.upstream = upstream;
+        this.records = records;
+        this.clock = clock;
         this.mapper = mapper;
     }
 
     // 同一后备映射覆盖不规范子路径，防止错误分派回网页认证。
     @RequestMapping({"/api/invoke", "/api/invoke/**"})
     void invoke(HttpServletRequest request, HttpServletResponse response) throws IOException {
-        request.setAttribute("invocationStarted", System.nanoTime());
+        var start = new RecordStart(UUID.fromString(ErrorResponses.requestId(request)),
+                clock.instant().truncatedTo(ChronoUnit.MICROS), System.nanoTime());
+        request.setAttribute("invocationStarted", start);
         var path = PATH.matcher(request.getRequestURI().substring(request.getContextPath().length()));
         if (!path.matches()) throw InvocationProblem.invalidRequest();
         requireJsonAccept(request);
@@ -57,10 +67,18 @@ class ApiInvocationController {
             payload = new InvocationPayload(method, named, Map.of(), Optional.of(body));
         }
         var call = admission.admit((KeyDigest) request.getAttribute(ApiKeyHeaderFilter.DIGEST_ATTRIBUTE),
-                UUID.fromString(path.group(1)), payload);
+                UUID.fromString(path.group(1)), payload, start);
         response.setHeader("X-API-ID", call.published().apiId().toString());
         response.setHeader("X-API-Version", Integer.toString(call.published().versionNumber()));
-        var result = upstream.execute(call);
+        UpstreamResponse result;
+        try {
+            result = upstream.execute(call);
+        } catch (RuntimeException failure) {
+            var problem = failure instanceof InvocationProblem known ? known : new InvocationProblem(500, "INVOCATION_FAILED");
+            records.finish(start.id(), start.platformResult(problem, true));
+            throw problem;
+        }
+        records.finish(start.id(), start.upstreamResult(result.status()));
         response.setStatus(result.status());
         response.setHeader("X-API-Response-Source", "upstream");
         if (result.status() != 204) {
@@ -117,8 +135,8 @@ class ApiInvocationController {
     // 日志仅使用固定路由、生成编号和结果类别，不记录原始 URL 或异常文本。
     private static void log(HttpServletRequest request, HttpServletResponse response, String outcome) {
         Object started = request.getAttribute("invocationStarted");
-        long duration = started instanceof Long instant ? java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - instant) : 0;
+        long duration = started instanceof RecordStart start ? start.elapsedMillis() : 0;
         LOGGER.info("API_INVOCATION request_id={} route=/api/invoke/{apiId} outcome={} status={} duration_ms={}",
-                platform.identity.auth.web.ErrorResponses.requestId(request), outcome, response.getStatus(), duration);
+                ErrorResponses.requestId(request), outcome, response.getStatus(), duration);
     }
 }

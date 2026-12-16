@@ -13,8 +13,9 @@
 | API 目录 | 正常登录用户通过 HTTP 分页读取尚未下架的已发布 API，按编号读取文档详情 |
 | 个人 API Key | 普通用户通过 HTTP 创建、分页读取本人元数据和永久撤销；完整值仅随创建成功返回 |
 | API 调用 | Key 调用五种已支持方法，支持固定路径与具名 PATH；上游认证支持 NONE 和版本绑定 Bearer，范围见[契约入口](docs/api-platform/API-CONTRACTS.md) |
+| 调用记录 | 调用元数据写入、普通用户通过会话查询本人记录；管理员筛选尚未实现 |
 
-下架停止新的目录读取和调用，保留管理历史及已受理调用。共享工作草稿和再次发布已实现，再次发布默认关闭。归档保留只读草稿和发布历史。五方法、具名 PATH、HTTP 协议整改及上游 Bearer 均已合入主分支。调用记录、QUERY+BODY 混合输入、重新上架和版本回滚尚未实现。完整目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)，后端验证记录见[开发日志](CHANGELOG.md)。正式前端的方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 跟踪，不从后端能力表推断网页交付或生产部署。
+下架停止新的目录读取和调用，保留管理历史及已受理调用。共享工作草稿和再次发布已实现，再次发布默认关闭。归档保留只读草稿和发布历史。五方法、具名 PATH、HTTP 协议整改及上游 Bearer 均已合入主分支。调用记录已提供写入和本人查询，#7 的完整验收尚未完成。QUERY+BODY 混合输入、重新上架和版本回滚尚未实现。完整目标见[产品范围](docs/api-platform/PRODUCT-SCOPE.md)，后端验证记录见[开发日志](CHANGELOG.md)。正式前端的方法兼容性由 [#77](https://github.com/CHZarles/api-platform/issues/77) 跟踪，不从后端能力表推断网页交付或生产部署。
 
 ## 快速开始
 
@@ -45,6 +46,7 @@ cd frontend && npm ci && npm run dev
 | 查登录和账号规则 | [身份模型](docs/api-platform/IDENTITY-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/IDENTITY-HTTP-API.md) · [数据库](docs/api-platform/IDENTITY-DATABASE-DESIGN.md) |
 | 查 API 配置与目录规则 | [API 配置模型](docs/api-platform/API-DOMAIN-MODEL.md) · [HTTP 接口](docs/api-platform/API-HTTP-API.md) · [数据库](docs/api-platform/API-DATABASE-DESIGN.md) |
 | 查首次 GET 调用设计 | [调用 HTTP 接口](docs/api-platform/INVOCATION-HTTP-API.md) · [实施设计](docs/api-platform/INVOCATION-IMPLEMENTATION.md) |
+| 查调用记录需求和设计 | [需求](docs/api-platform/PRODUCT-SCOPE.md#调用记录需求分析) · [查询契约](docs/api-platform/INVOCATION-HTTP-API.md#调用记录契约计划) · [数据库](docs/api-platform/INVOCATION-DATABASE-DESIGN.md) · [实施设计](docs/api-platform/INVOCATION-IMPLEMENTATION.md#调用记录实施设计计划) |
 | 理解组件与关键时序 | [登录](docs/api-platform/IDENTITY-IMPLEMENTATION.md) · [账号状态](docs/api-platform/ACCOUNT-STATUS-IMPLEMENTATION.md) · [密码](docs/api-platform/ACCOUNT-PASSWORD-IMPLEMENTATION.md) · [角色](docs/api-platform/ACCOUNT-ROLE-IMPLEMENTATION.md) · [API 配置与目录](docs/api-platform/API-CONFIGURATION-IMPLEMENTATION.md) |
 | 查技术选择的原因 | [架构决策 ADR](docs/api-platform/adr/) |
 | 查后续 API 生命周期设计（尚未实施） | [领域规则](docs/api-platform/API-DOMAIN-MODEL.md#api-身份与工作草稿的演进已确认尚未实现) · [ADR-0022](docs/api-platform/adr/0022-api-identity-and-publication-lifecycle.md) |

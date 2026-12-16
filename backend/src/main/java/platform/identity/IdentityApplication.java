@@ -12,7 +12,7 @@ import platform.identity.bootstrap.BootstrapProperties;
 // @SpringBootApplication 表示这是 Spring Boot 的主类。
 // 显式扫描身份、草稿、目录、个人 Key 和调用组件及其持久化实体。
 @SpringBootApplication(scanBasePackages = {"platform.identity", "platform.api.draft", "platform.api.catalog", "platform.api.key", "platform.api.invocation"})
-@EntityScan(basePackages = {"platform.identity", "platform.api.draft", "platform.api.key"})
+@EntityScan(basePackages = {"platform.identity", "platform.api.draft", "platform.api.key", "platform.api.invocation"})
 // 让 Spring 读取 bootstrap.admin.username 和 bootstrap.admin.password 配置。
 @EnableConfigurationProperties(BootstrapProperties.class)
 public class IdentityApplication {

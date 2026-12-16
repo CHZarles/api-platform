@@ -108,6 +108,7 @@ public class SecurityConfig {
                         .requestMatchers(publicRequests).permitAll()
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/keys", "/api/keys/**").hasRole("USER")
+                        .requestMatchers("/api/invocation-records").hasRole("USER")
                         .anyRequest().authenticated())
                 .addFilterBefore(sessionValidation, CsrfFilter.class)
                 .addFilterAfter(new PasswordChangeRequiredFilter(objectMapper), CsrfFilter.class)
