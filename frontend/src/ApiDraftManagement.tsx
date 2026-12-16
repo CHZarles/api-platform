@@ -77,6 +77,12 @@ function redactToken(input: CreateDraft): CreateDraft {
   return input.upstreamToken === undefined ? input : { ...input, upstreamToken: '[已隐藏]' }
 }
 
+function discardToken(input: CreateDraft): CreateDraft {
+  const safe = { ...input }
+  delete safe.upstreamToken
+  return safe
+}
+
 // 以完整已读基线初始化编辑，未保存输入只存在当前页面内存。
 function editor(baseline: EditableDraftDetail): Page {
   return { kind: 'edit', baseline, latest: null, publication: { kind: 'unpublished' }, form: { ...baseline.draft, timeoutSeconds: baseline.draft.timeoutSeconds === undefined ? '' : String(baseline.draft.timeoutSeconds), inputFields: baseline.draft.inputFields ?? null }, phase: 'editing', errors: {}, notice: '' }
@@ -366,7 +372,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
           setPage({ ...original, phase: 'editing', errors, notice: '页面验证信息已更新或待重试获取，请手动保存。' })
         }
       } else {
-        const safeInput = redactToken(input)
+        const safeInput = discardToken(input)
         const check: Page = original.kind === 'edit'
           ? { kind: 'check-update', id: input.id, input: safeInput, result: { kind: 'loading' }, notice: '暂时无法确认此次修改。以下仅为当前保存内容，不能据此判定此次请求结果。' }
           : { kind: 'check', id: input.id, input: safeInput, result: { kind: 'loading' }, notice: code === 'DRAFT_ID_EXISTS' ? '编号已存在，本次未新建。请按编号核对。' : '暂时无法确认此次保存，请按编号核对。' }
@@ -699,7 +705,7 @@ export function ApiDraftManagement({ csrf, externalBusy, recoverSession, reloadI
       </div>
       {page.input && <details className="rounded-lg border border-border px-3 py-2">
         <summary className="cursor-pointer text-sm font-medium">对照本次输入</summary>
-        <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input ? redactToken(page.input) : null, null, 2)}</pre>
+        <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-all">{JSON.stringify(page.input ?? null, null, 2)}</pre>
       </details>}
       {page.result.kind === 'loading' && <p className="text-sm text-muted-foreground">正在读取草稿…</p>}
       {page.result.kind === 'failed' && <p role="alert" className="text-sm text-destructive">暂时无法读取草稿，请重试。</p>}
