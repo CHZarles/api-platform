@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-16
+
+- Align backend capability summaries with merged Bearer delivery in #82. Remove obsolete branch-only and GET-only status descriptions, preserve deployment and frontend boundaries, and correct the old claim that mixed QUERY+BODY input blocks #6 closure. Analyze #7 invocation-record requirements in the product scope, including ownership, version history, failure cases and acceptance. Mark pre-admission coverage, record-write failures and future concurrency rejection semantics as proposals awaiting confirmation. Documentation only; no interface, database, runtime or frontend changes.
+
 ## 2026-12-15
 
 - Complete packaged V16-to-V17 upgrade and upstream Bearer restart acceptance for #6. Build the real V16 baseline, create legacy samples through HTTP, stop the old process, prove full column/constraint/data/Flyway rollback at the V17 constraint boundary, and retry on the same database. Preserve old sessions, Keys, drafts, receipts and all five NONE methods. Verify absent-key compatibility, fixed safe startup rejection for invalid key configuration, successful HTTPS Bearer calls before and after a real JAR restart, and valid-format wrong-key refusal without upstream traffic. Add six sanitized, assertion-generated Bearer HTTP examples and verify the served documentation, application logs and packaged fixture exclusion. Independent code review passes. Initial full verification fails one unchanged V9 CSRF-startup assertion; the unchanged retry passes all 666 Surefire and 6 Failsafe tests with no failures, errors or skips. The existing Surefire shutdown warning recurs with Maven exit 0. No production code, historical migration, frontend or deployment changes. PR #82 is ready for owner review; #6 remains open for overall scope tracking.

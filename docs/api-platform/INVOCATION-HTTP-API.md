@@ -1,6 +1,6 @@
 # API 调用 HTTP 接口
 
-本页定义无上游认证的 GET、POST、PUT、PATCH、DELETE 调用，包含固定路径与具名 PATH。业务范围见[产品范围](PRODUCT-SCOPE.md#调用行为)，交付证据见 Issue #6 和[开发日志](../../CHANGELOG.md)。网页会话和个人 Key 使用独立认证边界。
+本页定义 GET、POST、PUT、PATCH、DELETE 调用，包含固定路径、具名 PATH 及 NONE/Bearer 上游认证。业务范围见[产品范围](PRODUCT-SCOPE.md#调用行为)，交付证据见 Issue #6 和[开发日志](../../CHANGELOG.md)。网页会话和个人 Key 使用独立认证边界。
 
 ## 入口与凭证
 
@@ -92,7 +92,7 @@ GET/DELETE 的非空请求体拒绝，不因缺少 Content-Length 而跳过检�
 <a id="post-json-调用契约计划"></a>
 ## POST JSON 调用契约
 
-本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，可按[PATH 规则](#路径参数与-delete-输入设计待确认)追加具名段。上游认证为 NONE，凭证、会话隔离、Accept、响应来源、版本头及响应规则沿用本页。
+本节基于已确认的 [P-Q1、P-Q2](PRODUCT-SCOPE.md#post-json-api-调用需求)。POST 使用 `POST /api/invoke/{apiId}`，可按[PATH 规则](#路径参数与-delete-输入设计待确认)追加具名段。上游认证支持 NONE 和[版本绑定 Bearer](#上游-bearer-调用设计)，凭证、会话隔离、Accept、响应来源、版本头及响应规则沿用本页。
 
 以下是设计示例，不是已执行的 REST Docs。假设该 API 已发布 POST 配置，定义必填 `sku:STRING`、`quantity:NUMBER`。
 
