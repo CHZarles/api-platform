@@ -5,9 +5,13 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import platform.api.ApiInputs;
+import platform.api.PathTemplate;
+import platform.api.UpstreamToken;
 import platform.identity.auth.web.ErrorResponses.FieldError;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadConstraints;
@@ -15,7 +19,9 @@ import tools.jackson.core.StreamReadFeature;
 import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 import static platform.api.draft.DraftModels.*;
 
 final class DraftValidation {
@@ -23,9 +29,9 @@ final class DraftValidation {
     private static final Pattern UUID_V4 = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
     private static final Pattern WHITE_SPACE = Pattern.compile("\\p{IsWhite_Space}*");
     private static final Set<String> FIELDS = Set.of("id", "name", "description", "method", "upstreamBaseUrl",
-            "upstreamPath", "inputFields", "upstreamAuth", "timeoutSeconds", "requestExample", "responseExample");
+            "upstreamPath", "inputFields", "upstreamAuth", "upstreamToken", "timeoutSeconds", "requestExample", "responseExample");
     private static final Set<String> UPDATE_FIELDS = Set.of("revision", "name", "description", "method", "upstreamBaseUrl",
-            "upstreamPath", "inputFields", "upstreamAuth", "timeoutSeconds", "requestExample", "responseExample");
+            "upstreamPath", "inputFields", "upstreamAuth", "upstreamToken", "timeoutSeconds", "requestExample", "responseExample");
     private static final Set<String> INPUT_FIELDS = Set.of("location", "name", "type", "required");
     private static final JsonMapper STRICT_JSON = JsonMapper.builder(JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
@@ -52,7 +58,8 @@ final class DraftValidation {
         String id = string(body, "id", "id", true, errors);
         if (id != null && !isId(id)) add(errors, "id", "INVALID_FORMAT");
         var content = validateContent(body, errors);
-        return errors.isEmpty() ? new CreateDraft(UUID.fromString(id), content) : null;
+        var replacement = validateToken(body, errors);
+        return errors.isEmpty() ? new CreateDraft(UUID.fromString(id), content, replacement) : null;
     }
 
     // 修订必须是安全范围内的整数字面量，不能由客户端指定新修订。
@@ -64,7 +71,23 @@ final class DraftValidation {
         else if (!revision.canConvertToLong() || revision.longValue() < 0 || revision.longValue() > 9007199254740991L)
             add(errors, "revision", "OUT_OF_RANGE");
         var content = validateContent(body, errors);
-        return errors.isEmpty() ? new UpdateDraft(revision.longValue(), content) : null;
+        var replacement = validateToken(body, errors);
+        return errors.isEmpty() ? new UpdateDraft(revision.longValue(), content, replacement) : null;
+    }
+
+    // 省略表示没有新值；显式 null 和错误类型不能当作保持原值。
+    static Optional<UpstreamToken> validateToken(JsonNode body, List<FieldError> errors) {
+        if (!body.has("upstreamToken")) return Optional.empty();
+        JsonNode token = body.get("upstreamToken");
+        if (!token.isString()) {
+            add(errors, "upstreamToken", "INVALID_TYPE");
+            return Optional.empty();
+        }
+        var replacement = UpstreamToken.parse(token.asText());
+        if (replacement.isEmpty() || !"BEARER".equals(body.path("upstreamAuth").asText())
+                && errors.stream().noneMatch(error -> error.field().equals("upstreamAuth")))
+            add(errors, "upstreamToken", "INVALID_FORMAT");
+        return replacement;
     }
 
     // 发布命令仅接受安全整数修订，不能携带配置或版本身份。
@@ -78,32 +101,63 @@ final class DraftValidation {
         return errors.isEmpty() ? new PublishCommand(revision.longValue()) : null;
     }
 
+    // 存储重验只重建可写的普通配置，认证标志和凭据均不参与 JSON 转换。
+    static ObjectNode writableFields(DraftContent saved, ObjectMapper mapper) {
+        ObjectNode body = mapper.createObjectNode().put("name", saved.name()).put("description", saved.description())
+                .put("method", saved.method()).put("upstreamBaseUrl", saved.upstreamBaseUrl())
+                .put("upstreamPath", saved.upstreamPath()).put("upstreamAuth", saved.upstreamAuth())
+                .put("timeoutSeconds", saved.timeoutSeconds()).put("requestExample", saved.requestExample())
+                .put("responseExample", saved.responseExample());
+        if (saved.inputFields() != null) body.set("inputFields", mapper.valueToTree(saved.inputFields()));
+        return body;
+    }
+
     // 已保存内容先复用格式规则，再检查发布完整性并计算一次生效超时。
     static PublishableContent forPublication(DraftContent saved, List<FieldError> errors) {
-        JsonNode body = STRICT_JSON.valueToTree(saved);
+        JsonNode body = writableFields(saved, STRICT_JSON);
         validateContent(body, errors);
         for (String field : List.of("method", "upstreamBaseUrl", "upstreamPath", "inputFields", "upstreamAuth")) {
             if (!present(body.get(field))) add(errors, field, "REQUIRED");
         }
+        if ("BEARER".equals(saved.upstreamAuth())) {
+            if (!Boolean.TRUE.equals(saved.upstreamTokenConfigured())) add(errors, "upstreamToken", "REQUIRED");
+            if (saved.upstreamBaseUrl() != null && errors.stream().noneMatch(error -> error.field().equals("upstreamBaseUrl"))
+                    && !"https".equalsIgnoreCase(URI.create(saved.upstreamBaseUrl()).getScheme()))
+                add(errors, "upstreamBaseUrl", "INVALID_FORMAT");
+        }
         if (saved.inputFields() != null) {
+            var method = saved.method() != null && ApiInputs.METHODS.contains(saved.method())
+                    ? ApiInputs.InvocationMethod.valueOf(saved.method()) : null;
+            var pathNames = new HashSet<String>();
             Set<List<String>> names = new HashSet<>();
             for (int index = 0; index < saved.inputFields().size(); index++) {
                 var row = saved.inputFields().get(index);
                 String prefix = "inputFields[" + index + "]";
                 if (row.location() == null) add(errors, prefix + ".location", "REQUIRED");
-                else if (!row.location().equals("QUERY")) add(errors, prefix + ".location", "UNSUPPORTED_LOCATION");
+                else if (method != null && !method.supports(row.location()))
+                    add(errors, prefix + ".location", "UNSUPPORTED_LOCATION");
                 if (row.name() == null) add(errors, prefix + ".name", "REQUIRED");
                 if (row.type() == null) add(errors, prefix + ".type", "REQUIRED");
                 if (row.required() == null) add(errors, prefix + ".required", "REQUIRED");
+                if ("PATH".equals(row.location())) {
+                    if (row.name() != null) {
+                        pathNames.add(row.name());
+                        if (!PathTemplate.publishableName(row.name())) add(errors, prefix + ".name", "INVALID_FORMAT");
+                    }
+                    if (Boolean.FALSE.equals(row.required())) add(errors, prefix + ".required", "INVALID_FORMAT");
+                }
                 if (row.location() != null && row.name() != null && !names.add(List.of(row.location(), row.name())))
                     add(errors, prefix + ".name", "DUPLICATE_NAME");
             }
+            if (saved.upstreamPath() != null && errors.stream().noneMatch(error -> error.field().equals("upstreamPath"))
+                    && !PathTemplate.parse(saved.upstreamPath()).names().equals(pathNames))
+                add(errors, "upstreamPath", "INVALID_FORMAT");
         }
         if (!errors.isEmpty()) return null;
         return new PublishableContent(saved.name(), saved.description(), saved.method(), saved.upstreamBaseUrl(),
                 saved.upstreamPath(), saved.inputFields().stream().map(row ->
                 new PublishedInputField(row.location(), row.name(), row.type(), row.required())).toList(),
-                saved.upstreamAuth(), saved.timeoutSeconds() == null ? 30 : saved.timeoutSeconds(),
+                saved.upstreamAuth(), saved.upstreamTokenConfigured(), saved.timeoutSeconds() == null ? 30 : saved.timeoutSeconds(),
                 saved.timeoutSeconds() == null, saved.requestExample(), saved.responseExample());
     }
 
@@ -113,12 +167,12 @@ final class DraftValidation {
         String description = string(body, "description", "description", false, errors);
         if (description != null && description.codePointCount(0, description.length()) > 4096) add(errors, "description", "OUT_OF_RANGE");
         if ("".equals(description)) description = null;
-        String method = enumeration(body, "method", "method", Set.of("GET"), errors);
+        String method = enumeration(body, "method", "method", ApiInputs.METHODS, errors);
         String base = string(body, "upstreamBaseUrl", "upstreamBaseUrl", false, errors);
         if (base != null && !isOrigin(base)) add(errors, "upstreamBaseUrl", "INVALID_FORMAT");
         String path = string(body, "upstreamPath", "upstreamPath", false, errors);
         if (path != null && !isPath(path)) add(errors, "upstreamPath", "INVALID_FORMAT");
-        String auth = enumeration(body, "upstreamAuth", "upstreamAuth", Set.of("NONE"), errors);
+        String auth = enumeration(body, "upstreamAuth", "upstreamAuth", Set.of("NONE", "BEARER"), errors);
         Integer timeout = null;
         JsonNode number = body.get("timeoutSeconds");
         if (present(number)) {
@@ -130,7 +184,7 @@ final class DraftValidation {
         String response = example(body, "responseExample", errors);
         List<InputField> fields = inputs(body.get("inputFields"), errors);
         return errors.isEmpty() ? new DraftContent(name, description, method, base, path,
-                fields, auth, timeout, request, response) : null;
+                fields, auth, null, timeout, request, response) : null;
     }
 
     // 行内缺项保持为空，不执行发布阶段的跨字段完整性校验。
@@ -231,13 +285,12 @@ final class DraftValidation {
         }
     }
 
-    // 固定路径不能带查询、片段、模板或网络路径引用。
+    // 草稿只检查模板语法，保存时不检查字段对应关系。
     private static boolean isPath(String value) {
         try {
-            URI uri = new URI(value);
-            return value.startsWith("/") && !value.startsWith("//") && uri.getRawQuery() == null
-                    && uri.getRawFragment() == null && uri.getRawAuthority() == null;
-        } catch (URISyntaxException failure) {
+            PathTemplate.parse(value);
+            return true;
+        } catch (IllegalArgumentException failure) {
             return false;
         }
     }
@@ -271,7 +324,7 @@ final class DraftValidation {
             case "INVALID_TYPE" -> "此字段的类型有误。";
             case "OUT_OF_RANGE" -> "此字段超出允许范围。";
             case "UNEXPECTED_FIELD" -> "请移除此对象中未定义的字段。";
-            case "UNSUPPORTED_LOCATION" -> "此版本仅支持查询字段。";
+            case "UNSUPPORTED_LOCATION" -> "此方法不支持该字段位置。";
             case "DUPLICATE_NAME" -> "请使用同一位置内不重复的字段名称。";
             default -> "此字段的格式有误。";
         };

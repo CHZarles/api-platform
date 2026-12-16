@@ -1,6 +1,6 @@
 # API 配置数据库设计
 
-本页定义草稿、API 主体、配置版本及生命周期的数据字典、索引、迁移及事务。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
+本页定义草稿、API 主体、配置版本及生命周期的数据字典、索引、迁移及事务。迁移包含 [V17 上游 Bearer](#v17-上游-bearer-设计)。真实 V16 升级、迁移失败回滚与重试、Bearer 重启由 [打包验收](../../backend/src/test/java/platform/identity/ApiBearerPackagedIT.java)验证。业务规则见[领域模型](API-DOMAIN-MODEL.md)，外部响应见 [HTTP 契约](API-HTTP-API.md)。
 
 <a id="首次保存的迁移与映射"></a>
 ## 草稿表
@@ -14,18 +14,19 @@
 | `id uuid` | 非空，具名主键 `pk_api_draft`，无数据库默认值 | `UUID`，由创建者提供的编号，JPA `@Id`，无生成器 |
 | `name varchar(128)` | 非空，`char_length(name) > 0`，允许重复 | `String name` |
 | `description varchar(4096)` | 可空 | `String description` |
-| `method varchar(8)` | 可空，已填值为 `GET` | `String method` |
+| `method varchar(8)` | 可空，已填值为 `GET`、`POST`、`PUT`、`PATCH` 或 `DELETE` | `String method` |
 | `upstream_base_url text` | 可空 | `String upstreamBaseUrl` |
 | `upstream_path text` | 可空 | `String upstreamPath` |
 | `input_fields_json text` | 可空，非空时为按顺序编码的 JSON 数组 | `String inputFieldsJson`，保存时编码已校验的字段描述，读详情时解码。`NULL`、`[]`、`[{}]` 含义不同。 |
-| `upstream_auth varchar(8)` | 可空，已填值为 `NONE` | `String upstreamAuth` |
+| `upstream_auth varchar(8)` | 可空，已填值为 `NONE` 或 `BEARER`，与密文组合受 [V17](#v17-上游-bearer-设计)约束 | `String upstreamAuth` |
+| `upstream_token_ciphertext bytea` | 可空，无默认值，格式及归属见[密文格式](#密文格式与归属) | 内部 `byte[] ciphertext`，复制后使用，不进入响应 |
 | `timeout_seconds integer` | 可空，已填值在 1 至 120 之间 | `Integer timeoutSeconds` |
 | `request_example text` | 可空 | `String requestExample`，逐字符保存 JSON 源文 |
 | `response_example text` | 可空 | `String responseExample`，逐字符保存 JSON 源文 |
 | `revision bigint` | 非空，默认 0，`CHECK (revision >= 0 AND revision <= 9007199254740991)` | `long revision`，`insertable=false, updatable=false`。数据库默认值和条件 UPDATE 管理，不使用 `@Version`。 |
 | `owner_api_id uuid`, `base_version_number integer` | 同时为空或同时非空，工作来源永久归属和正整数基准；复合外键见[工作来源存储](#工作来源的存储提案)。旧行均为空。 | `UUID ownerApiId`、`Integer baseVersionNumber`，JPA 只读映射，工作来源由 JDBC 插入。 |
 
-数据库对方法、认证和超时使用 `CHECK`。HTTP 边界负责其余[字段格式](API-HTTP-API.md#创建字段)。所有可空列均无默认值。实体用 PostgreSQL `text` 映射长字符串，避免 `@Lob` 的大对象标识映射。本表没有调用地址、凭证、发布版本、状态转换列或名称唯一约束。旧初始来源读视图仍返回 `status=DRAFT`；工作来源由新入口返回 EDITABLE 或 FROZEN，冻结的唯一事实是来源版本的存在。
+数据库对方法、认证和超时使用 `CHECK`。HTTP 边界负责其余[字段格式](API-HTTP-API.md#创建字段)。所有可空列均无默认值。实体用 PostgreSQL `text` 映射长字符串，避免 `@Lob` 的大对象标识映射。本表没有调用地址、凭证明文、发布版本、状态转换列或名称唯一约束。旧初始来源读视图仍返回 `status=DRAFT`；工作来源由新入口返回 EDITABLE 或 FROZEN，冻结的唯一事实是来源版本的存在。
 
 编号是详情和分页唯一查找键。主键 B-tree 支持按编号升序向后读取。旧列表先限定 owner/base 均为空，再只投影编号与名称，按游标查询 `id > :after` 或从首项开始，最多取 51 行以判定下一页。无需读示例。
 
@@ -34,7 +35,7 @@
 创建用名为 `api-draft-create` 的 `TransactionTemplate`，隔离级别 `READ_COMMITTED`，超时 5 秒，与现有管理写入一致。HTTP 输入先解析为已校验的草稿。事务使用现有主数据源和 JPA 事务管理器，`JdbcTemplate` 权限检查必须参加同一物理事务。
 
 1. 调用 `ManagementAuthority.lockAndCheck(actor, expiresAt)`。取得事务咨询锁 `(348345, 1)` 后复核应用时钟、账号启用、管理员角色、非待改密及认证版本。若撤权、禁用、重置或到期先发生，按身份错误退出。草稿先取得锁并通过检查时，可先提交，后续失权的会话无法再查阅。
-2. 对带指定 UUID 的新实体调用 `EntityManager.persist` 和 `flush`，强制执行插入。Spring Data 默认 `save` 对已分配编号可能走 `merge`，这里不得更新已有草稿。两个请求使用同一编号时至多插入一行。两个不同编号可写入同名草稿。
+2. 先检查指定编号是否已存在，再按[凭据保存规则](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)生成密文。对新实体调用 `EntityManager.persist` 和 `flush`，强制执行插入。Spring Data 默认 `save` 对已分配编号可能走 `merge`，这里不得更新已有草稿。两个请求使用同一编号时至多插入一行。两个不同编号可写入同名草稿。
 3. 以 `TransactionTemplate.execute` 的返回作为提交确认点。回调返回和 `flush` 完成均不能提前发送 `201`。提交后响应丢失时，数据库保留原行。
 
 | 发生位置或证据 | 归类与结果 |
@@ -73,8 +74,9 @@
 | `source_draft_id uuid` | 非空，外键指向 `api_draft(id)`，删除受 `ON DELETE RESTRICT` 保护。`UNIQUE (source_draft_id)` 命名为 `uq_api_config_version_source_draft`，同时支持按来源查阅。 |
 | `source_revision bigint` | 非空，0 至 9007199254740991。取自锁内读到的草稿，发布不递增修订。 |
 | `name varchar(128)`, `description varchar(4096)` | 版本保留名称、说明原值。名称非空，`CHECK (char_length(name) > 0)`；说明可空。名称允许重复。 |
-| `method varchar(8)`, `upstream_auth varchar(8)` | 非空，分别用 `CHECK` 限定 `GET`、`NONE`。 |
-| `upstream_base_url text`, `upstream_path text` | 非空，分别保存已校验的原点和固定绝对路径原文。 |
+| `method varchar(8)`, `upstream_auth varchar(8)` | 非空，方法限定 GET/POST/PUT/PATCH/DELETE；认证限定 NONE/BEARER，并受 [V17](#v17-上游-bearer-设计)组合约束。 |
+| `upstream_token_ciphertext bytea` | NONE 时为空，BEARER 时非空；按 API 编号和版本号重新加密，不直接复制来源密文。 |
+| `upstream_base_url text`, `upstream_path text` | 非空，分别保存已校验的原点和绝对路径或模板原文。 |
 | `input_fields_json text` | 非空。序列化完整的有序字段列表，保留 `[]`。存入前由发布校验检查数组及各行；按来源读整份版本，无需建 JSON 索引。 |
 | `timeout_seconds integer`, `timeout_defaulted boolean` | 均非空。生效秒数在 1 至 120 内，`CHECK (NOT timeout_defaulted OR timeout_seconds = 30)`。原草稿超时为空时写 `(30,true)`，显式 30 写 `(30,false)`。 |
 | `request_example text`, `response_example text` | 均可空，按已保存 JSON 源文逐字符复制，SQL `NULL` 与内容为 `null` 的文本不同。 |
@@ -245,3 +247,68 @@ WHERE api_id = ? AND status = 'UNPUBLISHED' AND current_version_number = ?
 先在隔离库验证空库安装和 V12 升级。比较迁移前后业务行及原迁移校验和，验证三种合法状态和非法值拒绝。在替换约束中途注入失败，确认事务回滚后旧约束仍有效且无成功 V13 记录。修正后重试升级。
 
 升级时排空请求并停旧实例。遇到 `ARCHIVED` 时，V12 的管理查询会误报 `PUBLISHED`，工作草稿服务会在读取状态枚举时失败，无法执行保存。禁止新旧实例混写或让旧程序接管已归档数据。确认管理客户端满足[兼容条件](API-HTTP-API.md#api-归档契约)后再开放归档。数据库升级本身不归档任何 API。
+
+<a id="v14-post-方法设计计划"></a>
+## V14 POST 方法
+
+Issue #6 的 POST 切片追加 `V14__allow_post_api_method.sql`。V1 至 V13 原文不变。迁移测试及真实 V13 升级验收的执行状态由 Issue #6 记录，不从本设计推断生产已升级。
+
+| 对象 | 变化 |
+| --- | --- |
+| `api_draft.method` | 保留 `varchar(8)`、可空，CHECK 从仅 GET 扩为 `method IN ('GET', 'POST')`。覆盖初始和工作来源，空值继续表示草稿未填。 |
+| `api_config_version.method` | 保留 `varchar(8) NOT NULL`，CHECK 扩为相同值域。历史 GET 版本不更新。 |
+| `input_fields_json` | 沿用现有有序描述数组和四成员行，POST 发布写 BODY；GET 写 QUERY。无需新列、表、索引或请求体存储。 |
+
+V6、V8 未给方法 CHECK 显式命名。迁移在同一 Flyway 事务中，从 `pg_constraint` 按所属表、仅涉及 `method` 列、原 GET 值域核实唯一约束，再分别替换为 `ck_api_draft_method`、`ck_api_config_version_method`。不能按名称猜测或匹配其他 CHECK，找不到或不唯一时终止。
+
+只改这两项约束，不重写业务行、来源关系、修订、版本、当前指针、生命周期状态、Key 或会话。字段位置适配仍由发布及存储读取边界检查，不增加重复的 JSON 数据库模式。
+
+升级验收须覆盖空库安装、真实 V13 JAR 写入旧样本后停机升级、两约束替换中途失败的事务回滚、重启和旧数据逐项比较。迁移失败不能留下半个新约束或成功 V14 记录。修复后可重新升级。
+
+升级时排空请求及管理事务并停旧实例，不能让只识别 GET 的 V13 程序与 POST 新数据混服。升级先验证已有 GET 及来源读取，再通过新管理客户端配置 POST；数据库升级本身不转换现有 API。客户端仅需遵循[新增契约](API-HTTP-API.md#post-配置与目录扩展计划)，不需要了解内部类或迁移 SQL。再次发布开关保持既有默认值。
+
+## PATH 与 V16 DELETE 方法设计
+
+PATH 模板使用原 `upstream_path`，字段使用原有序 `input_fields_json` 和 `location:PATH`，无新表、列、索引或请求值持久化。路径与字段的对应关系由发布和存储读取边界校验，不依赖 SQL 正则解析模板。既有业务行和历史版本不重写。
+
+DELETE 追加 V16，仅将 `api_draft.ck_api_draft_method` 和 `api_config_version.ck_api_config_version_method` 扩为 GET、POST、PUT、PATCH、DELETE。保留列长度、草稿可空和版本不可空。两项约束替换处于同一 Flyway 事务，V1 至 V15 字节不变。
+
+真实升级基线为 V15 应用提交 `8d5059d3a403a9c2931fcfa0f76d5d8613257e03`。用旧应用经 HTTP 写入四方法、部分 PATH 定义草稿、账号、会话、Key 和历史回执，完全停旧进程后升级。在新约束之间注入失败，确认旧约束、业务行及迁移历史整体回滚；移除故障后重试。新 PATH 和 DELETE、旧四方法、旧会话和 Key 在重启后均须复验。
+
+PATH 本身无迁移不代表旧程序可读取新模板。升级先排空请求和管理事务、停止所有旧实例，再开放新配置；不得新旧应用混服。数据库升级本身不转换、发布或删除 API，再次发布开关保持默认关闭。未提供生产部署或降级承诺。
+
+<a id="v15-putpatch-方法设计计划"></a>
+## V15 PUT/PATCH 方法
+
+追加 [V15 迁移](../../backend/src/main/resources/db/migration/V15__allow_put_patch_api_methods.sql)，仅将 `api_draft` 的 `ck_api_draft_method`、`api_config_version` 的 `ck_api_config_version_method` 扩为 `method IN ('GET', 'POST', 'PUT', 'PATCH')`。V14 已显式命名约束，因此按已确定名称替换，不再扫描或猜测名称。V1 至 V14 原文保持不变。
+
+保持方法列原长度及草稿可空、版本不可空。无新表、列、索引或正文持久化，不更新业务行、版本、修订、指针、生命周期、会话或 Key。BODY 位置及字段规则仍由发布和存储边界检查。
+
+两约束替换处于同一 Flyway 事务。真实 V14 基线固定为 `709bce9da01c3c1d72372143499749f12684cbfc`，先启动旧 JAR 经 HTTP 写 GET/POST 和历史样本，完全停旧进程后升级。在第一项新约束完成、第二项尚未完成时注入失败，确认旧约束、所有业务行和迁移历史整体保留，无成功 V15 记录；移除故障后重新升级并重启，验证新方法及旧样本。
+
+旧应用只识别 GET/POST，升级须排空请求和管理事务、停止所有旧实例，禁止与新方法数据混服。先核对旧接口，再用新管理契约配置 PUT/PATCH。数据库升级不会自行转换或发布 API；再次发布开关仍默认关闭。不提供降级脚本或生产部署。
+
+## V17 上游 Bearer 设计
+
+[V17 迁移](../../backend/src/main/resources/db/migration/V17__allow_upstream_bearer.sql)为 `api_draft` 和 `api_config_version` 各增加 `upstream_token_ciphertext bytea`，可空，无默认值。原 `upstream_auth varchar(8)` 保持草稿可空、版本非空。无需凭据表、索引、已设置标志或 Token 回填。V16 旧行新列均为 NULL。
+
+V6、V8 没有显式命名认证 CHECK。沿用 [V14](#v14-post-方法设计计划) 的 `pg_constraint` 查询，按表、唯一涉及的 `upstream_auth` 列和原 `NONE` 定义定位，未命中或不唯一则中止。同一事务内替换为 `ck_api_draft_upstream_auth`、`ck_api_config_version_upstream_auth`。只允许下表组合。认证未选时显式检查 `upstream_auth IS NULL AND upstream_token_ciphertext IS NULL`，其他分支先检查 `upstream_auth IS NOT NULL`，并按表限定密文，避免 SQL UNKNOWN 放过非法行。
+
+| `upstream_auth` | 草稿密文 | 版本密文 |
+| --- | --- | --- |
+| NULL | 必须 NULL | 禁止 |
+| `NONE` | 必须 NULL | 必须 NULL |
+| `BEARER` | NULL 或至少 30 字节 | 非 NULL 且至少 30 字节 |
+
+长度用 `octet_length`。应用校验格式、HTTPS 和认证标签。V1 至 V16 不改，旧行、修订、活动槽、版本、当前指针和生命周期不变。迁移中途失败时两表及 Flyway 历史整体回滚。停旧实例与恢复见[升级准备](DEVELOPMENT.md#上游-bearer-升级准备)。
+
+### 密文格式与归属
+
+平台 Key 只需校验摘要，上游 Token 必须能还原。按 [OWASP 存储建议](https://cheatsheetseries.owasp.org/cheatsheets/Cryptographic_Storage_Cheat_Sheet.html#cipher-modes)选用认证加密。使用 JDK 21 的 [Cipher](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/Cipher.html) `AES/GCM/NoPadding`、256 位[部署密钥](DEVELOPMENT.md#上游-bearer-升级准备)和 [GCMParameterSpec](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/javax/crypto/spec/GCMParameterSpec.html) `(128, iv)`。明文为经过校验的 ASCII Token，不含方案名。存储字节按顺序为 `0x01`、每次加密用 `SecureRandom` 新取的 12 字节 IV、非空密文、16 字节标签。不得复用 IV。
+
+加解密均先调用 `updateAAD` 绑定下列 UTF-8 文本，再用 `doFinal` 一次处理全部数据。花括号替换为小写规范 UUID 和无前导零十进制版本号。最后不加换行。
+
+- 草稿用 `bearer/1/draft/{draftId}`。
+- 版本用 `bearer/1/version/{apiId}/{versionNumber}`。
+
+同一草稿保持 Token 时解密验证后沿用原密文。发布从来源修订转到目标版本，新工作草稿从当前版本转到新来源修订 0。跨行复制都需解密并按新归属重新加密。绑定只保护凭据的行归属，不保证其他列完整性或防止同一草稿旧密文重放。清除只把本草稿列写为 NULL，不抹除冻结来源、历史版本或备份。

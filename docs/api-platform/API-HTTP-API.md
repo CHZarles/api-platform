@@ -26,11 +26,11 @@
 | `id` | 必填，由客户端生成，与业务名称无关。 |
 | `name` | 必填字符串，1 至 128 个码点，至少一个非空白字符。空白按 Unicode `White_Space` 判定。 |
 | `description` | 可选字符串，最多 4,096 个码点。保留换行。 |
-| `method` | 只接受 `GET`。 |
+| `method` | 接受 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`。 |
 | `upstreamBaseUrl` | 可选绝对 HTTP 或 HTTPS 原点，含主机，可含 1 至 65535 的显式端口及结尾 `/`。允许域名、IPv4 与方括号 IPv6。按 URI 语法解析，scheme 忽略大小写，保留原文。用户名密码、查询、片段和非根路径不属于原点。路径另填。允许本机、内网及云元数据地址，保存和读取都不解析 DNS、不探测目标。[ADR-0003](adr/0003-administrator-owned-upstream-review.md) |
-| `upstreamPath` | 可选固定绝对路径，以 `/` 开头。接受 URI 的 path 字符和合法百分号编码，拒绝原始空格、查询、片段、`{`、`}` 和以 `//` 开头的网络路径引用。可单独填写 `/`。 |
+| `upstreamPath` | 可选绝对路径或完整段占位模板，以 `/` 开头，不得以 `//` 开头。字面段接受 URI path 字符和合法百分号编码，拒绝原始空格、查询和片段。可单独填写 `/`。占位符使用 `{名称}`，名称不套用字面段限制，语法与发布关系见[PATH 规则](#path-与-delete-配置扩展)。 |
 | `inputFields` | 可选数组，最多 100 项，保持顺序。每项是对象，只接受下表四个成员。保存时不要求补齐成员。`[]` 和缺项可区分。 |
-| `upstreamAuth` | 只接受 `NONE`。没有凭证输入项，也没有凭证字段进入存储或响应。 |
+| `upstreamAuth` | 接受 `NONE`、`BEARER`，凭据规则见[上游 Bearer 配置](#上游-bearer-配置设计)。 |
 | `timeoutSeconds` | 可选 JSON 整数字面量，1 至 120（含边界）。不接受字符串、指数和小数表示。 |
 | `requestExample`、`responseExample` | 分别传字符串，字符串内必须是一个完整严格 JSON 值。接受对象、数组和标量，拒绝重复成员和尾随值。按 JSON 词法验证，原文保存、原文读出，保留数字写法、成员顺序和空白。字符串 `"null"` 表示已填 JSON 空值示例。 |
 
@@ -98,6 +98,35 @@
 
 创建请求的未识别错误、响应中断或无效成功回执均按结果未知处理。未知结果及编号冲突保留原编号，不重发创建。后端自用验证客户端只自动 GET 一次，后续由管理员手动重读。查到记录只说明该编号已有草稿；冲突不能报告本次创建成功，同名记录也不能证明创建成功。一次 `404` 不能证明原创建以后不会提交。读取失败不能解释为记录不存在，核对链接继续保留。确认未写入后，手动重提沿用原编号；主动另行新建则分配新编号。
 
+## 上游 Bearer 配置设计
+
+本节定义 [B-Q1、B-Q2](PRODUCT-SCOPE.md#凭据管理与传输) 的配置契约，[交付状态](API-CONTRACTS.md)单独记录。初始创建和两种草稿 PUT 在配置内接受只写 `upstreamToken`。初始请求放在根对象，工作来源放在 `configuration`。`upstreamAuth` 接受区分大小写的 `BEARER`。
+
+| 提交的 `upstreamAuth` | `upstreamToken` | 保存结果 |
+| --- | --- | --- |
+| `BEARER` | 合法字符串 | 设置或替换，只影响本草稿。 |
+| `BEARER` | 省略 | 保持本草稿已有 Token。新建或本草稿无 Token 时保存为未设置。 |
+| `NONE` | 省略 | 明确无认证，清除本草稿 Token。 |
+| 省略或 `null` | 省略 | 沿用整体替换，认证回到未选，清除本草稿 Token。 |
+| `NONE` 或未选 | 合法字符串 | 拒绝，`upstreamToken / INVALID_FORMAT`。 |
+| 任意 | 显式 `null` 或其他非字符串 | 拒绝，`upstreamToken / INVALID_TYPE`。 |
+| 任意 | 空串或格式不符的字符串 | 拒绝，`upstreamToken / INVALID_FORMAT`。 |
+
+仅在显式选择 `BEARER` 且省略 Token 时保留旧值。清除后再选 `BEARER` 不恢复先前值。字符串须整串匹配 [RFC 6750 §2.1](https://www.rfc-editor.org/rfc/rfc6750.html#section-2.1) 的 `[A-Za-z0-9._~+/-]+=*`，按原 ASCII 发送。禁止空白、换行和 `Bearer ` 前缀，不裁剪或解码。沿用整个请求 256 KiB 上限。
+
+字段错误沿用 [400 VALIDATION_FAILED 与拒绝顺序](#拒绝顺序与恢复)。认证枚举未知报 `upstreamAuth / INVALID_FORMAT`，非空非字符串报 `INVALID_TYPE`。独立检查 Token 类型和格式，认证值非法时不再报组合错误。回传只读字段按未知成员处理，定位 `$` 或 `configuration`。工作来源字段错误加 `configuration.` 前缀。
+
+创建、详情、编辑与保存回执在原配置位置只返回认证元数据。选中 Bearer 时必有 `"upstreamAuth":"BEARER","upstreamTokenConfigured":true`，未设置则布尔值为 `false`。未选或 `NONE` 省略该布尔值，原响应不变。`draft`、工作来源、发布回执和历史版本同样投影，绝不返回 Token、片段、掩码或密文。列表、管理状态和目录不增加字段。
+
+两种发布仍只提交 `revision`。按原顺序处理权限、来源、历史结果、状态、开关和并发冲突。对新发布，在原 `422 DRAFT_NOT_PUBLISHABLE` 中合并以下字段错误。
+
+- 未选报 `upstreamAuth / REQUIRED`。选择 `BEARER` 却未设置报 `upstreamToken / REQUIRED`。
+- 缺原点报 `upstreamBaseUrl / REQUIRED`。Bearer 草稿可保存 HTTP，发布时 HTTP 报 `upstreamBaseUrl / INVALID_FORMAT`。HTTPS 按 scheme 忽略大小写。`NONE` 仍允许 HTTP 和 HTTPS。
+
+配置读取仅报告是否保存了凭据，不证明可解密或上游仍接受。配置结构损坏沿用 `503 DRAFT_READ_FAILED`，版本读取用 `503 DRAFT_PUBLICATION_READ_FAILED`。结构完整但无法解密时，仍可读取元数据、重放历史回执、清除或用可用密钥明确替换。保持已设置的 Token、从版本新建工作来源、发布新版本都必须先能解密原凭据。需要加解密时发生故障，确认回滚后按操作返回 `503 DRAFT_CREATE_FAILED`、`DRAFT_UPDATE_FAILED`、`WORKING_DRAFT_CREATE_FAILED` 或 `DRAFT_PUBLISH_FAILED`。不把故障解释为未设置。提交结果不明仍用各命令原 `*_OUTCOME_UNKNOWN`。
+
+结果未知时丢弃待提交 Token，只按原编号 GET 核对修订或来源回执。已设置标志不能证明保存的是哪次输入。不得自动重发秘密或发布命令。启用前须协调升级会读取或整体替换配置的管理客户端和脚本，避免旧客户端拒读新字段或漏交认证方式而清除 Token。
+
 ## 未发布草稿修改
 
 修改沿用上述会话、CSRF、拒绝顺序、JSON 媒体类型、UTF-8、256 KiB 上限、嵌套深度、字段错误及 `Cache-Control: no-store`。过时保存遵循 [E-Q1](PRODUCT-SCOPE.md#未发布草稿修改的并发决定)。
@@ -110,7 +139,7 @@
 
 PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创建字段](#创建字段)相同。正文不接受 `id`、`status` 或其他成员。`revision` 只接受安全范围内的 JSON 整数字面量，不接受小数、指数、字符串、布尔值或 `null`。缺失使用字段错误 `REQUIRED`，类型错误使用 `INVALID_TYPE`，超界使用 `OUT_OF_RANGE`。服务端不信任客户端提供新修订号。
 
-这是整体替换，不是合并 PATCH。省略或 `null` 的可选字段清除旧值；空说明仍等同未填。示例空字符串在页面转为省略，非空文本保留原文，只有空白的示例会得到格式错误。JSON 文本 `"null"` 仍表示显式示例。输入定义缺省、`[]`、`[{}]` 保持可区分。不得在保存阶段应用发布默认值或完整性校验。
+这是整体替换，不是合并 PATCH。省略或 `null` 的可选字段清除旧值，[只写 Token](#上游-bearer-配置设计)单独处理。空说明仍等同未填。示例空字符串在页面转为省略，非空文本保留原文，只有空白的示例会得到格式错误。JSON 文本 `"null"` 仍表示显式示例。输入定义缺省、`[]`、`[{}]` 保持可区分。不得在保存阶段应用发布默认值或完整性校验。
 
 ```json
 {"revision":0,"name":"库存查询（修正）","description":"补齐后的说明","timeoutSeconds":5,"responseExample":"{\"count\":9007199254740993}"}
@@ -166,7 +195,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 1. 按[公共身份顺序](IDENTITY-HTTP-API.md#错误及处理顺序)处理会话、写请求 CSRF、待改密和管理员角色。再检查路径与查询。POST 依次检查 JSON 媒体类型与 UTF-8、256 KiB 上限、严格 JSON 对象及唯一允许成员 `revision`。沿用 `415 UNSUPPORTED_MEDIA_TYPE`、`413 DRAFT_BODY_TOO_LARGE`、`400 INVALID_REQUEST` 和 `400 VALIDATION_FAILED`。缺少 `revision` 为 `REQUIRED`，显式 `null` 或非整数为 `INVALID_TYPE`。含未知成员即使来源已发布也拒绝。
 2. 发布事务复核权限后，优先返回已有版本，包括 `revision` 合法但过时的重复请求。没有版本才判断来源存在、修订匹配和已保存配置的完整性。
-3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并检查[发布门槛](API-DOMAIN-MODEL.md#发布门槛)。失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失时，在对应顶层成员报 `REQUIRED`。`inputFields:[]` 合法。行内缺项定位到 `inputFields[i]` 下的具体成员，报 `REQUIRED`；`false` 表示已填写。非 QUERY 位置报 `UNSUPPORTED_LOCATION`。同位置名称从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。
+3. 校验已保存配置时沿用[创建字段](#创建字段)的格式和数值范围，并检查[发布门槛](API-DOMAIN-MODEL.md#发布门槛)。失败返回 `422 DRAFT_NOT_PUBLISHABLE` 和可独立判断的 `errors`。名称、方法、原点、路径、认证或输入定义缺失时，在对应顶层成员报 `REQUIRED`。`inputFields:[]` 合法。行内缺项定位到 `inputFields[i]` 下的具体成员，报 `REQUIRED`；`false` 表示已填写。GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY，其他位置报 `UNSUPPORTED_LOCATION`。同位置名称从第二次出现起在 `.name` 报 `DUPLICATE_NAME`。
 
 ```json
 {"code":"DRAFT_NOT_PUBLISHABLE","message":"请补齐草稿并保存后再发布。","request_id":"example-request","errors":[{"field":"inputFields[0].required","code":"REQUIRED","message":"请选择此查询字段是否必填。"}]}
@@ -196,7 +225,7 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 <a id="api-下架与状态读取计划"></a>
 ## API 下架与状态读取
 
-管理员从首次发布回执取得 `apiId`。以下两个端点按该编号定位 API。管理侧仍可通过 `sourceDraftId` 读取来源和完整发布快照。现行首次发布的 GET、POST 回执都只表示该来源形成过版本；它们不能证明现在可调用。[已确认规则](API-DOMAIN-MODEL.md#下架规则已确认待实现)
+管理员从首次发布回执取得 `apiId`。以下两个端点按该编号定位 API。管理侧仍可通过 `sourceDraftId` 读取来源和完整发布快照。发布 POST 及读取发布结果 GET 的回执都只表示该来源形成过版本；它们不能证明现在可调用，这里的方法是管理端点方法而非配置的上游方法。[已确认规则](API-DOMAIN-MODEL.md#下架规则已确认待实现)
 
 | 端点 | 成功结果 |
 | --- | --- |
@@ -259,6 +288,21 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 **兼容边界。** 管理状态新增 `ARCHIVED`，工作来源新增 `READ_ONLY`。字段集合不变。首次归档前须核对管理客户端及直接调用者能识别新值与 `409 API_ARCHIVED`，不能把未知状态视为在线或可编辑。旧客户端无法识别时先协调升级。归档与 `API_REPUBLICATION_ENABLED` 独立，关闭再次发布不能消除已归档状态。普通目录和调用无需识别新枚举。
 
+<a id="post-配置与目录扩展计划"></a>
+## POST 配置与目录扩展
+
+本节定义 Issue #6 的 POST 配置与目录变化。现行 GET 契约继续适用；POST 调用输入及错误见[调用契约](INVOCATION-HTTP-API.md#post-json-调用契约计划)。验证范围由 Issue #6 记录。
+
+- 创建、整体修改和工作草稿保存接受 GET、POST、PUT、PATCH、DELETE。`inputFields` 的行结构不变，BODY 使用 `location:"BODY"`。保存仍允许缺项及方法与位置暂不匹配，不在保存时执行发布完整性检查。
+- 首次及再次发布按方法验证位置：GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY。`inputFields:[]` 合法。不匹配位置返回 `422 DRAFT_NOT_PUBLISHABLE` 和 `UNSUPPORTED_LOCATION`。同位置重名、缺项、身份、CSRF、修订及结果未知规则不变。
+- 发布回执和来源读取如实返回 `method:"POST"` 及 BODY 字段。路径、响应成员、版本编号、字段顺序、默认超时标记和示例原文不变，重复发布仍返回原来源回执。
+- 目录列表仍只有 `apiId`、`name` 和原分页。详情包含当前版本的方法及字段定义，完整值域见[目录数据结构](#目录数据结构)，基础 `invocationPath` 为 `/api/invoke/{apiId}`。不公开上游地址、认证、超时配置或完整管理对象。目录只读不发起调用。
+- 不支持的方法或损坏字段仍是读取失败。已发布快照中的方法与位置不匹配同样是读取失败，目录详情使用原 `503 CATALOG_READ_FAILED`，管理版本读取沿用原读取故障。未发布草稿只按保存格式读取，方法与位置不匹配的合法草稿仍可原样读回和修正，不提前套用发布门槛。不能补 QUERY 或忽略 BODY。
+
+旧客户端读取已有 GET 对象时，响应形状和值不变。但只识别 GET/QUERY 的客户端不能据此宣称支持 POST。客户端应按本契约处理新的方法与字段位置，再接入 POST；未支持时明确报告不支持，不能猜测 GET 或自动提交 POST。此处只定义对外数据，不规定正式前端页面、角色或开发计划。
+
+管理请求的成员结构、幂等键、发布路径及调用地址字段不变。数据库与启用条件见 [V14 设计](API-DATABASE-DESIGN.md#v14-post-方法设计计划)。
+
 <a id="目录阅读接口计划"></a>
 ## 目录阅读接口
 
@@ -300,10 +344,10 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 | 成员 | 返回约束 |
 | --- | --- |
 | `apiId`、`versionNumber` | 必有。`apiId` 与路径相同，`versionNumber` 是当前已提交配置的正整数版本（1 至 2147483647）。同一次详情的全部文档字段取自该版本。 |
-| `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的真实调用路径，不包含 Key、上游地址或版本选择参数。 |
-| `name`、`method` | 必有，取自同一版本；`method` 当前恒为 `GET`。 |
+| `invocationPath` | 必有。值为 `/api/invoke/{apiId}`，是相对于平台站点的基础调用路径；有 PATH 字段时须追加具名段。不包含 Key、上游地址或版本选择参数。 |
+| `name`、`method` | 必有，取自同一版本；方法为 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`。 |
 | `description` | 已保存时返回原文，未保存时省略，不用空串补值。 |
-| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；位置当前为 `QUERY`，类型沿用发布契约，`required` 必为布尔值，含显式 `false`。 |
+| `inputFields` | 必有有序数组，可为 `[]`。每项恰有 `location`、`name`、`type`、`required`；GET/DELETE 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY。类型沿用发布契约，`required` 必为布尔值，PATH 必为 true。 |
 | `requestExample`、`responseExample` | 已保存时返回原始字符串，未保存时省略。保留空白、顺序、大数和 JSON 标量；不解析后重新序列化。文本 `"null"` 不是未提供。 |
 
 上述成员是当前返回白名单。目录不返回来源编号、来源修订、上游原点、上游路径、上游认证配置、超时来源或完整配置对象。调用路径用法见[调用目录接入](INVOCATION-HTTP-API.md#目录接入)。C-Q2 限制结构化管理字段，不扫描或重写管理员已发布的说明和示例文本。示例不构成真实调用请求或上游响应保证。
@@ -336,6 +380,26 @@ PUT 正文包含必填 `revision` 和必填 `name`，其余配置成员与[创�
 
 目录读取和重试不发送管理写请求，不触发上游调用，也不要求先取得 CSRF 令牌。目录被明确身份拒绝时清除当前受保护内容；身份未确认时不展示旧身份的目录。切换身份或读取目标后，旧请求的成功或错误结果不能覆盖当前结果，也不能触发新身份的恢复。恢复有效身份后重新读取，不能恢复旧写请求。
 
+## PATH 与 DELETE 配置扩展
+
+本节定义具名 PATH 和 DELETE 的保存、发布及目录规则。认证、草稿修订、来源冻结、发布回执、结果未知恢复及目录白名单沿用现有规则。
+
+### 保存与发布
+
+D6-Q3 已确认。发布时拒绝名称含 `%` 或 `;` 的 PATH 定义，返回 `422 DRAFT_NOT_PUBLISHABLE`，定位 `inputFields[n].name / INVALID_FORMAT`；工作来源加 `configuration.` 前缀。草稿仍可保存以便继续编辑。不收紧 QUERY、BODY 名称或 PATH 实际值，不放宽入口安全规则。已发布存储出现这类 PATH 名称属于损坏配置，受理返回 `503 INVOCATION_READ_FAILED`，不上游。
+
+`upstreamPath` 扩为绝对路径模板。固定路径保持原规则；占位符使用完整段 `{名称}`，不接受嵌套或未闭合大括号、空名称和部分段替换。百分号编码的大括号仍是静态路径数据，不解码为占位符。模板名称与 PATH 字段名称精确比较，名称不得包含路径分隔符、大括号或控制字符。保存只检查已填值的格式，不要求模板与字段当时已经匹配；部分行、缺项和 `[]` 继续可保存。
+
+发布时 GET 允许 PATH、QUERY，POST/PUT/PATCH 允许 PATH、BODY，DELETE 允许 PATH、QUERY。其他组合使用现有 `inputFields[n].location / UNSUPPORTED_LOCATION`，字段消息为“此方法不支持该字段位置。”，替代原来不包含 PATH 的方法说明。HTTP 状态、错误码和字段路径不变。每个占位符必须有同名 PATH 定义，每个 PATH 定义必须被模板引用；同一占位符可重复引用。PATH 必须 `required:true`。同位置名称不得重复，不同位置可以同名。
+
+模板与字段不匹配、不能用于模板的 PATH 名称在发布时返回 `422 DRAFT_NOT_PUBLISHABLE`。关系错误定位 `upstreamPath / INVALID_FORMAT`；PATH 不必填定位 `inputFields[n].required / INVALID_FORMAT`；名称重复沿用 `inputFields[n].name / DUPLICATE_NAME`。模板自身语法错误在保存时返回 `400 VALIDATION_FAILED`，定位 `upstreamPath / INVALID_FORMAT`。工作来源在上述字段路径前加 `configuration.`，不改变首次发布的字段路径。发布期间不访问上游。
+
+### 目录与客户端
+
+目录的 `method` 值域扩为 GET、POST、PUT、PATCH、DELETE，`inputFields` 按发布版本返回实际位置。PATH 必为必填。`invocationPath` 字符串仍为 `/api/invoke/{apiId}`；有 PATH 定义时，调用方须按[具名路径规则](INVOCATION-HTTP-API.md#路径参数与-delete-输入设计待确认)追加名称和值。没有 PATH 定义时，原路径仍可直接调用。不同版本引入 PATH 或改变字段时，调用方须重新读取并适配该版本；平台基础路径不变不代表输入永远不变。
+
+不新增上游原点、上游模板、认证或管理来源字段。公开模板由平台基础路径和公开字段定义构成，不复制上游路径。旧严格客户端可能拒绝新的方法或 PATH 字段，应独立安排接入；后端不替正式前端确认支持。
+
 ## 多版本演进的契约边界
 
 V11 基础切片为内部存储及事务兼容迁移，当时未增加字段、状态、路径或客户端依赖。以下矩阵保留该历史交付的复验范围。Issue #43 实现分支对当前版本值域和工作来源的变化见本节后半及[工作草稿契约](API-WORKING-DRAFT-HTTP-API.md)，不将 V11 的旧验收计作新功能通过。
@@ -363,3 +427,12 @@ V11 基础切片为内部存储及事务兼容迁移，当时未增加字段、�
 已确认的契约保持原初始草稿的全部字段形状和 V1 回执，将活动及冻结工作来源隔离到新端点。管理状态与下架响应保留原六个成员，版本范围为 1 至 2147483647，并使用当前来源。目录保持公开字段白名单及稳定调用路径。调用头报告实际受理版本。
 
 采用协调升级客户端的方案，并默认关闭产生新版本的能力。已有 V2 后关闭开关不会恢复旧客户端兼容性。具体方案与启用条件只在[兼容章节](API-WORKING-DRAFT-HTTP-API.md#兼容方案与启用条件)维护，确认记录见[对外选择](API-WORKING-DRAFT-HTTP-API.md#对外选择)。后端与客户端按[契约变更规则](API-CONTRACTS.md#变更与不一致)分别实施及验收。原接口示例仍由通过断言的交互生成。
+
+<a id="putpatch-配置与目录扩展计划"></a>
+## PUT/PATCH 配置与目录扩展
+
+PUT/PATCH 的输入字段允许 PATH、BODY，不支持 QUERY。保存可保留不完整配置，首次或再次发布时按位置验证，不支持的位置返回 `422 DRAFT_NOT_PUBLISHABLE`。错误路径沿用各端点的结构：首次发布为 `inputFields[n].location`，工作来源为 `configuration.inputFields[n].location`，不按方法添加前缀。空字段数组 `[]` 合法。编号、修订、权限、CSRF 和恢复规则不变。
+
+初始草稿、工作来源、冻结来源、来源发布回执和目录详情读取均识别新方法。目录只扩大原 `method` 枚举，BODY 行结构和 `invocationPath` 保持原样，不暴露上游地址或认证。发布不请求上游，不修改历史版本或其他 API。方法改变只在明确发布新版本后生效，默认关闭的再次发布开关不变。
+
+旧 GET/POST 合法配置继续可保存、发布和读取。正式前端须独立处理扩大的方法枚举；本契约不规定组件或页面。调用格式及错误顺序见[PUT/PATCH 调用契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划)。

@@ -13,8 +13,17 @@ import static platform.api.draft.DraftModels.*;
 
 final class DraftSnapshots {
     record StoredContent(String name, String description, String method, String upstreamBaseUrl, String upstreamPath,
-                         String inputFieldsJson, String upstreamAuth, Integer timeoutSeconds,
-                         String requestExample, String responseExample) { }
+                         String inputFieldsJson, String upstreamAuth, byte[] ciphertext, Integer timeoutSeconds,
+                         String requestExample, String responseExample) {
+        // 快照独立持有密文，不共享 JDBC 驱动的可变数组。
+        StoredContent {
+            ciphertext = ciphertext == null ? null : ciphertext.clone();
+        }
+        // 返回副本，防止处理凭据时修改快照。
+        @Override public byte[] ciphertext() { return ciphertext == null ? null : ciphertext.clone(); }
+        // 存储快照不参与诊断输出。
+        @Override public String toString() { return "StoredContent[REDACTED]"; }
+    }
     record StoredVersion(UUID apiId, int versionNumber, UUID sourceDraftId, long sourceRevision,
                          StoredContent configuration, boolean timeoutDefaulted) { }
 
@@ -43,7 +52,8 @@ final class DraftSnapshots {
                     || stored.timeoutDefaulted() && raw.timeoutSeconds() != 30)
                 throw new DataRetrievalFailureException("Invalid publication configuration");
             var content = new PublishableContent(validated.name(), validated.description(), validated.method(), validated.upstreamBaseUrl(),
-                    validated.upstreamPath(), validated.inputFields(), validated.upstreamAuth(), validated.timeoutSeconds(), stored.timeoutDefaulted(),
+                    validated.upstreamPath(), validated.inputFields(), validated.upstreamAuth(), validated.upstreamTokenConfigured(),
+                    validated.timeoutSeconds(), stored.timeoutDefaulted(),
                     validated.requestExample(), validated.responseExample());
             return new PublishedVersion(stored.apiId(), stored.versionNumber(), stored.sourceDraftId(), stored.sourceRevision(), content);
         } catch (JacksonException | IllegalArgumentException | NullPointerException failure) {
@@ -56,15 +66,15 @@ final class DraftSnapshots {
         return new StoredContent(row.getString(prefix + "name"), row.getString(prefix + "description"), row.getString(prefix + "method"),
                 row.getString(prefix + "upstream_base_url"), row.getString(prefix + "upstream_path"),
                 row.getString(prefix + "input_fields_json"), row.getString(prefix + "upstream_auth"),
-                row.getObject(prefix + "timeout_seconds", Integer.class), row.getString(prefix + "request_example"),
+                row.getBytes(prefix + "upstream_token_ciphertext"), row.getObject(prefix + "timeout_seconds", Integer.class), row.getString(prefix + "request_example"),
                 row.getString(prefix + "response_example"));
     }
 
     // 来源归属和建立冲突先判定，再把原始字段 JSON 解码为配置类型。
     static DraftContent content(StoredContent raw, ObjectMapper mapper) {
         try {
-            ObjectNode body = (ObjectNode) mapper.valueToTree(new DraftContent(raw.name(), raw.description(), raw.method(), raw.upstreamBaseUrl(),
-                    raw.upstreamPath(), null, raw.upstreamAuth(), raw.timeoutSeconds(), raw.requestExample(), raw.responseExample()));
+            ObjectNode body = DraftValidation.writableFields(new DraftContent(raw.name(), raw.description(), raw.method(), raw.upstreamBaseUrl(),
+                    raw.upstreamPath(), null, raw.upstreamAuth(), null, raw.timeoutSeconds(), raw.requestExample(), raw.responseExample()), mapper);
             if (raw.inputFieldsJson() != null) {
                 var fields = DraftValidation.readBody(raw.inputFieldsJson());
                 if (fields == null || !fields.isArray()) throw new DataRetrievalFailureException("Invalid stored input fields");
@@ -73,7 +83,7 @@ final class DraftSnapshots {
             var errors = new ArrayList<FieldError>();
             DraftContent content = DraftValidation.validateContent(body, errors);
             if (!errors.isEmpty()) throw new DataRetrievalFailureException("Invalid source configuration");
-            return content;
+            return content.withTokenConfigured(DraftCredentials.configured(raw.upstreamAuth(), raw.ciphertext));
         } catch (JacksonException | IllegalArgumentException | NullPointerException failure) {
             throw new DataRetrievalFailureException("Invalid source configuration", failure);
         }

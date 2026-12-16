@@ -63,6 +63,7 @@ class ApiArchivePackagedIT extends PackagedApiTestSupport {
 
             var original = v12Rows();
             try (var app = launch(CURRENT_JAR, "v13-upgrade", false)) {
+                assertNoUpstreamTokens();
                 assertThat(v12Rows()).as("V12 rows before the first V13 HTTP request").isEqualTo(original);
                 assertThat(number("SELECT count(*) FROM flyway_schema_history WHERE version='13' AND success")).isOne();
                 int port = app.port();
@@ -78,6 +79,7 @@ class ApiArchivePackagedIT extends PackagedApiTestSupport {
                 verifyArchived(admin, user, raw, port, legacy, secret, calls);
             }
             try (var restarted = launch(CURRENT_JAR, "v13-restart", false)) {
+                assertNoUpstreamTokens();
                 verifyArchived(admin, user, raw, restarted.port(), legacy, secret, calls);
                 var docs = get(raw, restarted.port(), "/docs/", null);
                 assertThat(docs.statusCode()).isEqualTo(200);
@@ -150,7 +152,7 @@ class ApiArchivePackagedIT extends PackagedApiTestSupport {
         for (String table : List.of("platform_user", "account_role_change", "api_key", "api_draft",
                 "api_config_version", "api_working_draft", "platform_api", "bootstrap_state",
                 "spring_session", "spring_session_attributes")) {
-            result.put(table, tableFingerprint(table));
+            result.put(table, legacyFingerprint(table, 12, ""));
         }
         result.put("flyway_schema_history V1-V12", tableFingerprint(LEGACY_HISTORY));
         return result;

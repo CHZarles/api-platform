@@ -449,10 +449,14 @@ class LegacySessionCompatibilityTests {
                 try (var app = new SpringApplicationBuilder(IdentityApplication.class).registerShutdownHook(false)
                         .properties("server.port=0").run(arguments())) {
                     int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+                    var jdbc = app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+                    assertThat(jdbc.queryForObject("SELECT count(upstream_token_ciphertext) FROM api_draft", Long.class))
+                            .as("legacy drafts have no upstream token").isZero();
+                    assertThat(jdbc.queryForObject("SELECT count(upstream_token_ciphertext) FROM api_config_version", Long.class))
+                            .as("legacy versions have no upstream token").isZero();
                     if (!restarted) {
                         assertThat(persistentDataFingerprint()).as("V11 preserves all old configuration, user and Key rows")
                                 .isEqualTo(oldData);
-                        var jdbc = app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
                         assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api", Long.class)).isEqualTo(2L);
                         assertThat(jdbc.queryForObject("SELECT count(*) FROM platform_api WHERE status='UNPUBLISHED'", Long.class))
                                 .isEqualTo(1L);
@@ -530,7 +534,6 @@ class LegacySessionCompatibilityTests {
                         assertThat(published.get("versionNumber").asInt()).isEqualTo(1);
                         var detail = checkedJson(get(raw, port, "/api/catalog/" + newApi, aliceCookie), 200);
                         assertThat(invokeStock(raw, port, detail, secrets.getFirst()).statusCode()).isEqualTo(200);
-                        var jdbc = app.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
                         // 仅在 HTTP 回归全部完成后检查新结构；V10 基线应在此断言失败。
                         assertThat(jdbc.queryForObject("SELECT to_regclass('public.platform_api') IS NOT NULL", Boolean.class))
                                 .as("foundation schema contains platform_api").isTrue();
@@ -559,15 +562,19 @@ class LegacySessionCompatibilityTests {
         }
     }
 
-    // 比较旧版本全部持久字段的稳定摘要，不让新增归属列改变旧数据指纹。
+    // 按旧表的全部持久字段计算摘要，不让新增列改变旧数据指纹。
     private java.util.Map<String, String> persistentDataFingerprint() throws Exception {
         var result = new java.util.LinkedHashMap<String, String>();
         try (var connection = legacyDatabase(); var statement = connection.createStatement()) {
             for (String table : List.of("api_draft", "api_config_version", "platform_user", "api_key")) {
-                String source = table.equals("api_draft")
-                        ? "(SELECT id,name,description,method,upstream_base_url,upstream_path,input_fields_json,"
-                                + "upstream_auth,timeout_seconds,request_example,response_example,revision FROM api_draft)"
-                        : table;
+                String source = switch (table) {
+                    case "api_draft" -> "(SELECT id,name,description,method,upstream_base_url,upstream_path,input_fields_json,"
+                            + "upstream_auth,timeout_seconds,request_example,response_example,revision FROM api_draft)";
+                    case "api_config_version" -> "(SELECT api_id,version_number,source_draft_id,source_revision,name,"
+                            + "description,method,upstream_base_url,upstream_path,input_fields_json,upstream_auth,"
+                            + "timeout_seconds,timeout_defaulted,request_example,response_example FROM api_config_version)";
+                    default -> table;
+                };
                 try (var rows = statement.executeQuery("SELECT md5(COALESCE(string_agg(row_to_json(t)::text, E'\\n' "
                         + "ORDER BY row_to_json(t)::text),'')) FROM " + source + " t")) {
                     assertThat(rows.next()).isTrue();

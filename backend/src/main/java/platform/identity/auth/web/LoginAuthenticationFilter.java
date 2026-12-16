@@ -26,6 +26,10 @@ public class LoginAuthenticationFilter extends UsernamePasswordAuthenticationFil
     @Override
     public Authentication attemptAuthentication(HttpServletRequest request, HttpServletResponse response)
             throws AuthenticationException {
+        if (!request.getMethod().equals("POST")) {
+            throw new LoginValidationException("METHOD_NOT_ALLOWED", "此接口不支持该请求方法。",
+                    HttpServletResponse.SC_METHOD_NOT_ALLOWED, List.of());
+        }
         checkMediaType(request);
         checkRequestShape(request);
         validateRawValues(request);

@@ -20,6 +20,10 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.UnexpectedRollbackException;
 import org.springframework.transaction.support.TransactionTemplate;
+import platform.api.UpstreamTokenCodec;
+import platform.api.UpstreamTokenCodec.CredentialFailure;
+import platform.api.UpstreamTokenCodec.DraftBinding;
+import platform.api.UpstreamTokenCodec.VersionBinding;
 import platform.identity.auth.SessionPrincipal;
 import platform.identity.user.ManagementAuthority;
 import platform.identity.auth.web.ErrorResponses.FieldError;
@@ -63,6 +67,7 @@ class ApiDraftService {
     private final JdbcTemplate jdbc;
     private final ManagementAuthority authority;
     private final ObjectMapper mapper;
+    private final UpstreamTokenCodec tokens;
     private final TransactionTemplate writes;
     private final TransactionTemplate reads;
     private final TransactionTemplate updates;
@@ -72,11 +77,12 @@ class ApiDraftService {
 
     // 主数据源上的 JDBC 权限检查与 JPA 插入共用同一物理事务。
     ApiDraftService(EntityManager entities, JdbcTemplate jdbc, ManagementAuthority authority,
-                    ObjectMapper mapper, PlatformTransactionManager manager) {
+                    ObjectMapper mapper, UpstreamTokenCodec tokens, PlatformTransactionManager manager) {
         this.entities = entities;
         this.jdbc = jdbc;
         this.authority = authority;
         this.mapper = mapper;
+        this.tokens = tokens;
         writes = new TransactionTemplate(manager);
         writes.setName("api-draft-create");
         writes.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -106,11 +112,15 @@ class ApiDraftService {
             return writes.execute(status -> {
                 try {
                     authority.lockAndCheck(actor, expiresAt);
-                    var draft = new ApiDraft(command, mapper);
+                    if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM api_draft WHERE id=?)",
+                            Boolean.class, command.id()))) return new Result(null, Failure.ID_EXISTS);
+                    byte[] ciphertext = DraftCredentials.save(tokens, command.id(), command.content().upstreamAuth(),
+                            command.replacement(), null);
+                    var draft = new ApiDraft(command, ciphertext, mapper);
                     entities.persist(draft);
                     entities.flush();
                     return new Result(draft.detail(mapper), null);
-                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                } catch (CredentialFailure | DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new Result(null, isIdConflict(failure) ? Failure.ID_EXISTS : Failure.ROLLED_BACK);
                 }
@@ -163,14 +173,15 @@ class ApiDraftService {
                     if (current.revision() != command.revision()) return new UpdateRejected(UpdateFailure.CONFLICT);
                     if (current.revision() == 9007199254740991L) return new UpdateRejected(UpdateFailure.REVISION_LIMIT);
                     var content = command.content();
+                    byte[] ciphertext = DraftCredentials.save(tokens, id, content.upstreamAuth(), command.replacement(), current.ciphertext());
                     int changed = jdbc.update("UPDATE api_draft SET name=?, description=?, method=?, upstream_base_url=?, "
-                                    + "upstream_path=?, input_fields_json=?, upstream_auth=?, timeout_seconds=?, request_example=?, "
+                                    + "upstream_path=?, input_fields_json=?, upstream_auth=?, upstream_token_ciphertext=?, timeout_seconds=?, request_example=?, "
                                     + "response_example=?, revision=revision+1 WHERE id=? AND revision=? AND revision<9007199254740991"
                                     + " AND owner_api_id IS NULL AND base_version_number IS NULL"
                                     + " AND NOT EXISTS (SELECT 1 FROM api_config_version WHERE source_draft_id=api_draft.id)",
                             content.name(), content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
                             content.inputFields() == null ? null : mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(),
-                            content.timeoutSeconds(), content.requestExample(), content.responseExample(), id, command.revision());
+                            ciphertext, content.timeoutSeconds(), content.requestExample(), content.responseExample(), id, command.revision());
                     if (changed == 0) {
                         var revisions = jdbc.query("SELECT revision FROM api_draft WHERE id=?",
                                 (row, index) -> row.getLong("revision"), id);
@@ -178,8 +189,9 @@ class ApiDraftService {
                                 : hasPublication(id) ? UpdateFailure.ALREADY_PUBLISHED
                                 : revisions.getFirst() != command.revision() ? UpdateFailure.CONFLICT : UpdateFailure.REVISION_LIMIT);
                     }
-                    return new Updated(new EditableDraftDetail(content.detail(id), command.revision() + 1));
-                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                    var saved = content.withTokenConfigured(DraftCredentials.configured(content.upstreamAuth(), ciphertext));
+                    return new Updated(new EditableDraftDetail(saved.detail(id), command.revision() + 1));
+                } catch (CredentialFailure | DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new UpdateRejected(UpdateFailure.ROLLED_BACK);
                 }
@@ -207,18 +219,20 @@ class ApiDraftService {
                     var content = DraftValidation.forPublication(draft.content(mapper), errors);
                     if (!errors.isEmpty()) return new InvalidContent(List.copyOf(errors));
                     var version = new PublishedVersion(UUID.randomUUID(), 1, id, draft.revision(), content);
+                    byte[] ciphertext = tokens.rebind(new DraftBinding(id),
+                            new VersionBinding(version.apiId(), version.versionNumber()), draft.ciphertext());
                     requireOneRow(jdbc.update("INSERT INTO platform_api (api_id,current_version_number,status) VALUES (?,?,'PUBLISHED')",
                             version.apiId(), version.versionNumber()));
                     requireOneRow(jdbc.update("INSERT INTO api_config_version (api_id,version_number,source_draft_id,source_revision,"
                                     + "name,description,method,upstream_base_url,upstream_path,input_fields_json,upstream_auth,"
-                                    + "timeout_seconds,timeout_defaulted,request_example,response_example) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                    + "upstream_token_ciphertext,timeout_seconds,timeout_defaulted,request_example,response_example) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             version.apiId(), version.versionNumber(), id, version.sourceRevision(), content.name(),
                             content.description(), content.method(), content.upstreamBaseUrl(), content.upstreamPath(),
-                            mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(), content.timeoutSeconds(),
+                            mapper.writeValueAsString(content.inputFields()), content.upstreamAuth(), ciphertext, content.timeoutSeconds(),
                             content.timeoutDefaulted(), content.requestExample(), content.responseExample()));
                     jdbc.execute("SET CONSTRAINTS fk_platform_api_current_version IMMEDIATE");
                     return new Published(version);
-                } catch (DataAccessException | PersistenceException | TransactionException failure) {
+                } catch (CredentialFailure | DataAccessException | PersistenceException | TransactionException failure) {
                     status.setRollbackOnly();
                     return new PublishRejected(PublishFailure.ROLLED_BACK);
                 }

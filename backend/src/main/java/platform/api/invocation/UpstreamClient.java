@@ -7,19 +7,26 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import org.apache.hc.client5.http.classic.methods.HttpDelete;
 import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPatch;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.classic.methods.HttpPut;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.ConnectionConfig;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import static platform.api.invocation.InvocationModels.*;
 
-// 一次受理只发一个 GET，总截止时间包含 DNS、完整正文和 JSON 校验。
+// 一次受理只发一个请求，总截止时间包含 DNS、正文收发和 JSON 校验。
 @Component
 class UpstreamClient implements DisposableBean {
     private final CloseableHttpClient client;
@@ -40,10 +47,21 @@ class UpstreamClient implements DisposableBean {
     UpstreamResponse execute(AdmittedCall call) {
         int seconds = call.published().timeoutSeconds();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
-        var request = new HttpGet(call.target());
+        HttpUriRequestBase request = switch (call.published().method()) {
+            case GET -> new HttpGet(call.target());
+            case POST -> new HttpPost(call.target());
+            case PUT -> new HttpPut(call.target());
+            case PATCH -> new HttpPatch(call.target());
+            case DELETE -> new HttpDelete(call.target());
+        };
+        call.body().ifPresent(body -> {
+            request.setEntity(new ByteArrayEntity(body.bytes(), ContentType.APPLICATION_JSON));
+            request.setHeader("Content-Type", "application/json");
+        });
         request.setPath(call.target().getRawPath() + (call.target().getRawQuery() == null ? "" : "?" + call.target().getRawQuery()));
         request.setHeader("Accept", "application/json");
         request.setHeader("Accept-Encoding", "identity");
+        call.published().upstreamToken().ifPresent(token -> request.setHeader("Authorization", token.authorizationValue()));
         request.setConfig(RequestConfig.custom().setAuthenticationEnabled(false).setHardCancellationEnabled(true)
                 .setConnectTimeout(Timeout.ofSeconds(seconds)).setConnectionRequestTimeout(Timeout.ofSeconds(seconds))
                 .setResponseTimeout(Timeout.ofSeconds(seconds)).build());
@@ -69,11 +87,13 @@ class UpstreamClient implements DisposableBean {
     }
 
     // 资源处理器在返回前完整读取并验证原正文，绝不复制上游响应头。
-    private UpstreamResponse read(HttpGet request) throws IOException {
+    private UpstreamResponse read(HttpUriRequestBase request) throws IOException {
         return client.execute(request, response -> {
             int status = response.getCode();
             if (status >= 300 && status <= 399) throw new InvocationProblem(502, "UPSTREAM_REDIRECT_REJECTED");
             if (status == 204) return new UpstreamResponse(204, new byte[0]);
+            if (status == 401 || status == 405 || status == 206)
+                throw new InvocationProblem(502, "UPSTREAM_RESPONSE_INVALID");
             if (status < 200 || status > 599) throw new InvocationProblem(502, "UPSTREAM_RESPONSE_INVALID");
             try {
                 var types = response.getHeaders("Content-Type");

@@ -138,9 +138,18 @@ E2E_SESSION_FAULTS=true API_PROXY_TARGET=http://127.0.0.1:18081 npm run test:e2e
 | 工作来源真实锁竞争、失权、回滚与结果未知 | `ApiWorkingDraftConcurrencyApiTests,ApiWorkingDraftFaultApiTests` | [完整验收范围](API-CONFIGURATION-IMPLEMENTATION.md#可执行验收设计) |
 | 独立登录身份读取目录 | `ApiCatalogApiTests` | [目录规则](API-DOMAIN-MODEL.md#目录阅读规则计划) |
 | 个人 Key 创建、元数据与撤销 | `ApiKeyApiTests,ApiKeyMaterialTests` | [Key 模型](API-KEY-DOMAIN-MODEL.md) · [实施设计](API-KEY-IMPLEMENTATION.md) |
-| GET 调用、故障与受理顺序 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
+| 五方法调用、PATH、输入与失败边界、受理交错 | `ApiInvocationApiTests,ApiInvocationBoundaryTests,InvocationInputTests` | [调用设计](INVOCATION-IMPLEMENTATION.md) |
+| Bearer 管理、凭据故障拒绝、回滚及秘密输出 | `ApiBearerCredentialsApiTests,ApiBearerFaultApiTests,BearerDraftRedactionTests,BearerInvocationRedactionTests,UpstreamTokenCodecTests` | [Bearer 验收范围](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
+| Bearer 换版提交、回滚及在途调用隔离 | `ApiBearerConcurrencyApiTests` | [换版及调用交错](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
+| Bearer 五方法、TLS、重定向、上游 401 及原文回显 | `ApiBearerTransportApiTests` | [传输验收范围](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
+| Bearer 管理权限、加密写入后事务故障及默认关闭再次发布 | `ApiBearerManagementApiTests,ApiBearerManagementDisabledApiTests` | [管理验收范围](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
+| 路由方法、Allow、HEAD/OPTIONS 与网页挑战 | `HttpMethodApiTests,AccountRoleApiTests` | [方法清单与整改](HTTP-METHOD-AUDIT.md) |
 | 下架与已受理调用 | `ApiUnpublicationApiTests` | [下架设计](API-CONFIGURATION-IMPLEMENTATION.md#管理员下架计划) |
 | V9 升级 V10 并重启 | `LegacySessionCompatibilityTests#v9ApiAndKeySurviveUnpublicationMigrationAndRestart` | [迁移要求](API-DATABASE-DESIGN.md#旧应用升级计划) |
+| 真实 V13 升级 V14、方法约束回滚及 POST 重启 | Failsafe：`-Dit.test=ApiPostInvocationPackagedIT clean verify` | [POST 实施与升级验收](INVOCATION-IMPLEMENTATION.md#post-json-调用设计计划) |
+| 真实 V14 升级 V15、约束回滚及四方法重启 | Failsafe：`-Dit.test=ApiPutPatchInvocationPackagedIT clean verify` | [PUT/PATCH 实施与升级验收](INVOCATION-IMPLEMENTATION.md#putpatch-json-调用设计) |
+| 真实 V15 升级 V16、约束回滚及 PATH/DELETE 重启 | Failsafe：`-Dit.test=ApiPathDeletePackagedIT clean verify` | [V16 存储与升级](API-DATABASE-DESIGN.md#path-与-v16-delete-方法设计) |
+| 真实 V16 升级 V17、迁移回滚、密钥配置及 Bearer 重启 | Failsafe：`-Dit.test=ApiBearerPackagedIT clean verify` | [Bearer 打包验收](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划) |
 
 例如，单独复验下架时运行 `./mvnw -Dtest=ApiUnpublicationApiTests test`。这些是定向入口；交付所需完整回归使用上方 `clean verify`，不能以一个选择器替代全部验证。
 
@@ -162,7 +171,7 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 迁移由 Flyway 在启动时执行，已执行的迁移文件不修改。需要变更表结构时新增迁移。[ADR-0008](adr/0008-flyway-migrations.md)
 
-当前实现分支包含 V1 至 V13。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，初始及工作来源、内部修订、配置版本和生命周期记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。本页描述代码与验证步骤，生产迁移状态由部署记录确定。
+主分支包含 V1 至 V16。账号、会话和角色记录见[身份数据库](IDENTITY-DATABASE-DESIGN.md)，初始及工作来源、内部修订、配置版本和生命周期记录见[API 数据库](API-DATABASE-DESIGN.md)，个人 Key 见[Key 数据库](API-KEY-DATABASE-DESIGN.md)。本页描述代码与验证步骤，生产迁移状态由部署记录确定。
 
 升级时按跨越的版本执行：
 
@@ -178,9 +187,24 @@ HTTP 测试使用独立 Cookie 客户端和临时数据库，覆盖请求顺序�
 
 - 升级 V13：先停止入口，排空在途调用和管理事务，完全停止旧实例，再由新应用迁移状态约束。旧 V12 无法正确读取已归档状态和只读工作来源，不得混服。迁移不改写原账号、Key、草稿及发布历史；再次发布仍默认关闭。正式客户端需支持 `ARCHIVED` 和 `READ_ONLY` 后再开放归档入口。[V13 升级要求](API-DATABASE-DESIGN.md#v13-归档设计)
 
+- 升级 V14：排空在途请求和管理事务并停旧实例，再扩展草稿与版本的方法约束。旧 V13 只能读取 GET 配置，不能与 POST 新数据混服。先验证原 GET，再由支持 GET/POST、QUERY/BODY 的客户端接入 POST；再次发布默认值不变。[V14 升级要求](API-DATABASE-DESIGN.md#v14-post-方法设计计划)
+- 升级 V15：排空请求及管理事务并停旧实例，再将两表方法约束扩为 GET/POST/PUT/PATCH。旧 V14 只识别 GET/POST，不得与新方法混服。先验证旧数据，再由支持新方法的客户端接入 PUT/PATCH；再次发布默认值不变。[V15 升级要求](API-DATABASE-DESIGN.md#v15-putpatch-方法设计计划)
+- 升级 V16：排空请求及管理事务并停旧实例，再扩展两表约束以支持 DELETE。PATH 不新增列，但旧应用不能读取新模板和字段定义，同样不得混服。先验证旧数据和四方法，再验证 PATH、DELETE 与重启；客户端独立接入新枚举及输入规则。[V16 升级要求](API-DATABASE-DESIGN.md#path-与-v16-delete-方法设计)
+
 旧 Cookie 或旧响应兼容测试不代表可以混用新旧应用部署。
 
 本地 HTTP 设置 `SESSION_COOKIE_SECURE=false`。生产在反向代理终止 TLS、后端收到 HTTP 时，应设置 `SESSION_COOKIE_SECURE=true`。生产 HTTPS、代理和迁移操作仍须在部署环境验证。
+
+### 上游 Bearer 升级准备
+
+以下是 [V17](API-DATABASE-DESIGN.md#v17-上游-bearer-设计) 的升级要求。真实 V16 同库升级、迁移失败重试、密钥启动配置及 Bearer 重启使用实际 JAR 验证，不代表生产部署。验证范围见[契约入口](API-CONTRACTS.md)。
+
+1. 按 [ADR-0020](adr/0020-configuration-secrets.md) 在仓库和镜像外单独生成并保管 32 个安全随机字节。密钥文件使用带填充的标准 Base64，单行 ASCII，末尾允许一个 LF。只读挂载给应用账号，环境变量 `API_UPSTREAM_TOKEN_KEY_FILE` 只传文件路径，对应 Spring 属性 `api.upstream-token.key-file`。所有实例和重启使用同一份密钥。单独受控备份，与数据库配套恢复。
+2. 协调升级[管理客户端及脚本](API-HTTP-API.md#上游-bearer-配置设计)。停入口，排空调用与管理事务，停止全部旧实例，再由新应用迁移。旧版不能识别 Bearer，也不能正确替换密文字段。不得混服或把旧应用接回新库。再次发布仍默认关闭。
+3. 应用启动只加载一次。未设置变量时允许启动，旧 `NONE`、无 Token 草稿及元数据读取仍可用。凡需加解密的操作均失败。显式配置为空、不可读、编码不规范或解码长度错误时停止启动，只报告固定配置错误。不自动生成或替换密钥。
+4. 格式正确的错钥在解密旧数据时才会被发现，首次加密无法判断密钥归属。恢复写入前核对原密钥挂载。有既存 Bearer 时，用已授权且无副作用的已知调用核对原凭据，单看设置标志不够。失败先恢复原密钥再重启。密钥丢失无法从数据库还原原值，本次不提供自动轮换。
+
+验证使用独立测试密钥与临时 TLS 信任库。完整 Git 历史、Docker 和 JDK 21 用于[真实 V16 升级及重启验收](INVOCATION-IMPLEMENTATION.md#上游-bearer-验收计划)。不要把密钥、测试证书私钥或真实 Token 放进 JAR、示例、命令行或日志。
 
 ### JAR 启动与会话恢复复验
 

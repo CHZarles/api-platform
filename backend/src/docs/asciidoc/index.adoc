@@ -22,6 +22,12 @@ include::{snippets}/csrf/http-response.adoc[]
 include::{snippets}/login/http-request.adoc[]
 include::{snippets}/login/http-response.adoc[]
 
+网页 401 使用私有 `Session` 挑战，表示通过既有表单登录取得 Cookie。
+这不启用 Basic、Bearer 或 Authorization 请求头登录；Key 调用入口仍使用独立的 Bearer 挑战。
+
+include::{snippets}/login-session-challenge/http-request.adoc[]
+include::{snippets}/login-session-challenge/http-response.adoc[]
+
 == 读取当前身份
 
 页面加载时读取身份和本次登录的截止时间。
@@ -310,6 +316,30 @@ include::{snippets}/draft-publish-outcome-unknown/http-response.adoc[]
 include::{snippets}/draft-already-published/http-request.adoc[]
 include::{snippets}/draft-already-published/http-response.adoc[]
 
+== 配置上游 Bearer 并调用
+
+选择 `BEARER` 后可以暂不填写 `upstreamToken`。此时 `upstreamTokenConfigured` 为 `false`，发布返回 `422 DRAFT_NOT_PUBLISHABLE`。
+
+include::{snippets}/bearer-create/http-request.adoc[]
+include::{snippets}/bearer-create/http-response.adoc[]
+include::{snippets}/bearer-missing-token/http-request.adoc[]
+include::{snippets}/bearer-missing-token/http-response.adoc[]
+
+保存时只填写 Token 原值，不加 `Bearer ` 前缀。`upstreamToken` 只写，回执和编辑基线只返回是否已设置的标志。
+再次保存时，显式选择 `BEARER` 并省略 `upstreamToken` 会保留原值。改为 `NONE`、省略 `upstreamAuth` 或将其设为 `null` 都会清除原值。
+
+include::{snippets}/bearer-save/http-request.adoc[]
+include::{snippets}/bearer-save/http-response.adoc[]
+include::{snippets}/bearer-edit/http-request.adoc[]
+include::{snippets}/bearer-edit/http-response.adoc[]
+
+发布要求上游使用 HTTPS。调用者向平台发送个人 Key。平台只向上游发送发布版本的 Token，不转发个人 Key。
+
+include::{snippets}/bearer-publish/http-request.adoc[]
+include::{snippets}/bearer-publish/http-response.adoc[]
+include::{snippets}/bearer-invoke/http-request.adoc[]
+include::{snippets}/bearer-invoke/http-response.adoc[]
+
 == 同一 API 的共享工作草稿
 
 管理员通过 `POST /api/admin/apis/{apiId}/working-drafts` 明确建立下一份工作来源。
@@ -533,18 +563,71 @@ include::{snippets}/key-revoke-failed/http-response.adoc[]
 include::{snippets}/key-revoke-outcome-unknown/http-request.adoc[]
 include::{snippets}/key-revoke-outcome-unknown/http-response.adoc[]
 
-== 调用已发布 GET API
+== 调用已发布的 GET、POST、PUT、PATCH 或 DELETE API
 
 通过目录详情的 `invocationPath` 调用。完整 Key 通过 `Authorization: Bearer` 发送，不放入 URL。
 无需浏览器会话和 CSRF。有效且未撤销的 Key 可调用所有已发布 API，账号禁用期间拒绝新调用。
 密码重置、待改密及角色变化不暂停已有 Key；调用凭证不提供网页管理权限。
 
-请求只支持 GET，按版本中定义的查询字段提交。平台不自动重试，不跟随上游重定向。
+请求方法须与当前版本一致。GET 和 DELETE 正文必须为空，查询参数只接受当前版本定义的 QUERY 字段。
+POST、PUT、PATCH 提交 UTF-8 JSON 对象，不带查询参数。
+正文只接受已定义的顶层字段，不转换类型。没有 BODY 字段时提交 `{}`。平台不执行合并或补丁操作。
+平台不自动重试，不跟随上游重定向。
 `X-API-Response-Source: upstream` 表示状态码和 JSON 来自上游；`platform` 表示平台错误。
 已受理结果的 `X-API-ID` 与 `X-API-Version` 标明本次使用的配置版本。
 
+上游 `401`、`405`、`206` 不透传，统一返回 `502 UPSTREAM_RESPONSE_INVALID`，来源为 `platform`。
+平台不转发上游挑战、Allow、Content-Range 或正文，不重试，保留本次已受理版本头。
+此规则收窄旧版的状态透传范围；客户端不能将该 502 当作个人 Key 失效或平台方法不匹配。
+
+include::{snippets}/invoke-unsupported-status-401/http-response.adoc[]
+include::{snippets}/invoke-unsupported-status-405/http-response.adoc[]
+include::{snippets}/invoke-unsupported-status-206/http-response.adoc[]
+
 include::{snippets}/invoke-success/http-request.adoc[]
 include::{snippets}/invoke-success/http-response.adoc[]
+
+=== 按名称传入 PATH 字段
+
+目录只公开调用所需的字段和基础路径 `invocationPath`。上游地址和路径模板由平台保密。
+对每个 PATH 字段，在基础路径后追加一对 `/{fieldName}/{value}`。名称区分大小写，顺序不限，每个字段必须提供一次。
+名称和值各占一个非空路径段，按 UTF-8 百分号编码。路径中的 `+` 表示加号，空格写作 `%20`。
+PATH 字段名含 `%` 或 `;` 时可以保存草稿，但不能发布。
+STRING 使用原文，其他类型使用单个匹配类型的 JSON 值。调用入口可能拒绝含百分号或分号的值。
+
+include::{snippets}/invoke-path-get/http-request.adoc[]
+include::{snippets}/invoke-path-get/http-response.adoc[]
+
+缺少必填字段时返回 422。含 PATH 字段的版本用 `location` 区分同名字段，PATH 错误的 `field` 带 `path.` 前缀。
+
+include::{snippets}/invoke-path-missing/http-request.adoc[]
+include::{snippets}/invoke-path-missing/http-response.adoc[]
+
+=== DELETE 空正文调用
+
+没有 PATH 字段时直接调用基础路径。只有版本声明了相应的 QUERY 字段时才能附加查询参数，可选字段可以省略。
+下例不带查询参数和正文，上游返回 204。
+
+include::{snippets}/invoke-delete-success/http-request.adoc[]
+include::{snippets}/invoke-delete-success/http-response.adoc[]
+
+=== POST JSON 调用
+
+以下请求和响应来自真实 HTTP 契约断言。平台发送原始 JSON 字节，不向上游转发个人 Key、Cookie 或 CSRF。
+超时或断连不能证明上游未执行，平台不会自动重发请求。
+
+include::{snippets}/invoke-post-success/http-request.adoc[]
+include::{snippets}/invoke-post-success/http-response.adoc[]
+
+=== PUT JSON 调用
+
+include::{snippets}/invoke-put-success/http-request.adoc[]
+include::{snippets}/invoke-put-success/http-response.adoc[]
+
+=== PATCH JSON 调用
+
+include::{snippets}/invoke-patch-success/http-request.adoc[]
+include::{snippets}/invoke-patch-success/http-response.adoc[]
 
 === 凭证无效
 

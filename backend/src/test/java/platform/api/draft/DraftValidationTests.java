@@ -12,8 +12,8 @@ class DraftValidationTests {
     @Test
     void rejectsInvalidSavedConfigurationBeforeConstructingSnapshot() {
         var errors = new ArrayList<FieldError>();
-        var saved = new DraftContent(null, null, "POST", "http://host/path", "/{id}",
-                List.of(), "TOKEN", 121, "{bad}", null);
+        var saved = new DraftContent(null, null, "TRACE", "http://host/path", "/{id}",
+                List.of(), "TOKEN", null, 121, "{bad}", null);
         assertThat(DraftValidation.forPublication(saved, errors)).isNull();
         assertThat(errors).extracting(FieldError::field)
                 .contains("name", "method", "upstreamBaseUrl", "upstreamPath", "upstreamAuth", "timeoutSeconds", "requestExample");
@@ -25,7 +25,7 @@ class DraftValidationTests {
         var rows = new ArrayList<InputField>();
         rows.add(new InputField("QUERY", " x ", "NUMBER", false));
         var saved = new DraftContent("名称", null, "GET", "http://169.254.169.254", "/stock", rows,
-                "NONE", null, " { \"large\":1e9999 } ", null);
+                "NONE", null, null, " { \"large\":1e9999 } ", null);
         var errors = new ArrayList<FieldError>();
         var snapshot = DraftValidation.forPublication(saved, errors);
         assertThat(errors).isEmpty();

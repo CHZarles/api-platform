@@ -1,224 +1,223 @@
-# 首次 GET 调用实施设计
+# API 调用实施设计
 
-本页说明已实现的首次 GET 调用。业务范围与 G-A1 至 G-A9 见[需求分析](PRODUCT-SCOPE.md#首个-get-api-调用的需求分析)，请求与错误见[调用 HTTP 契约](INVOCATION-HTTP-API.md)。验证与交付状态由[开发日志](../../CHANGELOG.md)和 Issue #4 维护。
+本页说明已实现的五方法调用、输入边界、版本受理和上游执行。对外规则由[调用 HTTP 契约](INVOCATION-HTTP-API.md)持有，持久化与升级由[API 数据库设计](API-DATABASE-DESIGN.md)持有。交付证据由 Issue #6、#76 和[开发日志](../../CHANGELOG.md)维护，不把后端验收等同于正式前端或生产部署。
 
 ## 设计选择与数据结构
 
-`platform.api.invocation` 使用独立的无会话安全链，避免将机器调用绑定到网页身份。Key 管理保持原行为；调用受理从主库检查 Key、账号与版本可见性，网络请求在受理事务结束后执行。
-
-边界间使用以下数据，不把 Servlet、实体、`SessionPrincipal` 或秘密放入受理结果。
+`platform.api.invocation` 使用独立无会话安全链。请求先通过 HTTP 校验，再在主库短事务内验证 Key、账号和在线版本。网络调用在事务结束后执行，持有本次受理的不可变配置。
 
 | 类型 | 字段与不变量 |
 | --- | --- |
-| `KeyDigest` | 32 字节 SHA-256；构造和访问均复制数组，诊断字符串隐藏内容。不保存完整 Key。 |
-| `QueryValue` | 一次严格解码后的名称和值；有序列表保留重复项，不能先放入 Map 丢失重复证据。仅存在本请求，不写日志。 |
-| `InputField` | 已解码版本字段的名称、五种枚举类型、必填标记；位置固定 QUERY。 |
-| `PublishedGet` | `apiId`、`versionNumber`、完整目标 URI、字段列表、`timeoutSeconds`。只能由存储边界验证后构造，字段列表不可变。 |
-| `AdmittedCall` | `keyId`、`ownerId`、`PublishedGet`、已校验且完成编码的上游 URI。只存一次受理使用的快照，无凭证、角色、密码状态或会话认证版本。Key 和用户编号仅供内部关联，不放响应。 |
-| `UpstreamResponse` | 终态状态码、原始 JSON 字节或 204 空正文。已通过媒体和 JSON 检查，不能容纳未验证的网络流。 |
-| `InvocationProblem` | HTTP 状态、稳定错误码、可选字段错误；消息不拼接原始请求、上游正文或异常文本。 |
+| `KeyDigest` | 32 字节 SHA-256，构造与访问均复制数组，诊断隐藏内容。不保存完整 Key。 |
+| `ApiInputs.InvocationMethod` | GET、POST、PUT、PATCH、DELETE。GET/DELETE 无正文，POST/PUT/PATCH 使用 JSON 正文；所有方法允许 PATH。 |
+| `ApiInputs.InputField` | 位置、名称、五种枚举类型、必填标记。位置与名称共同标识字段，发布、目录和受理共用读取规则。 |
+| `PathTemplate` | 字面段、占位段及名称集合。保留字面 UTF-8 与已有百分号编码，不规范化 Unicode 或层级，只用已编码单段替换占位符。 |
+| `PublishedInvocation` | API 编号、版本、方法、原点、模板、不可变字段列表和生效超时。读取时完整验证，模板与 PATH 定义对应。 |
+| `InvocationPayload` | 已解析方法、分别冻结的 PATH 与 QUERY 映射、可选 `JsonBody`。解码先检测重复，不能让 Map 覆盖重复输入。 |
+| `JsonBody` | 正文方法、原始 UTF-8 字节及顶层 token 索引。字节防御复制，诊断脱敏，不将数字转成 Java 数值。 |
+| `AdmittedCall` | 内部 Key/用户编号、版本快照、最终 URI 和可选正文。正文存在性及方法与版本一致，无网页身份或完整平台 Key。 |
+| `UpstreamResponse` | 已校验的状态和原始 JSON 字节，或 204 空正文。不携带未验证的网络流。 |
+| `InvocationProblem` | 固定状态、错误码、可选字段错误与受限 Allow 集合。不拼接请求、响应原文或异常文本。 |
 
-拒绝通过明确的调用异常交给调用范围内的异常处理器。不要引入通用 Result 框架、仓储接口、网关插件或额外认证状态表。手写方法和组件使用中文用途注释，遵循项目约定。
+所有方法共用安全链、受理、输入校验和网络客户端。没有独立方法服务、插件注册表或通用代理框架。上游认证支持 NONE 和版本绑定的 Bearer，不使用网页登录资格替代 Key 调用资格。
 
 ## 组件与方法
 
-调用组件位于 [platform.api.invocation](../../backend/src/main/java/platform/api/invocation)，凭证验证位于 [platform.api.key](../../backend/src/main/java/platform/api/key)。
-
-| 组件 | 方法及职责 |
+| 组件 | 职责 |
 | --- | --- |
-| `InvocationSecurityConfig` | `invocationChain(HttpSecurity)` 注册优先于网页链的调用专用链。`/api/invoke` 及其子路径只进入此链；无请求缓存、表单或 Basic 登录、CSRF、会话认证持久化。使用无会话 SecurityContextRepository，授权放行到唯一的受理入口。 |
-| `ApiKeyHeaderFilter` | `doFilterInternal` 拒绝非 GET，解析唯一的 Bearer 头，将 `KeyDigest` 存入请求属性；不访问网页登录上下文。过滤器只注册于调用链，不作为 Servlet 全局过滤器重复执行。 |
-| `ApiInvocationController` | `invoke(HttpServletRequest, HttpServletResponse)` 在 HTTP 边界解码路径、Accept、查询和空正文；调用 `admit`，再调用 `execute`，最后写响应。同一后备映射处理不规范子路径，错误不进入网页 `/error`。调用范围的异常处理器映射边界、数据库、网络及未预期异常；不改变其他控制器的异常处理。 |
-| `ApiKeyVerifier` | `digest(String secret)` 做规范格式检查并计算 SHA-256。`findActiveOwner(KeyDigest)` 在调用者的事务内按摘要查询 Key 与已启用账号，返回内部标识或统一凭证拒绝。不复用带 USER、mustChangePassword 或 authVersion 检查的 PersonalKeyAuthority。 |
-| `InvocationAdmission` | `admit(KeyDigest, UUID, List<QueryValue>)` 拥有受理短事务，取得现有锁、复核 Key、装载完整版本、调用纯输入校验并返回快照；只有事务模板正常结束后才交付 AdmittedCall。 |
-| `InvocationInput` | `validateAndEncode(PublishedGet, List<QueryValue>)` 汇总字段错误并生成正确编码的上游 URI。只处理值和类型，无数据库、HTTP 客户端或可变全局状态。存储解码与原始查询解码分别留在各自边界。 |
-| `UpstreamClient` | `execute(AdmittedCall)` 执行一次 GET，处理截止时间、媒体和 JSON 校验，返回原字节；不访问数据库，不记录正文，不重试。客户端及执行器由 Spring 管理生命周期并在关闭时释放。 |
-| 既有 `WebConfig` | 保留所有原路由行为，仅为调用路径生成服务端 request_id，并预设平台来源头和 no-store。它仍先于安全过滤器执行；上游结果只在完成检查后切换来源头。 |
-| 既有 `SessionConfig` | `httpSessionIdResolver(CookieSerializer)` 对调用路径返回空会话编号且不回写 Cookie，其余路径委托原 CookieHttpSessionIdResolver。隔离 MVC 事件和 FlashMap 等框架的隐式 getSession(false)，无需全局关闭这些网页行为。 |
-| 既有目录详情 | `CatalogDetail` 新增 `invocationPath`；`ApiCatalogService.find` 用读出的 apiId 形成路径。现有列表投影、字段顺序、示例原文和权限不变。 |
+| `InvocationSecurityConfig` | 为 `/api/invoke` 及子路径注册优先安全链。关闭会话、CSRF、请求缓存、表单和 Basic 登录，不加载 Cookie 身份。 |
+| `ApiKeyHeaderFilter` | 先解析固定方法枚举，再验证唯一 Bearer 头并计算摘要，将类型化方法与摘要交给控制器。不重复注册为全局 Servlet 过滤器。 |
+| `ApiInvocationController` | 先匹配原始 URI 和编号格式，再检查 Accept、解码具名段，随后按方法检查空正文或 JSON，调用唯一的 `admit` 和 `execute`。后备映射覆盖应用可见的不规范子路径，避免分派到网页认证。 |
+| `ApiKeyVerifier` | 检查凭证格式、计算摘要；在调用者事务中查询有效 Key 与启用账号，不检查角色、待改密或网页认证版本。 |
+| `InvocationAdmission` | 在短事务内取锁、复核资格、完整装载在线版本、比较方法并验证输入。事务正常结束后才交付受理快照。 |
+| `InvocationInput` | PATH 与 QUERY 分别解码一次，按位置验证字段、展开模板并追加查询。无数据库或网络状态。 |
+| `InvocationJson` | 有界读取 JSON 正文，严格检查 UTF-8、根对象、重复成员、尾随值和嵌套深度，保留原字节及顶层 token。 |
+| `UpstreamClient` | 仅使用受理对象执行一次对应方法，管理总截止时间、取消、媒体及 JSON 检查，不访问数据库或重算配置。 |
+| `InvocationProblem.write` | 写固定平台错误和来源头。平台 Key 401 使用 Bearer 挑战，405 的 Allow 只来自方法枚举或已验证版本。 |
+| `WebConfig`、`SessionConfig` | 调用入口生成请求编号和 no-store，不解析或回写会话 Cookie；其他路由沿用网页行为。 |
+| `ApiCatalogService` | 从同一已提交版本形成公开文档和基础调用路径，不泄露目标或上游认证，不请求上游。 |
 
-`ApiKeyVerifier` 放在 `platform.api.key`，仅公开摘要值类型和上述调用所需方法，内部继续隐藏 Key 实体与创建秘密。ApiKeyMaterial 的生成流程保持不变，验证过程按同一公开凭证格式计算摘要。不要把 ApiKeyService 整体改成可跨模块访问。
-
-`InvocationAdmission` 直接复用主数据源 JdbcTemplate 和事务管理器，不增加身份模块的公共管理锁 API。现有网页安全链显式排在调用链之后，避免 Bean 注册顺序决定身份行为。不得将调用路径加进网页链的 publicRequests 后继续执行原 PasswordChangeRequiredFilter。
+网页路由的 404/405/406 由 `HttpRoutingErrors` 处理，私有 Session 挑战由网页错误输出路径负责，不能覆盖调用入口的 Bearer。规则见[契约入口](API-CONTRACTS.md#路由与方法错误)和[身份接口](IDENTITY-HTTP-API.md#公共响应)。
 
 ## 受理事务与数据读取
 
-调用模块不单独写入持久化对象。受理查询使用 V11 的 API 主体状态及当前版本，结构及升级见[下架记录与可见性](API-DATABASE-DESIGN.md#下架记录与可见性计划)。旧下架事实回填至主体，Key 摘要和会话序列化保持不变。依赖索引及读取关系如下。
-
-| 数据关系 | 读取与用途 |
-| --- | --- |
-| `api_key.owner_id -> platform_user.id` | 用现有摘要唯一索引定位 Key，再检查 `revoked_at IS NULL` 和账号 `enabled`。不检查 role、must_change_password、auth_version 或网页登录期限。 |
-| `api_config_version(api_id, version_number)` | 用主体当前引用和现有复合主键读取所选版本的目标原点、路径、字段定义、生效超时和固定方法、认证方式；V12 约束与调用解码接受正整数版本。无需读取来源草稿、说明或示例。 |
-| `platform_api(api_id, current_version_number, status)` | 用主键定位主体，仅允许 PUBLISHED，并以复合引用选择配置，不改变已发布快照。完整可见性条件见[数据库设计](API-DATABASE-DESIGN.md#下架记录与可见性计划)。 |
-| `AdmittedCall` | 只存在本次请求内，绑定 Key、用户和实际配置版本，供本次响应及未来调用记录集成。后续任务不能改为根据结束时的配置反推版本。 |
-
-受理使用具名 `invocation-admit` 的 TransactionTemplate，READ_COMMITTED、5 秒超时，参加现有主数据源事务管理器。它取得 `pg_advisory_xact_lock(348345, 1)`，与当前禁用、启用、Key 撤销、发布和下架使用相同顺序。事务不是只读模式，避免只读事务与数据库咨询锁的兼容问题。
+`invocation-admit` 使用现有主数据源、TransactionTemplate、READ_COMMITTED 和 5 秒事务超时。事务先取 `pg_advisory_xact_lock(348345, 1)`，与账号状态、Key 撤销、发布、下架和归档使用同一顺序。不是只读事务，锁不跨越网络等待。
 
 ```sql
 SELECT k.id, k.owner_id
-FROM api_key k
-JOIN platform_user u ON u.id = k.owner_id
+FROM api_key k JOIN platform_user u ON u.id = k.owner_id
 WHERE k.secret_digest = ? AND k.revoked_at IS NULL AND u.enabled;
 
 SELECT a.api_id, v.version_number, v.method, v.upstream_base_url, v.upstream_path,
-       v.input_fields_json, v.upstream_auth, v.timeout_seconds
+       v.input_fields_json, v.upstream_auth, v.timeout_seconds, v.timeout_defaulted
 FROM platform_api a JOIN api_config_version v
   ON v.api_id=a.api_id AND v.version_number=a.current_version_number
 WHERE a.api_id = ? AND a.status='PUBLISHED';
 ```
 
-第一条只绑定本请求完整 Key 的 SHA-256 字节，查到即证明提交凭证的摘要与唯一验证材料一致。没有行即统一凭证拒绝；数据库异常不能当成没有行。不将摘要读取出来再做字符串比较，不用公开 Key 编号查询调用资格。
+凭证查询只绑定提交 Key 的摘要。无行与数据库故障分开处理，不把查询故障当无效 Key。版本由主体当前引用和状态选择，不硬编码 1、不用 MAX、不在调用完成后重新读取。新发布开关不参与读取，关闭开关也不会使已有 V2 回退。
 
 受理顺序如下。
 
-1. 获取事务锁。等待超时或数据库故障返回读取失败，无上游请求。
-2. 在锁内查询有效 Key 与启用账号，再查询尚未下架的已提交版本。校验存储的 GET、NONE、目标 URI、超时范围、字段类型与名称唯一性；不补缺失默认值，不把坏快照当成未发布。
-3. 按版本字段校验本请求输入。合法时构造不可变 AdmittedCall；任何拒绝都在本事务结束后返回。
-4. TransactionTemplate 正常返回后记为已受理。结束异常一律不启动上游，即使没有业务写入也不把回调里的预备成功当成最终受理。
-5. 释放锁和数据库连接后才开始网络请求。之后不重新检查网页身份或角色，也不因随后撤销、禁用而取消本次已受理调用。
+1. 取锁，复核 Key 和账号启用状态。
+2. 读取并完整解码当前在线版本，检查方法、NONE 认证、原点、模板、字段关系和超时。标记为默认的超时必须为 30 秒。损坏快照返回读取失败，不补默认值或换版本。
+3. 比较请求方法，再检查未知字段及已定义字段，构造最终 URI 和正文快照。
+4. 事务正常结束后交付拒绝或 `AdmittedCall`。事务结束异常覆盖预备结果，返回 `503 INVOCATION_READ_FAILED`，零上游请求。
+5. 释放锁与连接后才开始网络请求。后续撤销、禁用、下架或归档不取消已受理调用。
 
-因此禁用或撤销先提交时受理拒绝；受理先通过锁内检查并正常结束时，后续变化不取消该请求。两者由数据库顺序决定，不用墙上时间猜测。发布先提交才能读到版本；未提交、回滚或没有发布结果时均不请求上游。
+## 上游 Bearer 受理设计
 
-此方案复用一把已有短事务锁，接受受理与管理写入的短暂串行化。锁绝不跨越 DNS、连接、上游等待或响应读取，不在本片新增逐用户锁协议。未来性能任务若更换协议，必须同时迁移相关写入方并保留先后测试。
-
-## 上游请求与截止时间
-
-选用 Spring Boot 4.0.10 管理的 Apache HttpClient 5.5.2，`org.apache.httpcomponents.client5:httpclient5` 依赖不单独指定版本。采用其可明确禁用重试和跳转的客户端，不依赖 JDK HTTP 客户端在连接重置时的隐式恢复行为。默认 TLS 证书与主机名验证保持开启，不新增信任全部证书或生产凭证。
-
-- 共享客户端显式关闭 automatic retries、redirect handling、cookie management、content compression 和 auth caching。RequestConfig 设置 authenticationEnabled=false、hardCancellationEnabled=true；不配置凭证提供器或外部代理。每次创建独立 GET 请求。
-- 上游请求头由平台构造，只发送 `Accept: application/json` 和 `Accept-Encoding: identity`，加客户端传输必需头。客户端不接收 CookieStore、网页登录头、调用 Authorization、调用者 Host 或任意自定义头。上游试图通过挑战触发认证时也不提供凭证。
-- 目标由已验证原点的 scheme、rawAuthority 与已保存 rawPath 组合，保留原路径转义及斜杠，不对路径做相对 resolve、二次编码或 normalize。查询由已确认编码规则单独追加。调用者不能提供目标覆盖字段。
-- DNS、连接池等待、建连、TLS、接收完整正文及 JSON 校验共用本次调用的截止时间，从准备启动上游任务时按 `System.nanoTime` 计算。超时秒数只取发布版本，不由客户端覆盖。数据库受理耗时不计入上游超时。
-- 使用一个 Spring 管理的 Java 21 virtual-thread executor 执行客户端和正文校验，调用线程通过带剩余时间的 Future.get 等待。连接池、建连及 socket 读取上限均不大于该版本超时；最终以总截止时间为准，不能只设置读取空闲超时而允许滴流无限延长。
-- 超时调用 request.cancel 和 future.cancel，并关闭本次响应资源；交付成功前再次核对总截止时间，已超时结果不得再返回成功。正常完成、异常和客户端断开时也释放连接。JVM DNS 或操作系统调用不保证能被立即中断，所以只承诺调用者的截止结果及尽力终止 I/O，不宣称上游回滚或没有执行。
-- 在内存中完整校验后返回原字节。JSON 词法检查使用严格 UTF-8 与 token 流，拒绝重复成员和尾随值，不把数字转成 double，不重建 JSON。错误不附原文。此片沿用运行容器与解析器的技术约束，不新增产品配额或响应大小规则；流式与大响应保护由后续保护任务处理，不声称已通过容量验收。
-- `204` 不读取业务 JSON，`3xx` 不跟随；其他响应检查媒体类型及完整 JSON。响应源头标记和错误优先级见 HTTP 契约。上游发送非 identity Content-Encoding 时返回响应格式错误，不向调用者泄露压缩原文。
-
-超时、连接失败与响应完成在同一结果等待边界处理，每次客户端主动请求最多发出一条上游 HTTP 请求。不得因连接关闭、上游 5xx、JSON 错误或发送回执失败重建并重发。不同 IP 的连接尝试不等同于新的 HTTP 请求，验收按模拟上游收到的请求计数。
-
-不启用 HTTP 客户端 wire/header 调试日志。调用日志只取安全路径模板、生成的请求编号、必要内部标识、状态和错误类别，不使用原始 URL、Authorization、查询值、异常消息或响应正文。请求及含查询的计划对象不使用自动生成的明文 toString 输出诊断。
-
-## 正常调用时序
+以下是[调用契约](INVOCATION-HTTP-API.md#上游-bearer-调用设计)的实施顺序。保持 `invocation-admit` 的锁、事务时限和版本选择。查询只增加同一行的 `v.upstream_token_ciphertext`，不读取草稿或历史版本。
 
 ```mermaid
 sequenceDiagram
-    actor User as HTTP 调用者
-    participant Edge as 调用安全链与控制器
-    participant Admit as InvocationAdmission
+    participant Client as Key 客户端
+    participant Admission as InvocationAdmission
     participant DB as PostgreSQL
-    participant Client as UpstreamClient
-    participant Upstream as 模拟上游
-    User->>Edge: GET 调用路径，Bearer Key，查询输入
-    Edge->>Edge: 方法、凭证格式、HTTP 输入检查
-    Edge->>Admit: 摘要、apiId、解码查询
-    Admit->>DB: 开启短事务，取得现有管理锁
-    Admit->>DB: 检查 Key 与 enabled，读取当前版本
-    Admit->>Admit: 校验字段，构造版本绑定快照
-    Admit->>DB: 结束事务并释放锁
-    Admit-->>Edge: AdmittedCall
-    Edge->>Client: 执行一次 GET
-    Client->>Upstream: 已保存路径与查询，无平台 Key
-    Upstream-->>Client: 状态码与 JSON
-    Client->>Client: 截止时间内读取并校验原字节
-    Client-->>Edge: UpstreamResponse
-    Edge-->>User: 同一状态码和 JSON，来源与版本头
-```
-
-## 受理与撤销的时序
-
-```mermaid
-sequenceDiagram
-    participant Call as 调用受理
-    participant Revoke as 已有 Key 撤销
-    participant DB as PostgreSQL 管理锁
-    participant Upstream as 模拟上游
-    alt 撤销先提交
-        Revoke->>DB: 取锁，写 revoked_at，提交并释放
-        Call->>DB: 取锁，查询有效 Key
-        DB-->>Call: 无有效 Key
-        Call-->>Call: 返回 API_KEY_INVALID，不请求上游
-    else 受理先完成
-        Call->>DB: 取锁，检查 Key 和版本，结束并释放
-        Call->>Upstream: 发出唯一 GET，暂停上游响应
-        Revoke->>DB: 取锁，撤销并提交，不等上游
-        Upstream-->>Call: 返回 JSON，本次调用完成
-        Call->>DB: 后续独立请求重新检查
-        DB-->>Call: 已撤销，后续请求拒绝
+    participant Codec as UpstreamTokenCodec
+    participant HTTP as UpstreamClient
+    participant Target as HTTPS 上游
+    Client->>Admission: 通过入口检查的请求
+    Admission->>DB: 取锁、复核 Key 与账号、读取在线版本
+    Admission->>Codec: 确认 HTTPS 后按 API 编号和版本号解密
+    alt 版本解码失败
+        Admission->>DB: 结束事务并释放锁
+        Admission-->>Client: 503，无版本头，零上游请求
+    else 解码成功
+        Admission->>Admission: 比较方法、校验字段并构造 AdmittedCall
+        Admission->>DB: 结束事务并释放锁
+        opt 受理成功且事务结束已确认
+            Admission-->>HTTP: 由控制器交付已绑定的调用
+            HTTP->>Target: 附带一个 Authorization
+            Target-->>HTTP: 本次上游响应
+            HTTP-->>Client: 原响应规则和受理版本头
+        end
     end
 ```
 
-禁用账号使用相同顺序。重置密码和角色变化仍撤销原网页会话，但不会让上述 Key 检查失败，不为它们增加调用暂停或恢复状态。
+`InvocationAdmission.published` 先校验版本标识和目标。`NONE` 要求密文为空。`BEARER` 要求 HTTPS 和密文，调用[同一编解码器](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)的 `open`。未知方式、非法组合、密钥或解密故障都按版本读取失败退出，不继续比较方法或处理字段。
+
+`PublishedInvocation` 增加 `Optional<UpstreamToken>`，空值只表示已验证的 `NONE`。`AdmittedCall` 持有该快照。`UpstreamClient.execute` 在五种方法构造完请求后、提交执行器前，从本次快照设置一次 Authorization。继续禁用自动认证、重定向和重试。凭据只供本次请求，用完或失败后不缓存，不进入响应模型、共享客户端默认头或日志。不保证 JVM 立即擦除内存。
+
+<a id="当前版本选择的演进计划"></a>
+## 当前版本与管理操作交错
+
+发布、撤销、禁用和生命周期变化的先后由同一数据库锁决定，不由请求送达时间或墙上时间决定。版本可见性关系见[数据库读取](API-DATABASE-DESIGN.md#当前版本读取与可见性)。
+
+| 先后 | 结果 |
+| --- | --- |
+| 发布事务尚未提交 | 调用等待锁，不读取半发布版本。提交后可调用；回滚后保持原版本或不可见，零新版本上游请求。 |
+| 撤销、禁用、下架或归档先提交 | 新调用复核后拒绝，零上游请求。 |
+| 受理先正常结束，随后管理状态变化 | 原调用使用绑定版本正常结束。管理事务不等上游，新调用重新检查。 |
+| V1 已受理，随后发布 V2 | 新调用使用 V2，原调用仍用 V1 的方法、模板、字段和超时。V2 回滚时新调用仍选择 V1。 |
 
 <a id="受理与下架的时序计划"></a>
 ## 受理与下架的时序
 
-`InvocationAdmission.admit` 取现有事务咨询锁 `(348345, 1)` 并验证 Key 与账号，再按[版本可见性条件](API-DATABASE-DESIGN.md#下架记录与可见性计划)读取当前已发布版本。SQL 异常和事务结束异常沿用 `503 INVOCATION_READ_FAILED`。只有取得版本、通过输入校验且事务正常结束才交付 `AdmittedCall`。`UpstreamClient.execute` 仅使用该对象里的配置。
-
 ```mermaid
 sequenceDiagram
-    participant Admin as 下架事务
-    participant DB as PostgreSQL
     participant Call as 调用受理
-    participant Net as 上游
-    alt 下架先取得锁并提交
-        Admin->>DB: 复核权限，条件更新主体状态
-        Call->>DB: 等同一把事务锁
-        Admin->>DB: 提交，释放锁
-        DB-->>Call: 获锁，验证 Key，版本查询无可用行
-        Call->>DB: 结束事务
-        Note over Call: 返回原有 404，上游零请求
-    else 受理先取得锁且正常结束
-        Call->>DB: 复核 Key 和账号，取得可用版本 1
-        Call->>Call: 校验输入并绑定目标、超时与版本
-        Call->>DB: 正常结束，释放锁
-        Call->>Net: 发出已绑定的 GET
-        Admin->>DB: 取锁并下架，正常提交
-        Net-->>Call: 返回实际状态码与 JSON
-        Note over Call: 按本次绑定版本完成响应
+    participant DB as PostgreSQL 管理锁
+    participant Admin as 管理员
+    participant Upstream as 上游
+    alt 下架先提交
+        Admin->>DB: 取锁、复核、下架并提交
+        Call->>DB: 取锁、查在线版本
+        DB-->>Call: 无可用版本
+        Note over Call: 404，零上游请求
+    else 受理先结束
+        Call->>DB: 取锁、复核、绑定版本并结束
+        Call->>Upstream: 发出一次请求，等待响应
+        Admin->>DB: 取锁、下架并提交
+        Upstream-->>Call: 原绑定版本的结果
+        Note over Call: 后续新调用重新复核
     end
 ```
 
-第二种顺序也适用于下架恰好在受理完成与发送 GET 之间提交的情况。网络等待期间可以完成下架，之后到达的调用另开受理事务。同步点和上游计数见[下架验收夹具](API-CONFIGURATION-IMPLEMENTATION.md#下架验收夹具计划)。
+撤销、禁用和归档沿用同一受理边界。重置密码、待改密和角色变化只影响网页会话，不暂停已有 Key。
+
+<a id="post-json-调用设计计划"></a>
+## POST JSON 调用设计
+
+POST 与 PUT/PATCH 共用 `JsonBody`、严格解析和原字节转发，不执行资源合并。HTTP 边界按契约检查 256 KiB、64 层和媒体类型，受理边界再验证顶层字段。词法与字段校验不重写数字、成员顺序或空白。无字段样本使用 `{}`。
+
+JSON 正文不写数据库，版本只保存字段定义、目标和超时。POST 的 V14 迁移只扩大方法约束，升级与历史回归见[数据库设计](API-DATABASE-DESIGN.md#v14-post-方法设计计划)。
+
+<a id="putpatch-json-调用设计"></a>
+## PUT/PATCH JSON 调用设计
+
+PUT/PATCH 复用 POST 的输入、受理及网络执行，只在受限枚举和请求构造分支区分方法。不声称支持 JSON Patch 或 Merge Patch。V15 扩大方法约束，保留原 GET/POST 配置和调用。对外语义见[正文契约](INVOCATION-HTTP-API.md#putpatch-json-调用契约计划)。
+
+<a id="路径参数与-delete-实施设计待确认"></a>
+## 路径参数与 DELETE 实施设计
+
+`PathTemplate` 使用现有 `upstream_path`，字段继续保存于 `input_fields_json`。模板名称与 PATH 定义在发布和存储读取时匹配。草稿可不完整，发布才要求每个占位符对应必填 PATH 字段。名称含 `%` 或 `;` 可存草稿但不能发布，损坏已发布快照返回读取失败。
+
+原始 URI 先分段，再严格执行一次 UTF-8/百分号解码。PATH 的 `+` 保持加号，QUERY 使用其原解码规则。路径名称与值分开验证，拒绝空、点层级、斜杠、反斜杠和控制字符。五种类型保持原词法值，字段与错误定位按位置区分同名项。入口防火墙不放宽。
+
+GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+BODY，继续拒绝非空 QUERY。JSON 正文与路径均由同一受理版本验证。模板静态段不做 Unicode NFC 规范化，值按单段编码后替换，查询单独追加。
+
+关闭 MVC FormContentFilter，防止 DELETE 的非空表单正文在控制器验证前被消费。网页登录继续由容器解析 POST 表单，不引入方法覆盖机制。V16 只替换两表的方法 CHECK，停旧实例和升级要求见[数据库设计](API-DATABASE-DESIGN.md#path-与-v16-delete-方法设计)。
+
+## 上游请求与截止时间
+
+使用 Spring Boot 管理的 Apache HttpClient 5，不单独覆盖版本。共享连接池和 Java 21 虚拟线程执行器由 Spring 管理生命周期，关闭时释放。默认 TLS 证书与主机名验证保持开启。
+
+- 按绑定方法构造 `HttpGet`、`HttpPost`、`HttpPut`、`HttpPatch` 或 `HttpDelete`。关闭自动重试、跳转、Cookie、解压和认证缓存，RequestConfig 禁用自动认证。不配置外部代理或凭证提供器。
+- 平台设置 Accept JSON 和 Accept-Encoding identity。三种正文方法附原字节实体及 JSON Content-Type。调用者的 Key、Cookie、Host、CSRF 和自定义头不转发。
+- 目标由验证后的原点、原始模板及编码字段形成，不使用相对 resolve、二次编码或 normalize，不接收目标覆盖参数。
+- DNS、连接池等待、建连、TLS、正文读取和 JSON 校验共用单调时钟截止时间，取发布版本的超时。数据库受理耗时不计入上游超时。
+- 调用线程以剩余时间等待 Future，超时同时取消 request 和 future，交付成功前再次检查截止时间。释放连接不表示上游回滚，DNS 或系统调用也不保证立即中断。
+- 完整读取后严格检查媒体、UTF-8 和 JSON，保留原始字节。204 空正文，3xx 返回重定向错误；401/405/206 在正文检查前返回 `502 UPSTREAM_RESPONSE_INVALID`，不转发其头或正文。规则由[调用契约](INVOCATION-HTTP-API.md#返回与错误归属)定义。
+
+一次受理最多发出一次上游 HTTP 请求，不因连接关闭、5xx、JSON 错误或回执丢失重发。当前没有结果查询或去重。响应大小与流式保护属于后续平台保护任务，不宣称容量验收完成。
+
+日志只包含固定路由、生成请求编号、状态、结果类别和耗时。不记录原始 URL、输入、正文、Authorization 或异常消息，不启用 wire/header 调试日志。
 
 ## 验收数据与测试入口
 
-真实 HTTP [ApiInvocationApiTests](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java) 使用真实应用时钟、独立 Cookie 客户端和 Testcontainers PostgreSQL。发布与 Key 由现有 HTTP 接口准备，调用客户端不携带 Cookie；断言实际上游收到一次请求，并返回相同状态和原 JSON 字节。
+测试以真实管理 HTTP 准备配置、发布版本和 Key，使用独立 Cookie 客户端、Testcontainers PostgreSQL 和可计数模拟上游。调用客户端不携带 Cookie。同步点与实际数据库锁等待验证先后，最终状态或 sleep 不能替代顺序证据。
 
-异常与并发入口为 [ApiInvocationBoundaryTests](../../backend/src/test/java/platform/identity/ApiInvocationBoundaryTests.java)，输入纯函数入口为 [InvocationInputTests](../../backend/src/test/java/platform/api/invocation/InvocationInputTests.java)。模拟上游使用本机 HTTP 服务，记录路径、凭证头存在性、原始查询和请求数，并能暂停响应或主动断开。受理读取和事务结束故障只按单请求标记注入，正常数据仍来自真实主库。
-
-Cookie 隔离测试先用现有网页请求校准 `SESSION_READ_FAILED`，再要求相同标记的 Key 调用不读会话、正常返回且不签发 Cookie。测试同时覆盖重置密码、待改密和角色变化后 Key 继续可用，并保留原管理端点限制。通过断言的成功、无效 Key 和超时交互生成脱敏 REST Docs，不把失败或未执行的交互作为示例。
-
-| 夹具 | 数据与断言 |
+| 入口 | 覆盖范围 |
 | --- | --- |
-| 正常身份 | 管理员准备数据；Alice、Bob 为独立普通用户。Alice 有两个不同 Key，Bob 有自己的 Key；公开编号与完整秘密分别保存，诊断不输出秘密。 |
-| 配置 | “库存查询”定义必填 `sku:STRING`；第二个同名 API 指向另一条路径；另有未发布草稿。发布均通过真实管理 HTTP，不直接伪造已发布行。 |
-| 查询类型 | 可选与必填、空字符串、`1.00`、大整数、布尔、数组、对象、JSON null、重复或未知字段；空格、加号、百分号、中文、`&`、`=`、不同转义形成的同名字段，以及保存的转义路径。 |
-| 上游结果 | 200 对象、顶层标量与大数；404、500 的 JSON；204；302 带 Location；无类型、HTML、压缩、无效 UTF-8、重复 JSON 成员、尾随值、空正文和完整回执前断开。 |
-| 超时 | 发布 1 秒超时版本，分别暂停首字节和持续滴流正文；断言客户端看到超时、上游只收到一次，不靠提升测试超时让错误通过。测试环境须为取消与清理预留有限等待。 |
-| 资格变化 | 禁用与恢复；永久撤销且另一 Key 不受影响；退出及会话到期；重置密码后待改密、完成改密；授予与撤销管理员角色。均验证已有 Key 按已确认规则调用，原会话和管理端点仍受原限制。 |
-| 发布交错 | 真实版本插入后暂停发布事务，通过 PostgreSQL 锁等待确认并发调用尚未受理，此时上游为零。发布提交后，同一调用返回版本 1，上游一次；发布回滚后返回 `404 INVOCATION_API_NOT_FOUND`，上游仍为零。 |
-| 存储故障 | 凭证查询、版本查询和事务结束失败；上游计数为零，返回读取失败而非凭证无效或未发布。通过测试库 SQL 损坏已发布快照，覆盖 JSON 格式、结构、重复字段、缺失属性及非法上游地址；均返回 `503 INVOCATION_READ_FAILED` 且上游为零。恢复原快照后，同一编号与 Key 可正常调用。 |
+| `ApiInvocationApiTests` | GET 及三种 JSON 方法的发布、独立目录读取、Key 调用、原字节和凭证隔离。 |
+| `ApiInvocationBoundaryTests` | 五方法、PATH、传输与类型边界、方法 Allow、存储损坏、超时及断连、无重试、发布提交/回滚、换版和在途管理操作。 |
+| `InvocationInputTests` | 位置区分、严格解码、字段验证与编码纯函数。 |
+| `HttpMethodApiTests`、`AccountRoleApiTests` | 网页路由 404/405/406、HEAD/OPTIONS、Session 挑战、锁内失权或到期。 |
+| `ApiPostInvocationPackagedIT` | 真实 V13 写入样本，升级 V14、约束失败回滚、重试及重启。 |
+| `ApiPutPatchInvocationPackagedIT` | 真实 V14 升级 V15，旧 GET/POST 与新方法重启回归。 |
+| `ApiPathDeletePackagedIT` | 真实 V15 升级 V16，原四方法、部分 PATH 草稿、历史回执、新 PATH/DELETE 和旧会话/Key。 |
+| `ApiBearerPackagedIT` | 真实 V16 升级 V17，列与约束失败回滚、同库重试、密钥配置、原五方法与 Bearer 重启。 |
 
-并发测试通过同步点及数据库锁等待确认顺序。禁用或撤销先提交时拒绝；受理先完成时继续，上游暂停不阻塞管理事务。最终状态或 `sleep` 不能代替顺序证据。
+打包测试共用 `PackagedInvocationTestSupport`，停止旧 JAR 后同库升级。V1 至历史版本迁移原文保持不变，约束之间故障必须整体回滚。最终 JAR 不含测试夹具，HTTP 示例从通过断言的交互生成并脱敏。复验命令见[开发指南](DEVELOPMENT.md#http-复验)。正式前端按契约独立验收，不沿用后端内部页面断言。
 
-打包验收使用最终 JAR、独立 PostgreSQL 与可计数模拟上游，通过 HTTP 完成发布、创建 Key、读取调用路径、成功调用及必要失败流程。完整构建保留旧 Cookie、V1 至 V11 迁移、目录字段及权限回归；JAR 不含测试夹具，生成示例须脱敏。命令见[开发指南](DEVELOPMENT.md#http-复验)，历史执行结果及限制见[开发日志](../../CHANGELOG.md)。调用记录、性能、平台级保护及生产部署另行验收。
+### 上游 Bearer 验收计划
 
-后端若需要页面或浏览器断言，适用[后端自用验证客户端范围](DEVELOPMENT.md#后端自用验证客户端)。正式前端依据 [API 契约](API-CONTRACTS.md)独立接入与验收。
+首条 [HTTPS Bearer 契约](../../backend/src/test/java/platform/identity/ApiInvocationApiTests.java)已先红后绿。保存、重读、发布、独立目录读取及 Key 调用通过，管理操作零上游请求，调用只发送一次、注入版本 Token 并返回原 JSON 与 V1 头；原有 NONE GET 回归通过。
 
-## 当前版本选择的演进（计划）
+[凭据管理 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerCredentialsApiTests.java)覆盖两种来源的保持、替换、NONE/漏交/null 清除、清除后不恢复、非法 PUT 不改修订，以及缺凭据与 HTTP 原点的两种发布错误路径。真实 Key 调用核对 A/B，工作草稿替换后线上 V1 仍用 A，发布 V2 后才用 B。读取与回执逐字段核对，不返回秘密或掩码。
 
-基础切片改变 `InvocationAdmission` 的版本选择查询，不改变 G-Q2、调用接口或上游执行。按[存储投影](API-DATABASE-DESIGN.md#当前版本读取与可见性)由 platform_api 连接复合主键，以 API 编号及 PUBLISHED 过滤，并读取原受理白名单。不可硬编码版本 1 作为选择条件、按 MAX 取版本、或脱离状态查询后另查快照。Issue #43 的实现分支依据已确认契约使数据库和解码器接受 1 至 2147483647；新发布开关不参与版本读取或调用选择。配置数据损坏仍为读取失败，不以默认值或另一版本继续。
+[凭据故障 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerFaultApiTests.java)覆盖标签、截断、封装格式、跨草稿/API/版本密文，以及同库独立应用加载缺钥或错钥。调用返回 `503 INVOCATION_READ_FAILED`，来源为 platform，无版本头且零上游请求。保持、复制与发布返回对应操作的确定失败，四张 API 业务表逐行不变。结构完好的元数据和历史重放仍可读；清除不需要密钥，显式替换使用当前可用密钥。NONE 和故障恢复后的真实调用作为成功对照。管理响应、平台错误及捕获日志检查秘密输出，命令、存储对象和调用对象另有脱敏 `toString` 单元测试。
 
-保留 invocation-admit 短事务，主数据源、READ_COMMITTED、5 秒超时，先取 `pg_advisory_xact_lock(348345, 1)`，复核 Key 与归属账号资格，再用上述单条查询选状态和快照，再按已选字段进行输入校验。事务正常结束才交付不可变 AdmittedCall（实际 apiId、versionNumber、目标、查询编码、超时等），之后执行原上游逻辑。拒绝、锁/读取/解码故障或事务结束失败均不请求上游；响应及日志沿用原契约，不改鉴权或错误顺序。不得在上游等待时持有连接或管理锁、或在调用完成时再取当前版本。版本头来自实际受理对象。
+[换版并发 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerConcurrencyApiTests.java)验证三种交错。发布暂停在真实版本 INSERT 之后，通过 `pg_locks` 和 `pg_blocking_pids` 确认调用正在等待该发布事务，释放前零上游请求。提交后仅调用 V2/B，回滚后仅调用 V1/A，四张 API 业务表保持不变。已受理的 V1/A 暂停上游回包时，V2 发布和新调用先完成；放行后旧调用仍返回 V1/A 的结果。各次调用核对私有路径、唯一 Authorization、状态码、原始 JSON 字节和版本头，每次仅一条上游请求，不以 sleep 推测先后。
 
-| 确定交错 | 验收断言 |
+[传输 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerTransportApiTests.java)覆盖五方法的具名 PATH、GET/DELETE 查询及 POST/PUT/PATCH 原始 JSON。调用端显式提交会话 Cookie、CSRF 和私有头，上游仅收到版本 Bearer，不收到这些调用端材料。另有 HTTP NONE、无效 Key、缺必填字段、证书不受信、主机名错误、重定向、上游 401 和合法 JSON 回显 Token 的对照。TLS 两类负例均有先前成功握手，保持默认信任与主机名校验。受理后故障保留版本头，不重试；重定向不跟随，合法回显保留原字节，不生成公开秘密示例。
+
+[管理 HTTP 测试](../../backend/src/test/java/platform/identity/ApiBearerManagementApiTests.java)补充两种来源的普通用户、错误 CSRF、真实锁等待后撤权、过时修订及加密写入后回滚。每次拒绝比较四张 API 业务表，后续发布和调用确认未换成被拒绝的 Token。初始与工作来源的创建、保存及发布遇到提交确认丢失或 TCP 断连后，测试只 GET 原编号核对修订和回执，不重发秘密；核对三条写请求日志、业务行数及最终 B 调用。还验证未填超时在版本中生效为 30 秒但复制后仍未填、显式 30 的默认标志为 false、归档保留只读密文，以及默认关闭再次发布时可复制和暂存 B，但仍只能调用 V1/A。测试中的只读恢复流程不代表正式前端已实现同一流程。
+
+[打包测试](../../backend/src/test/java/platform/identity/ApiBearerPackagedIT.java)使用真实 V16 JAR 建立旧样本，停机后验证 V17 迁移失败时列、约束、业务行、会话及 Flyway 历史整体回滚，同库重试后旧五方法仍可调用。新增密文列均为空，旧字段逐列保持。配置固定密钥后保存、发布 Bearer，实际 JAR 重启后仍使用原版本凭据；原会话、Key、来源与历史回执保留。启动错误、错钥调用拒绝、打包文档脱敏及已退出进程的日志均有断言。实际命令及结果由 [CHANGELOG](../../CHANGELOG.md) 和 Issue #6 记录，不代表正式前端验收或生产部署。
+
+复用真实 HTTP、两名独立管理员、普通用户与无 Cookie 存储的 Key 客户端。计数上游使用 `HttpsServer`，证书 SAN 按夹具匹配 `127.0.0.1` 或 `localhost`，测试进程独立信任测试 CA。传输测试先验证两张独立证书各自可握手，再只信任其中一张；访问受信 DNS 证书的 IP 地址验证主机名错误，访问另一张证书的正确 IP 验证不受信。保留默认 TLS 和主机名校验。A、B 代表两份不同的临时合法 Token，均与平台 Key 不同。
+
+| 顺序与夹具 | 可观察结果 |
 | --- | --- |
-| 首次发布双 INSERT 后暂停、调用尝试受理 | 用实际 PostgreSQL 锁等待证实调用尚未受理；发布提交后可读 V1，回滚后拒绝且零上游，不见半成品。 |
-| 下架 UPDATE 后暂停、调用尝试受理 | 锁等待后下架提交则新调用原 404 且零上游；下架回滚则可按 V1 完成。 |
-| 受理锁内已构造快照，暂停事务结束，下架等待 | 证明下架等待同一锁；正常受理结束后允许下架提交，原调用仍按受理结果执行一次。受理结束故障时上游为零。 |
-| 模拟上游已收到已受理请求并暂停响应，随后下架、再次调用 | 下架和管理 GET 在上游暂停期间完成；新调用 404，释放原请求后返回原上游状态、正文及版本 1 头。 |
-| Key 撤销/账号禁用与受理竞争 | 原 G-Q2 拒绝或已受理继续完成的证据保持；身份变化不修改 API 状态。 |
+| 1. `ApiInvocationApiTests` 先在 V16 跑 GET 契约 | 管理员创建 HTTPS `/stock/{sku}`，必填 STRING PATH `sku`、可选 QUERY `q`，`BEARER` 配 A。首条断言要求 `201` 和已设置元数据，旧实现预期 `400`。实现后重读、发布、普通用户读目录，均零上游请求。用 Key 调用 `sku=42`、`q=a b`，上游只收到一次 `/stock/42?q=a%20b` 和唯一的 A 认证头。返回原 JSON 和 V1 头。 |
+| 2. `ApiBearerCredentialsApiTests`、`ApiBearerFaultApiTests`、`ApiBearerManagementApiTests` | 已验证凭据写入与发布错误、故障下历史重放、加解密及 SQL 写入后的确定回滚、原始超时复制、归档只读、修订冲突、锁内失权、普通用户拒绝、CSRF，以及提交结果未知和丢失回执后的只读核对。断言覆盖密文、修订、活动槽、当前指针及历史，不以已设置标志代替实际 A/B 调用。 |
+| 3. `ApiBearerTransportApiTests` | 已验证五方法 PATH、QUERY 或原 JSON 字节、唯一版本 Bearer、HTTP NONE 无认证头，以及显式提交的 Cookie、CSRF 和自定义头不转发。无效 Key、缺必填字段不上游。证书不受信或主机名错误按连接失败结束。重定向不跟随，401 只请求一次并返回平台 502。合法 JSON 回显 Token 逐字节相等。 |
+| 4. `ApiBearerConcurrencyApiTests`、`ApiBearerManagementDisabledApiTests` 与数据库等待点 | 已验证 V1 使用 A，建立工作来源后保持 A 再替换 B。隔离开启再次发布后，调用等待发布锁，回滚仍用 V1/A，提交才用 V2/B。上游闩锁暂停在途 V1 时，V2 发布及新调用先完成，旧响应放行后仍属 V1。核对配置、头、字节及各自一次上游请求。默认关闭新发布开关的上下文可复制和保存 B，发布返回 `API_REPUBLICATION_DISABLED`，V1/A、来源和历史不变。 |
+| 5. `ApiBearerFaultApiTests`、`BearerDraftRedactionTests`、`BearerInvocationRedactionTests` | 已验证同值重新加密的字节不同、数据库无 Token 明文、非法组合被约束拒绝，以及截断、跨行互换、标签损坏、缺钥和错钥的故障边界。区分[元数据读取与实际使用](API-CONFIGURATION-IMPLEMENTATION.md#上游-bearer-配置实施设计)。保持、复制、发布失败无部分写入；受理失败无版本头且零上游，目录仍按投影读取。管理与历史响应、平台错误、捕获日志及脱敏 `toString` 均有断言。 |
+| 6. `ApiBearerPackagedIT` | 从 `2bdb8f659de81c824616e78e94f23a96ea484599` 构建真实 V16 JAR，经 HTTP 写入未选草稿、五方法 NONE、工作来源、历史回执、会话与 Key。停旧进程，在两表约束替换之间注入失败，比较列、约束、业务行及迁移历史。移除故障后同库升级，先无密钥复验旧行为，再带固定密钥发布 Bearer 并重启，复验旧数据和新调用。 |
 
-复用既有测试同步点、真实阻塞 PID、计数上游及 HTTP 断言；具体实施测试不得通过模拟数据库结果代替真实 join 或真实提交。测试接线及完整验收见[基础切片验收计划](API-CONFIGURATION-IMPLEMENTATION.md#基础切片验收计划)。
+打包验收区分密钥配置故障。显式空路径、不可读文件、非规范 Base64 或解码长度错误均启动失败，只输出固定配置错误。未设置变量仍可启动；格式合法的错钥可以启动和读取历史回执，但调用返回固定 503 且零新增上游请求。
 
-工作草稿契约已获批准，Issue #43 实现分支放宽版本解码边界并保留同一锁序。受理与发布的提交先后决定 V1 或 V2，已受理的输入校验和上游目标绑定同一快照；在暂停 V1 上游时发布 V2、发新请求验证 V2，再释放 V1 验证其原状态/字节/版本头。若 V2 事务回滚，新调用仍使用 V1。发布后下架和下架后新发布的事务顺序由同一管理锁决定，不用请求送达时间推断。未来调用记录若实现应引用实际受理版本，不读取完成时指针。实际断言结果由 Issue #43 和 CHANGELOG 记录，本页不表示已部署或客户端验收完成。
+在 `backend` 执行 `./mvnw --batch-mode clean verify`。从通过断言的创建、读取、发布、调用和拒绝样本生成 REST Docs，在写片段前替换测试秘密。核对最终 JAR 的 `/docs/`、服务响应和构建日志。上游回显用例只断言原字节，不作为公开示例。

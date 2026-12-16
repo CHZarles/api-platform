@@ -34,18 +34,24 @@ final class InvocationDocumentation {
 
     // 仅在行为断言通过后记录交互，秘密在交给文档写入器前替换。
     static void document(String name, HttpResponse<byte[]> exchange, String secret) throws Exception {
-        document(name, exchange, exchange.body(), secret);
+        document(name, exchange, exchange.body(), new byte[0], secret);
+    }
+
+    // 已断言的 JSON 原正文随真实回执生成示例，不再发起调用。
+    static void documentBody(String name, HttpResponse<byte[]> exchange, byte[] requestBody, String secret) throws Exception {
+        document(name, exchange, exchange.body(), requestBody, secret);
     }
 
     // HTTP 边界已解析的 UTF-8 JSON 同样使用 Bearer 脱敏和原回执头。
     static void documentText(String name, HttpResponse<String> exchange, String secret) throws Exception {
-        document(name, exchange, exchange.body().getBytes(StandardCharsets.UTF_8), secret);
+        document(name, exchange, exchange.body().getBytes(StandardCharsets.UTF_8), new byte[0], secret);
     }
 
     // 仅凭已断言回执构造示例，不另发调用。
-    private static void document(String name, HttpResponse<?> exchange, byte[] body, String secret) throws Exception {
+    private static void document(String name, HttpResponse<?> exchange, byte[] body, byte[] requestBody, String secret) throws Exception {
         HttpHeaders requestHeaders = new HttpHeaders();
         exchange.request().headers().firstValue("Accept").ifPresent(value -> requestHeaders.set("Accept", value));
+        exchange.request().headers().firstValue("Content-Type").ifPresent(value -> requestHeaders.set("Content-Type", value));
         if (exchange.request().headers().firstValue("Authorization").isPresent()) {
             requestHeaders.set("Authorization", "Bearer REDACTED_API_KEY");
         }
@@ -58,14 +64,14 @@ final class InvocationDocumentation {
         URI uri = URI.create("https://api.example.invalid" + original.getRawPath()
                 + (original.getRawQuery() == null ? "" : "?" + original.getRawQuery()));
         String sanitized = uri + requestHeaders.toString() + responseHeaders
-                + new String(body, StandardCharsets.UTF_8);
+                + new String(requestBody, StandardCharsets.UTF_8) + new String(body, StandardCharsets.UTF_8);
         if (secret != null && !secret.isEmpty()) {
             assertThat(!sanitized.contains(secret)).as("Invocation example omits the original credential").isTrue();
         }
         assertThat(exchange.headers().allValues("Set-Cookie").isEmpty())
                 .as("Invocation examples do not expose a session Cookie").isTrue();
         OperationRequest request = new OperationRequestFactory().create(uri,
-                HttpMethod.valueOf(exchange.request().method()), new byte[0], requestHeaders, List.of());
+                HttpMethod.valueOf(exchange.request().method()), requestBody, requestHeaders, List.of());
         OperationResponse response = new OperationResponseFactory().create(HttpStatusCode.valueOf(exchange.statusCode()),
                 responseHeaders, body);
         ManualRestDocumentation documentation = new ManualRestDocumentation();
