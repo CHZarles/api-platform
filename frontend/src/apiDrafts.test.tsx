@@ -236,3 +236,13 @@ test.each([
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(receipt)))
   await expect(getPublication(id)).rejects.toThrow()
 })
+
+
+test('省略 Bearer Token 的整体替换必须携带已读凭据状态', async () => {
+  const fetchMock = vi.fn()
+  vi.stubGlobal('fetch', fetchMock)
+  await expect(updateDraft(id, {
+    name: '修改订单', revision: 1, method: 'POST', upstreamAuth: 'BEARER',
+  }, csrf)).rejects.toThrow('Bearer credential state is required')
+  expect(fetchMock).not.toHaveBeenCalled()
+})
