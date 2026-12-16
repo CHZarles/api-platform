@@ -1063,7 +1063,7 @@ test('编辑已有 POST Bearer 草稿时保留方法、字段位置与已配置�
     return Response.json(bearerDraft)
   })
   expect((await screen.findByLabelText<HTMLSelectElement>('HTTP 方法')).value).toBe('POST')
-  expect((screen.getByLabelText<HTMLSelectElement>('位置') as HTMLSelectElement).value).toBe('PATH')
+  expect(screen.getAllByLabelText<HTMLSelectElement>('位置')[0].value).toBe('PATH')
   expect(screen.getByText(/凭据已配置/)).toBeTruthy()
   await user.selectOptions(screen.getByLabelText('上游认证'), 'NONE')
   await user.selectOptions(screen.getByLabelText('上游认证'), 'BEARER')
