@@ -27,13 +27,17 @@ class InvocationAdmission {
     private final JdbcTemplate jdbc;
     private final ApiKeyVerifier keys;
     private final UpstreamTokenCodec tokens;
+    private final InvocationRecordService records;
     private final TransactionTemplate admission;
+    private record RecordedRejection(InvocationProblem problem) { }
 
     // 受理具有独立名称、隔离级别和五秒数据库时限。
-    InvocationAdmission(JdbcTemplate jdbc, ApiKeyVerifier keys, UpstreamTokenCodec tokens, PlatformTransactionManager manager) {
+    InvocationAdmission(JdbcTemplate jdbc, ApiKeyVerifier keys, UpstreamTokenCodec tokens,
+                        InvocationRecordService records, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.keys = keys;
         this.tokens = tokens;
+        this.records = records;
         admission = new TransactionTemplate(manager);
         admission.setName("invocation-admit");
         admission.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -41,7 +45,7 @@ class InvocationAdmission {
     }
 
     // 拒绝也先正常结束事务；提交异常优先于所有预备结果。
-    AdmittedCall admit(KeyDigest digest, UUID apiId, InvocationPayload payload) {
+    AdmittedCall admit(KeyDigest digest, UUID apiId, InvocationPayload payload, RecordStart start) {
         Object result;
         try {
             result = admission.execute(status -> {
@@ -57,15 +61,21 @@ class InvocationAdmission {
                         """, (row, index) -> published(row), apiId);
                 if (versions.isEmpty()) return new InvocationProblem(404, "INVOCATION_API_NOT_FOUND");
                 var version = versions.getFirst();
-                if (version.method() != payload.method()) return InvocationProblem.methodNotAllowed(version.method());
+                var key = owner.get();
+                records.start(start, key.ownerId(), apiId, version.versionNumber());
+                if (version.method() != payload.method())
+                    return new RecordedRejection(InvocationProblem.methodNotAllowed(version.method()));
                 try {
-                    var key = owner.get();
                     return new AdmittedCall(key.keyId(), key.ownerId(), version,
                             InvocationInput.validateAndEncode(version, payload), payload.body());
-                } catch (InvocationProblem rejected) { return rejected; }
+                } catch (InvocationProblem rejected) { return new RecordedRejection(rejected); }
             });
         } catch (RuntimeException failure) { throw new InvocationProblem(503, "INVOCATION_READ_FAILED"); }
         if (result instanceof InvocationProblem rejected) throw rejected;
+        if (result instanceof RecordedRejection rejected) {
+            records.finish(start.id(), start.platformResult(rejected.problem(), false));
+            throw rejected.problem();
+        }
         if (!(result instanceof AdmittedCall call)) throw new InvocationProblem(503, "INVOCATION_READ_FAILED");
         return call;
     }

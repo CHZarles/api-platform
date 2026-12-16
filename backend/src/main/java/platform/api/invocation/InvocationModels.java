@@ -1,10 +1,12 @@
 package platform.api.invocation;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import platform.api.ApiInputs.InputField;
 import platform.api.ApiInputs.InvocationMethod;
 import platform.api.ApiInputs.Location;
@@ -67,4 +69,63 @@ final class InvocationModels {
         @Override public String toString() { return "AdmittedCall[REDACTED]"; }
     }
     record UpstreamResponse(int status, byte[] body) { }
+
+    enum RecordState { UNCONFIRMED, COMPLETED }
+    enum ResponseSource { platform, upstream }
+    enum RecordError {
+        UPSTREAM_HTTP_ERROR, INVOCATION_METHOD_NOT_ALLOWED, INVALID_INVOCATION_REQUEST, INVOCATION_INPUT_INVALID,
+        UPSTREAM_CONNECTION_FAILED, UPSTREAM_TIMEOUT, UPSTREAM_RESPONSE_INVALID, UPSTREAM_REDIRECT_REJECTED,
+        INVOCATION_FAILED
+    }
+
+    record RecordStart(UUID id, Instant startedAt, long startedNanos) {
+        // 截止到结果形成，排除最后一次落库和响应写出。
+        long elapsedMillis() {
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+        }
+
+        // 合法上游响应仅按 HTTP 状态分类，不解析业务正文。
+        RecordResult upstreamResult(int status) {
+            return new RecordResult(status, ResponseSource.upstream,
+                    status >= 400 ? RecordError.UPSTREAM_HTTP_ERROR : null, elapsedMillis(), true);
+        }
+
+        // 只提取平台固定类别，区分受理拒绝和网络执行错误。
+        RecordResult platformResult(InvocationProblem problem, boolean attempted) {
+            return new RecordResult(problem.status, ResponseSource.platform,
+                    RecordError.valueOf(problem.code), elapsedMillis(), attempted);
+        }
+    }
+
+    record RecordResult(int httpStatus, ResponseSource responseSource, RecordError errorCode,
+                        long durationMs, boolean upstreamAttempted) { }
+    record RecordCursor(Instant startedAt, UUID id) { }
+    record InvocationRecordPage(List<InvocationRecordView> items, RecordCursor nextBefore) { }
+
+    record InvocationRecordView(UUID id, Instant startedAt, String userId, UUID apiId, int versionNumber,
+                                RecordState state, Integer httpStatus, ResponseSource responseSource, Long durationMs,
+                                RecordError errorCode, Boolean upstreamAttempted) {
+        // 校验整组投影，损坏的结果不能被当成未确认或成功。
+        boolean validResult() {
+            if (state == RecordState.UNCONFIRMED)
+                return httpStatus == null && responseSource == null && durationMs == null
+                        && errorCode == null && upstreamAttempted == null;
+            if (httpStatus == null || durationMs == null || durationMs < 0 || durationMs > 9007199254740991L
+                    || upstreamAttempted == null || responseSource == null) return false;
+            if (responseSource == ResponseSource.upstream)
+                return upstreamAttempted && (httpStatus >= 200 && httpStatus <= 299 && httpStatus != 206 && errorCode == null
+                        || httpStatus >= 400 && httpStatus <= 599 && httpStatus != 401 && httpStatus != 405
+                        && errorCode == RecordError.UPSTREAM_HTTP_ERROR);
+            return errorCode != null && switch (errorCode) {
+                case INVALID_INVOCATION_REQUEST -> !upstreamAttempted && httpStatus == 400;
+                case INVOCATION_METHOD_NOT_ALLOWED -> !upstreamAttempted && httpStatus == 405;
+                case INVOCATION_INPUT_INVALID -> !upstreamAttempted && httpStatus == 422;
+                case INVOCATION_FAILED -> upstreamAttempted && httpStatus == 500;
+                case UPSTREAM_TIMEOUT -> upstreamAttempted && httpStatus == 504;
+                case UPSTREAM_CONNECTION_FAILED, UPSTREAM_RESPONSE_INVALID, UPSTREAM_REDIRECT_REJECTED ->
+                        upstreamAttempted && httpStatus == 502;
+                case UPSTREAM_HTTP_ERROR -> false;
+            };
+        }
+    }
 }

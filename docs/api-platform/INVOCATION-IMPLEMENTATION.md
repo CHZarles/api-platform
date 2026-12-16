@@ -170,9 +170,140 @@ GET/DELETE 允许 PATH+QUERY，正文必须为空；POST/PUT/PATCH 允许 PATH+B
 - 调用线程以剩余时间等待 Future，超时同时取消 request 和 future，交付成功前再次检查截止时间。释放连接不表示上游回滚，DNS 或系统调用也不保证立即中断。
 - 完整读取后严格检查媒体、UTF-8 和 JSON，保留原始字节。204 空正文，3xx 返回重定向错误；401/405/206 在正文检查前返回 `502 UPSTREAM_RESPONSE_INVALID`，不转发其头或正文。规则由[调用契约](INVOCATION-HTTP-API.md#返回与错误归属)定义。
 
-一次受理最多发出一次上游 HTTP 请求，不因连接关闭、5xx、JSON 错误或回执丢失重发。当前没有结果查询或去重。响应大小与流式保护属于后续平台保护任务，不宣称容量验收完成。
+一次受理最多发出一次上游 HTTP 请求，不因连接关闭、5xx、JSON 错误或回执丢失重发。记录查询范围见[记录契约](INVOCATION-HTTP-API.md#调用记录契约计划)，不提供调用去重。响应大小与流式保护属于后续平台保护任务，不宣称容量验收完成。
 
 日志只包含固定路由、生成请求编号、状态、结果类别和耗时。不记录原始 URL、输入、正文、Authorization 或异常消息，不启用 wire/header 调试日志。
+
+<a id="调用记录实施设计计划"></a>
+## 调用记录实施设计
+
+记录写入及本人查询已实现，管理员筛选及完整验收仍按后续计划推进。公开行为见[记录契约](INVOCATION-HTTP-API.md#调用记录契约计划)，表、索引及迁移见[记录数据库设计](INVOCATION-DATABASE-DESIGN.md)。复用主库和原受理事务，不增加消息队列、网络重试或后台恢复任务。实际测试结果见[开发日志](../../CHANGELOG.md)。
+
+### 数据结构与类职责
+
+写入与查询留在 `platform.api.invocation`，沿用现有包内可见模型，不把调用正文或 Bearer 材料公开给其他模块。记录服务只有元数据，不接收 `HttpServletRequest`、`AdmittedCall`、`PublishedInvocation`、上游正文或凭证对象。
+
+| 类型或组件 | 职责与方法 |
+| --- | --- |
+| `InvocationModels.RecordStart` | `UUID id`、`Instant startedAt`、`long startedNanos`。编号取平台生成的请求编号；后两者由控制器进入时同时取得。单调时钟值只在本次进程请求内使用，不落库。 |
+| `InvocationModels.RecordResult` | `httpStatus`、`responseSource`、固定枚举 `errorCode`、`durationMs`、`upstreamAttempted`。仅包含已形成的结果；来源与错误映射遵守契约。 |
+| `InvocationRecord` | V18 的 JPA 实体。初始只写归属、版本、时间和未确认状态；没有关联对象、正文、Key 或 Token。 |
+| `InvocationRecordService.start(start, ownerId, apiId, versionNumber)` | 在调用者受理事务中 persist 与 flush 初始实体，失败向外传播。没有独立的初始记录事务或 upsert。 |
+| `InvocationRecordService.finish(id, result)` | 独立有界事务，按编号条件更新未确认行。对存储及事务失败输出固定故障事件，保持原调用结果；不重试网络。 |
+| `InvocationRecordService.listOwn(ownerId, cursor)` | 独立只读事务、白名单 SQL 投影及分页。没有可替换归属的 filters 参数。`listAll(filters, cursor)` 属于后续管理员查询计划。 |
+| `InvocationRecordController` | 本人会话 GET 端点。参数在这里解码、校验成 `RecordCursor`，身份取当前 `SessionPrincipal`。读取失败映射记录查询错误，不使用调用网关的 Bearer 错误输出。管理员 GET 尚未实现。 |
+| `RecordCursor`、`InvocationRecordView`、`InvocationRecordPage` | 游标、查询白名单和分页结果，位于记录模型中。DTO 不持有实体或配置，`nextBefore` 只含时间与 UUID。`RecordFilters` 留待管理员查询时添加。 |
+| `InvocationAdmission` | `admit(digest, apiId, payload, start)` 在完整版本解码之后插入记录，再执行原方法与字段校验。增加包内结果 `RecordedRejection(problem)`，与初始记录前的拒绝区分。 |
+| `ApiInvocationController` | 创建 `RecordStart`，调用受理；只包围 `upstream.execute(call)` 收集执行结果。完成记录后才写响应；不把响应写出异常当成新的上游结果。 |
+| `SecurityConfig` | 本人记录路径显式要求 USER，管理员路径复用 `/api/admin/**` 的 ADMIN。保持调用独立链、会话、期限、强制改密和 CSRF 顺序。 |
+| `IdentityApplication`、`ApiAccessDeniedHandler` | 实体扫描增加 `platform.api.invocation`，保留原扫描范围。权限处理为本人查询增加精确分支，返回下述提示；管理员查询随对应切片添加，不改原管理接口的权限错误。 |
+
+`RecordCursor` 由 `Instant startedAt`、`UUID id` 组成。未来的 `RecordFilters` 仅含可选的 `Long userId`、`UUID apiId`、`Integer status`、`Instant from` 和 `Instant to`。状态枚举为 `UNCONFIRMED/COMPLETED`，来源枚举的 JSON 和数据库值均为小写 `platform/upstream`，错误枚举值与[结果分类](INVOCATION-HTTP-API.md#记录的结果分类)相同。`RecordResult` 表达完成结果，HTTP 投影以状态决定结果字段是否为空；不增加与状态重复的成功布尔值。
+
+`AdmittedCall` 和 `UpstreamClient` 的执行接口保持原形。控制器已持有本次 `RecordStart`，无需为了记录给执行快照添加字段或套一层转发服务。记录服务不决定调用是否可执行，受理模块不决定查询权限。
+
+使用具名 `TransactionTemplate` 管理事务，与现有受理及 Key 服务保持一致。`start` 只参加当前受理事务；`finish` 和列表方法各自开启事务，只在受理结束后调用 `finish`，不在类上添加会包住网络执行的 `@Transactional`。初始实体只活在受理事务内，不能传递到网络执行后再 merge。公开权限拒绝使用现有 `FORBIDDEN`，新路径文案说明“无权查看此范围的调用记录。”，不复用“管理员账号管理”专用提示。
+
+### 初始提交、拒绝与执行顺序
+
+```mermaid
+sequenceDiagram
+    participant Client as Key 客户端
+    participant Controller as 调用控制器
+    participant Admission as InvocationAdmission
+    participant Records as InvocationRecordService
+    participant DB as PostgreSQL
+    participant Upstream as 模拟上游
+    Client->>Controller: 原调用请求
+    Controller->>Controller: 请求编号、UTC 时间、单调开始时间
+    Controller->>Admission: 原输入及 RecordStart
+    Admission->>DB: 原事务取锁、复核 Key、完整读取在线版本
+    Admission->>Records: start，仅传归属和版本元数据
+    Records->>DB: 同一事务 INSERT UNCONFIRMED 并 flush
+    Admission->>Admission: 比较方法、校验字段
+    Admission->>DB: 提交并释放锁
+    alt 初始写入或事务结束未确认
+        Admission-->>Controller: 503 INVOCATION_READ_FAILED
+        Controller-->>Client: 无版本头，不调用上游
+    else 事务正常结束，字段或方法拒绝
+        Admission->>Records: finish，原拒绝结果，未执行上游
+        Records->>DB: 独立事务条件 UPDATE
+        Admission-->>Controller: 原 InvocationProblem
+        Controller-->>Client: 原拒绝，无版本头
+    else 事务正常结束，可执行
+        Admission-->>Controller: 原 AdmittedCall
+        Controller->>Upstream: execute，一次请求
+        Upstream-->>Controller: 原响应或固定调用故障
+        Controller->>Records: finish，原结果与单调耗时
+        Records->>DB: 独立事务条件 UPDATE
+        Controller-->>Client: 原状态、来源、正文及版本头
+    end
+```
+
+初始记录前的拒绝沿用原结果，零记录。版本后的方法或字段错误以 `RecordedRejection` 返回事务回调，初始行随事务提交；只有确认提交后才完成拒绝记录并抛回原错误。不要把 422 写成终态后才尝试首次提交，否则提交确认丢失时会出现记录 422、实际响应 503 的矛盾。
+
+最终写入失败不会阻止图中的原结果答复。计时在形成原结果时截止，再进入最后的落库事务；不把最后落库耗时或客户端写出耗时加入 `durationMs`。网络分支对 `InvocationProblem` 使用现有状态及固定错误类别，对其他运行时异常形成现有 500；只捕获执行阶段，不把 `IOException` 写响应失败再次完成记录。`failure()` 保留 HTTP 错误输出职责，不负责补写记录。
+
+故障事件为固定 `INVOCATION_RECORD_WRITE_FAILED`，仅含本次平台生成的记录编号、固定阶段 `finish` 和固定原因 `storage`、`transaction` 或 `row_count`。不打印异常或 SQL 参数。初始记录故障由原调用的 `INVOCATION_READ_FAILED` 路径报告。记录不保存异常栈、响应内容或凭据对象的诊断文本。
+
+### 查询与历史一致性
+
+本人查询从 `SessionPrincipal.getUserId()` 取得范围，SQL 至少包含以下条件；管理员查询使用单独的方法，不允许调用者改变本人方法的范围。
+
+```sql
+SELECT id, owner_id, api_id, version_number, started_at, state,
+       http_status, response_source, duration_ms, error_code, upstream_attempted
+FROM api_invocation_record
+WHERE owner_id = ?
+  AND (started_at, id) < (?, ?)
+ORDER BY started_at DESC, id DESC
+LIMIT 51;
+```
+
+首页省略游标条件，管理员方法在参数化条件中加入筛选。投影验证状态组合，损坏行返回查询失败，不补 0、空字符串或虚构成功。字段仅从记录表读取，不能关联 `platform_api.status` 排除已归档记录，不能读取当前版本号替换历史值。
+
+查询不新增锁内身份复核协议，复用目录与 Key 读取的每请求会话检查及在途读取语义。降权或禁用后的新请求按原认证版本失效规则拒绝；不改变当前已通过检查的在途只读请求。等待上游期间无数据库事务；最终更新不取管理咨询锁，发布、撤销、禁用、下架或归档无需等待上游。
+
+### 验收数据与交付顺序
+
+复用独立会话、Testcontainers PostgreSQL、可计数 HTTP/HTTPS 模拟上游和现有提交故障夹具。准备管理员、普通用户甲乙及各自有效 Key、撤销 Key 与禁用账号样本。两个模拟 API 至少包含 NONE 和 Bearer；甲的同一 Key 调用两者。甲的记录有 V1/V2、同时间多行、未确认和已完成样本，乙的数据用于隔离。数据库注入仅用于明确的故障、结构约束与时间分页样本，正常调用经管理 HTTP 建立。
+
+#### 两个示例 API
+
+编号、Key 和 Token 均由测试当场生成，不在文档或代码中保存可用秘密。以下为可重复的验收样本，不新增产品内置 API。
+
+| 样本 | 发布配置与输入 | 模拟结果 |
+| --- | --- | --- |
+| 库存查询 | GET，HTTP 测试上游，NONE，模板 `/inventory/{sku}`，必填 PATH `sku:STRING`。甲使用 `GET /api/invoke/{apiId}/sku/SKU-001`。 | V1 返回 `200 {"stock":7}`；工作草稿改为另一个模拟路径并发布 V2，返回 `200 {"stock":8}`。 |
+| 订单提交 | POST，HTTPS 测试上游，BEARER，路径 `/orders`，必填 BODY `sku:STRING` 和 `quantity:NUMBER`。甲提交 `{"sku":"SKU-001","quantity":1}`。 | 正常返回 `201 {"accepted":true}`；合法上游 JSON 错误返回 500；将 quantity 改成字符串返回平台 422 且零上游。 |
+
+两个 API 都按以下顺序验收。甲使用同一有效 Key，甲乙与管理员的查询使用各自独立会话。再次发布开关只在对应验收环境显式打开。
+
+1. 管理员保存、检查并首次发布，甲独立读取目录及详情，再发起成功调用，查询本人 V1 记录。
+2. 管理员创建并修改工作草稿、保存并检查。发布前甲调用仍用 V1；再次发布 V2 后，新调用用 V2。订单样本在工作草稿替换 Token，分别在模拟上游核对 V1/V2 凭据，不把凭据放入记录。
+3. 覆盖成功、业务输入拒绝及上游失败，管理员按用户、API、状态与时间查询。记录版本、来源和执行标记与本次结果相符；乙查不到甲的记录。
+4. 下架后新调用返回原 404，不请求上游、不新增记录，旧记录仍可读；再归档并读取管理状态，目录继续不可见，旧记录仍可查询。
+5. 重启新应用后，使用原有效会话重新读取两者历史；需要重新登录时沿用原流程。比对记录编号、归属、版本及已确认结果，不通过重新调用补造历史。
+
+“检查”通过已有 GET 来源接口核对已保存配置与修订，通过 GET 发布回执核对是否已形成版本；发布完整性由原 POST publication 校验。这些操作均不请求上游。示例的生命周期操作复用原接口，不为 #7 增加上架、恢复归档或版本回滚能力。
+
+#### 分步验收
+
+| 可独立验收的单元 | 必要断言 |
+| --- | --- |
+| 首条成功闭环 | [ApiInvocationRecordApiTests](../../backend/src/test/java/platform/identity/ApiInvocationRecordApiTests.java)：真实 HTTP 调用成功，用独立会话读取本人记录，编号、归属、V1、状态、来源和非负耗时对应；重复 GET 保留同一记录，不重发上游。确认旧实现查询失败，再实施 V18、插入、完成和本人查询。 |
+| 权限与查询 | 甲乙隔离、匿名 Key 不能替代会话、本人端点拒绝 userId、USER 不能读管理员端点。管理员四类筛选、空结果、50/51 条边界、同时间 UUID 次序、组合游标、时间边界及损坏投影失败；校验失败不得变成无条件查询。 |
+| 记录范围与执行结果 | 覆盖受理前同码拒绝无记录，以及完整版本后的 400/405/422 有失败记录、无上游。五种方法至少各有成功对照；覆盖原上游 204、合法 4xx/5xx、401/405/206、跳转、非法正文、断连与超时，保持字节、来源、版本头和请求次数。 |
+| 初始记录与完成故障 | 插入、flush、初始提交前回滚和真实提交后确认丢失均零上游；未确认行不能记录预备 422。完成 UPDATE 回滚、行数不符及真实提交后确认丢失不覆盖原 200/422/502，零重试；查询分别显示未确认或真实已提交结果。 |
+| 并发与历史 | 同步点控制初始记录提交前查询不可见、执行期间可见未确认、完成后可见结果。暂停 V1 上游后发布 V2、下架、归档，原记录仍为 V1；管理操作不等网络。新调用按当前资格判断，记录读取不调用上游。 |
+| 保密与重启 | 用请求、响应、Key、Token 和上游地址哨兵检查新表、本人/管理员响应、平台错误及捕获日志；不检查或改写合法上游透传正文。覆盖初始记录已提交后进程中断，重启仍为未确认，不伪造恢复结果。 |
+| 真实升级与完整流程 | 按[升级计划](INVOCATION-DATABASE-DESIGN.md#升级与验收)做 V17 → V18、迁移失败同库重试与新 JAR 重启。用同一 Key 完成两个 API 的原配置、检查、发布、修改、再次发布、下架、归档及成功/失败记录查询。 |
+
+新增表的外键会影响现有测试清理。实施时只调整相关夹具的显式 TRUNCATE 表清单，保留原行为断言，不用放宽数据库约束或删历史来使测试通过。耗时只验证单调、非负及受控等待的合理关系，不把固定 sleep 当作并发先后证据。
+
+首条红灯测试只通过已有 HTTP 夹具准备用户、Key 和已发布 API，不在旧实现上先查询尚不存在的记录表。原调用必须成功，随后本人 GET 预期 200、旧实现实际因端点不存在而失败；夹具、编译或连接失败不算契约红灯。
+
+首个交付单元同时验证初始写入失败拒绝和最终写入失败保留结果，不能先交付一条默认吞掉记录故障的成功路径。完整 #7 的其余验收未完成前，保持 Issue 打开且不勾选整体验收；正式前端不在本端交付范围。
 
 ## 验收数据与测试入口
 

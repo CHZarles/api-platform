@@ -80,7 +80,110 @@ GET/DELETE 的非空请求体拒绝，不因缺少 Content-Length 而跳过检�
 
 版本读取或受理结束失败优先于预备结果，不将连接中断或回调返回当作受理成功。无法匹配规范调用路径的子路径由调用范围的后备处理返回 `400 INVALID_INVOCATION_REQUEST`，避免错误分派到网页认证链。Servlet 容器或防火墙在应用处理前拒绝的畸形 HTTP，不承诺上述 JSON 响应结构，但不得触发上游请求。
 
-此片没有调用结果查询或恢复端点；用户主动重发是新调用，不提供去重或恰好执行一次的承诺。
+下述记录查询提供调用元数据，不恢复原报文或执行调用。用户主动重发是新调用，不提供去重或恰好执行一次的承诺。
+
+<a id="调用记录契约计划"></a>
+## 调用记录契约
+
+记录写入和本人查询已实现，管理员筛选查询为后续计划。业务依据是 [R-Q1、R-Q2](PRODUCT-SCOPE.md#记录范围与故障决定)。运行环境须完成 V18 升级才能使用这些能力；验证状态见[开发日志](../../CHANGELOG.md)。构建后的 `/docs/` 包含已断言的本人查询示例。下列 JSON 是设计示意，不替代生成示例。
+
+### 查询身份与请求
+
+记录查询使用正常登录会话，不用 API Key 认证。沿用网页会话、固定到期、账号认证版本及强制改密检查；GET 不要求 CSRF。匿名请求即使提交有效 Key 也不能查询记录。所有应用响应保留 `Cache-Control: no-store` 和本次查询的 `X-Request-ID`，JSON 使用 `application/json`。
+
+| 方法与路径 | 权限与范围 | 查询参数 |
+| --- | --- | --- |
+| `GET /api/invocation-records` | 仅正常 USER，始终查询本人记录。 | 可选成对游标 `beforeTime`、`beforeId`，拒绝其他参数，包括 `userId`。 |
+| `GET /api/admin/invocation-records`，计划，尚未实现 | 仅正常 ADMIN，查询全部记录。 | 同一游标；可选 `userId`、`apiId`、`status`、`from`、`to`，条件取交集。 |
+
+不新增按编号读取、删除、修改或重放记录的端点。HEAD 沿用 MVC 的 GET 语义及相同权限，不返回正文。其他方法与不兼容 Accept 沿用[网页路由规则](API-CONTRACTS.md#路由与方法错误)。非空请求正文返回 `400 INVALID_REQUEST`，不访问上游。
+
+每个参数最多出现一次且非空。严格解码一次，拒绝无效 UTF-8、畸形转义、重复名称、未知参数及不完整游标，不回显提交值。
+
+- `beforeId`、`apiId` 为小写规范 UUID v4。游标不要求实际记录存在，不按游标编号查询其他用户。
+- `beforeTime`、`from`、`to` 为有效 UTC ISO-8601 时间，使用 `Z`，小数秒最多六位；不接受时区偏移、闰秒或静默截断。`from` 包含，`to` 不包含；两者都提供时要求 `from < to`。
+- `userId` 为规范正十进制字符串，范围 1 至 9223372036854775807，无正号或前导零，与现有账号字符串编号一致。
+- `status` 为 200 至 599 的三位十进制 HTTP 状态。只匹配已确认结果，不将未确认记录按失败筛选。
+
+列表按 `startedAt` 降序，同一时间按 `id` 降序，每页最多 50 项。第一页不传游标。后续请求保持筛选条件，将 `nextBefore.startedAt` 作为 `beforeTime`、`nextBefore.id` 作为 `beforeId`；返回严格早于该二元组的记录。没有跨页快照，刷新从第一页重读。并发写入或完成可能改变后续查询，不能把缺项或旧状态作为调用未执行的证据。
+
+### 返回字段与未确认结果
+
+成功返回 `200`，形状为 `{"items":[],"nextBefore":null}`。有下一页时，`nextBefore` 恰有本页最后一条的 `startedAt` 和 `id`。空结果、无对应用户或 API 的管理员筛选都返回空列表，不查询目标当前是否在线，不请求上游。
+
+每条记录只返回以下字段，两种列表使用同一白名单。
+
+| 字段 | 公开含义 |
+| --- | --- |
+| `id` | 原调用由平台生成的 UUID，与原调用的 `X-Request-ID` 相同；不是本次查询的请求编号。 |
+| `startedAt` | 控制器进入时的 UTC 时间，微秒精度。 |
+| `userId` | 原调用 Key 持有人的字符串编号，不是查询者编号。 |
+| `apiId`、`versionNumber` | 原调用校验所依据的 API 与正整数历史版本。即使方法或字段拒绝也保存该版本，不表示已受理，不因此新增调用版本响应头。 |
+| `state` | `UNCONFIRMED` 或 `COMPLETED`。完成包括成功和失败。 |
+| `httpStatus`、`responseSource` | 平台形成的 HTTP 结果及来源 `platform` 或 `upstream`。 |
+| `durationMs` | 非负整数毫秒。从控制器进入到结果形成的单调时间差，包括受理等待；不含最终结果落库和响应发送。 |
+| `errorCode` | 下表中的固定错误类别；成功为 null，不读取上游业务正文中的 `code`。 |
+| `upstreamAttempted` | false 表示受理阶段拒绝且未进入网络执行；true 表示进入网络客户端，不保证请求已到达上游。 |
+
+`UNCONFIRMED` 的 `httpStatus`、`responseSource`、`durationMs`、`errorCode`、`upstreamAttempted` 全部为 null。它可能是在途、进程中断或数据库写入未确认，不能显示为成功、失败或“未调用”。只有 `COMPLETED` 才有确定结果；它也不证明客户端已收到响应或上游业务已完成。
+
+```json
+{
+	"items": [{
+		"id": "d8f1fd83-e82e-4c65-86d2-6c341649f5e0",
+		"startedAt": "2026-12-16T02:00:00.123456Z",
+		"userId": "42",
+		"apiId": "8836246c-f58c-4c17-bd79-a3ab963c9383",
+		"versionNumber": 1,
+		"state": "COMPLETED",
+		"httpStatus": 200,
+		"responseSource": "upstream",
+		"durationMs": 12,
+		"errorCode": null,
+		"upstreamAttempted": true
+	}],
+	"nextBefore": null
+}
+```
+
+### 记录的结果分类
+
+| 平台形成的结果 | `responseSource` | `errorCode` | `upstreamAttempted` |
+| --- | --- | --- | --- |
+| 合法上游 2xx，包括空 204 | `upstream` | null | true |
+| 合法上游 4xx 或 5xx | `upstream` | `UPSTREAM_HTTP_ERROR` | true |
+| 版本方法不匹配，405 | `platform` | `INVOCATION_METHOD_NOT_ALLOWED` | false |
+| 读取完整版本后的未知业务字段等拒绝，400 | `platform` | `INVALID_INVOCATION_REQUEST` | false |
+| 缺失或类型错误，422 | `platform` | `INVOCATION_INPUT_INVALID` | false |
+| 连接、DNS、TLS 或完整响应前断连，502 | `platform` | `UPSTREAM_CONNECTION_FAILED` | true |
+| 超时，504 | `platform` | `UPSTREAM_TIMEOUT` | true |
+| 上游状态、媒体或正文非法，502 | `platform` | `UPSTREAM_RESPONSE_INVALID` | true |
+| 上游重定向，502 | `platform` | `UPSTREAM_REDIRECT_REJECTED` | true |
+| 网络执行阶段未预期的平台故障，500 | `platform` | `INVOCATION_FAILED` | true |
+
+合法上游范围仍以[返回规则](#返回与错误归属)为准。上游 401、405、206 归平台 502，不能记作平台 Key 401、方法 405 或上游成功。错误类别不含上游地址、输入、正文、异常原文、Key、摘要、Token 或秘密片段。
+
+### 对调用入口的影响
+
+原入口检查、错误优先级、状态码、Allow、来源及版本头不变。新记录从完整在线版本读取成功后开始，不能只凭有效格式的 Key 或 API 路径创建。入口格式拒绝、无效/撤销 Key、禁用账号、不可用 API 和快照故障不产生普通记录。
+
+初始记录的写入或受理提交不能确认时，仍返回 `503 INVOCATION_READ_FAILED`，无版本头且不访问上游。可能存在一条未确认记录，不能把预备的方法或字段拒绝记成已确定的响应。
+
+受理事务正常结束后，方法与字段拒绝也完成记录；原 400、405、422 和版本头省略规则保持不变。正常执行形成结果后再完成记录。最终结果写入失败仅报告平台记录故障，不改变原调用状态、来源、正文或版本头，也不重试上游。查询可能看到未确认记录，或已提交但写入确认丢失的完成记录。无新增调用成功信封或记录状态响应头。
+
+记录按原 Key 归属和绑定版本保留，不随撤销、重置密码、角色变化、下架、归档或再次发布重写。查询仍按本次登录资格控制。记录只用于核对与排查，不是调用幂等键，也不能恢复原请求或响应正文。
+
+### 查询错误
+
+会话、到期、失效、待改密和权限错误沿用[身份契约](IDENTITY-HTTP-API.md)。校验身份与角色后才解析参数和访问记录。
+
+| HTTP / code | 含义与恢复 |
+| --- | --- |
+| `403 FORBIDDEN` | 不具备该查询端点要求的角色。固定消息“无权查看此范围的调用记录。”，不查询目标用户或记录存在性。 |
+| `400 INVALID_REQUEST` | 参数或正文有误。不得将过滤失败转换成不带条件的全量查询。 |
+| `503 INVOCATION_RECORD_READ_FAILED` | 主库读取、投影或只读事务失败。固定消息“暂时无法读取调用记录，请稍后重试。”，使用现有错误信封。不能返回空列表或部分结果，不因此使会话失效。 |
+
+只读请求失败可重新读取，不能因此自动重发原 API 调用。本节不约束正式前端页面、组件或路由。
 
 <a id="下架后的调用计划"></a>
 ## 下架后的调用

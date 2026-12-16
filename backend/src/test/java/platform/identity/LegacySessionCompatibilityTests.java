@@ -682,8 +682,16 @@ class LegacySessionCompatibilityTests {
             executeIdentitySql(connection, insertSubject, orphan, 1, "PUBLISHED");
             executeIdentitySql(connection, copyVersion, orphan, 1, publishedSource, apiId);
         });
-        rejectsConstraint("23503", "fk_platform_api_current_version", connection ->
+        rejectsConstraint("23503", "fk_invocation_record_version", connection ->
                 executeIdentitySql(connection, "DELETE FROM api_config_version WHERE api_id=? AND version_number=1", apiId));
+        rejectsConstraint("23503", "fk_platform_api_current_version", connection -> {
+            try (var statement = connection.prepareStatement(
+                    "DELETE FROM api_invocation_record WHERE api_id=? AND version_number=1")) {
+                statement.setObject(1, apiId);
+                assertThat(statement.executeUpdate()).isEqualTo(2);
+            }
+            executeIdentitySql(connection, "DELETE FROM api_config_version WHERE api_id=? AND version_number=1", apiId);
+        });
         rejectsConstraint("23503", "fk_api_config_version_api", connection ->
                 executeIdentitySql(connection, "DELETE FROM platform_api WHERE api_id=?", apiId));
     }

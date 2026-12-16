@@ -41,6 +41,11 @@ public class ApiAccessDeniedHandler implements AccessDeniedHandler {
                     "ADMIN_REQUIRED", "只有管理员可以创建账号，请联系管理员。", ErrorResponses.requestId(request));
             return;
         }
+        if (PathPatternRequestMatcher.pathPattern("/api/invocation-records").matches(request)) {
+            ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_FORBIDDEN,
+                    "FORBIDDEN", "无权查看此范围的调用记录。", ErrorResponses.requestId(request));
+            return;
+        }
         if (PathPatternRequestMatcher.pathPattern("/api/admin/api-drafts/**").matches(request)
                 || PathPatternRequestMatcher.pathPattern("/api/admin/api-drafts").matches(request)) {
             ErrorResponses.write(objectMapper, response, HttpServletResponse.SC_FORBIDDEN,

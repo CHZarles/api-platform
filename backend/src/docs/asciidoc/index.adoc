@@ -563,6 +563,16 @@ include::{snippets}/key-revoke-failed/http-response.adoc[]
 include::{snippets}/key-revoke-outcome-unknown/http-request.adoc[]
 include::{snippets}/key-revoke-outcome-unknown/http-response.adoc[]
 
+== 读取本人调用记录
+
+正常普通用户使用登录会话查询本人记录，GET 不需要 CSRF。API Key 不能代替会话。
+记录按开始时间和编号降序，每页最多 50 条，后续页使用返回的 `nextBefore`。
+`COMPLETED` 表示平台已形成结果，包括成功与失败；`UNCONFIRMED` 的结果字段为空，不能据此推断上游是否执行。
+查询不重新调用上游，管理员筛选接口尚未提供。
+
+include::{snippets}/invocation-records-own/http-request.adoc[]
+include::{snippets}/invocation-records-own/http-response.adoc[]
+
 == 调用已发布的 GET、POST、PUT、PATCH 或 DELETE API
 
 通过目录详情的 `invocationPath` 调用。完整 Key 通过 `Authorization: Bearer` 发送，不放入 URL。
