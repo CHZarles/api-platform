@@ -50,6 +50,7 @@ function isCatalogInputField(value: unknown): value is CatalogInputField {
 
 // 已发布字段按 (location, name) 唯一；同名的 PATH 与 BODY/QUERY 不互相覆盖。
 function validPublishedFields(method: HttpMethod, fields: unknown[]): fields is CatalogInputField[] {
+  if (fields.length > 100) return false
   const allowed: readonly InputLocation[] = method === 'GET' || method === 'DELETE'
     ? ['PATH', 'QUERY'] : ['PATH', 'BODY']
   const seen = new Set<string>()
