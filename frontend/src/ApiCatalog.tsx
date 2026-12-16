@@ -49,6 +49,10 @@ function Documentation({ detail, canManageKeys }: { detail: CatalogDetail; canMa
   }
 
   const spec: [string, string][] = [['API 编号', detail.apiId], ['版本号', String(detail.versionNumber)]]
+  const pathFields = detail.inputFields.filter(field => field.location === 'PATH')
+  const requestShape = detail.method === 'GET' || detail.method === 'DELETE'
+    ? 'QUERY 字段通过 URL 查询参数传入；DELETE 使用空正文。'
+    : 'BODY 字段通过 JSON 请求正文传入；该方法不接受非空查询串。'
   const examples: [string, string | undefined][] = [['请求示例', detail.requestExample], ['响应示例', detail.responseExample]]
   return <div className="space-y-6">
     <Card className="min-w-0 space-y-3">
@@ -61,6 +65,10 @@ function Documentation({ detail, canManageKeys }: { detail: CatalogDetail; canMa
       <p role="status" className="text-xs leading-5 text-muted-foreground">{copyState === 'pending' ? '正在复制…'
         : copyState === 'success' ? '路径已复制。'
         : copyState === 'failed' ? '复制失败，请手动选择路径复制。' : ''}</p>
+      <div className="space-y-1 border-t border-border/60 pt-3 text-xs leading-5 text-muted-foreground">
+        <p>{requestShape}</p>
+        {pathFields.length > 0 && <p>还需追加具名 PATH 参数：{pathFields.map(field => field.name).join('、')}。每个参数按“字段名/字段值”成对追加到基础路径，顺序不限。</p>}
+      </div>
     </Card>
     <div className="grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start">
       <div className="min-w-0 space-y-6">
