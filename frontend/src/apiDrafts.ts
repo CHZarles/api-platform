@@ -164,6 +164,9 @@ function sameContent(left: unknown, right: unknown): boolean {
 // 整体替换原编号配置；只有完全匹配本次提交且修订加一的回执才确认成功。
 export async function updateDraft(id: string, payload: UpdateDraft, csrf: Token, expectedTokenConfigured?: boolean): Promise<EditableDraftDetail> {
   const { revision, upstreamToken, ...content } = payload
+  if (content.upstreamAuth === 'BEARER' && upstreamToken === undefined && expectedTokenConfigured === undefined) {
+    throw new Error('Bearer credential state is required to confirm a save')
+  }
   const request = { ...content, revision, ...(upstreamToken === undefined ? {} : { upstreamToken }) }
   const value = editableDetail(await apiRequest<unknown>('/api/admin/api-drafts/' + id, {
     method: 'PUT',
