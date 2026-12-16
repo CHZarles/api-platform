@@ -1039,3 +1039,84 @@ test('发布结果页优先显示确认结果和下一步，技术详情按需�
   expect(within(metadata.closest('details')!).getByText(id, { exact: true })).toBeTruthy()
   expect(drafts.mock.calls).toEqual([[`/api/admin/api-drafts/${id}/publication`, undefined]])
 })
+
+
+test('编辑已有 POST Bearer 草稿时保留方法、字段位置与已配置凭据', async () => {
+  const bearerDraft: DraftDetail = {
+    ...draft, method: 'POST', upstreamBaseUrl: 'https://upstream.example.test', upstreamPath: '/orders/{orderId}',
+    inputFields: [
+      { location: 'PATH', name: 'orderId', type: 'STRING', required: true },
+      { location: 'BODY', name: 'sku', type: 'STRING', required: true },
+    ],
+    upstreamAuth: 'BEARER', upstreamTokenConfigured: true,
+  }
+  const { drafts, user } = setup('#/drafts/' + id + '/edit', async (path, options) => {
+    if (path.endsWith('/edit')) return Response.json({ draft: bearerDraft, revision: 2 })
+    if (options?.method === 'PUT') {
+      const body = JSON.parse(String(options.body))
+      expect(body.method).toBe('POST')
+      expect(body.upstreamAuth).toBe('BEARER')
+      expect(body.upstreamToken).toBeUndefined()
+      expect(body.inputFields).toEqual(bearerDraft.inputFields)
+      return Response.json({ draft: { ...bearerDraft, name: '修改订单' }, revision: 3 })
+    }
+    return Response.json(bearerDraft)
+  })
+  expect((await screen.findByLabelText<HTMLSelectElement>('HTTP 方法')).value).toBe('POST')
+  expect((screen.getByLabelText<HTMLSelectElement>('位置') as HTMLSelectElement).value).toBe('PATH')
+  expect(screen.getByText(/凭据已配置/)).toBeTruthy()
+  fill('API 名称', '修改订单')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '草稿详情' })
+  expect(screen.getByText('POST')).toBeTruthy()
+  expect(screen.getByText(/BEARER（凭据已配置）/)).toBeTruthy()
+  expect(drafts.mock.calls.some(([, options]) => options?.method === 'PUT')).toBe(true)
+})
+
+test('新建 POST Bearer 草稿发送 Token 一次，详情与界面均不回显秘密', async () => {
+  const secret = 'only-once-upstream-token'
+  const { user } = setup('#/drafts/new', async (_path, options) => {
+    if (options?.method === 'POST') {
+      const request = JSON.parse(String(options.body))
+      expect(request.method).toBe('POST')
+      expect(request.upstreamAuth).toBe('BEARER')
+      expect(request.upstreamToken).toBe(secret)
+      const { upstreamToken, ...safe } = request
+      return Response.json({ ...safe, status: 'DRAFT', upstreamTokenConfigured: true }, { status: 201 })
+    }
+    return problem('DRAFT_NOT_FOUND', 404)
+  })
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '创建订单')
+  await user.selectOptions(screen.getByLabelText('HTTP 方法'), 'POST')
+  fill('上游地址', 'https://upstream.example.test')
+  fill('上游路径', '/orders')
+  await user.selectOptions(screen.getByLabelText('上游认证'), 'BEARER')
+  fill('上游 Bearer Token', secret)
+  await user.click(screen.getByRole('button', { name: '添加输入字段' }))
+  await user.selectOptions(screen.getByLabelText('位置'), 'BODY')
+  fill('字段名称', 'sku')
+  await user.selectOptions(screen.getByLabelText('类型'), 'STRING')
+  await user.selectOptions(screen.getByLabelText('必填'), 'true')
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '草稿详情' })
+  expect(screen.getByText('POST')).toBeTruthy()
+  expect(screen.getByText(/BEARER（凭据已配置）/)).toBeTruthy()
+  expect(document.body.textContent).not.toContain(secret)
+})
+
+test('创建结果未知时从核对状态丢弃待提交 Token', async () => {
+  const secret = 'unknown-result-secret'
+  const { user } = setup('#/drafts/new', async (_path, options) => {
+    if (options?.method === 'POST') throw new TypeError('connection lost')
+    return problem('DRAFT_NOT_FOUND', 404)
+  })
+  await screen.findByLabelText('API 名称')
+  fill('API 名称', '创建订单')
+  await user.selectOptions(screen.getByLabelText('上游认证'), 'BEARER')
+  fill('上游 Bearer Token', secret)
+  await user.click(screen.getByRole('button', { name: '保存草稿' }))
+  await screen.findByRole('heading', { name: '核对草稿' })
+  expect(document.body.textContent).not.toContain(secret)
+  expect(document.body.textContent).toContain('[已隐藏]')
+})
