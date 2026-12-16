@@ -253,3 +253,16 @@ test('草稿详情保留未完成输入字段，发布回执仍拒绝不完整�
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(incomplete)))
   expect(await getDraft(id)).toEqual(incomplete)
 })
+
+
+test('显式选择 NONE 时整体替换清除 Bearer 配置且不发送 Token', async () => {
+  const payload: UpdateDraft = { name: '修改订单', revision: 2, upstreamAuth: 'NONE' }
+  const saved = { ...draft, name: '修改订单', upstreamAuth: 'NONE' }
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ draft: saved, revision: 3 }))
+  vi.stubGlobal('fetch', fetchMock)
+  expect(await updateDraft(id, payload, csrf)).toEqual({ draft: saved, revision: 3 })
+  const request = JSON.parse(String(fetchMock.mock.calls[0][1]?.body))
+  expect(request.upstreamAuth).toBe('NONE')
+  expect(request.upstreamToken).toBeUndefined()
+  expect(request.upstreamTokenConfigured).toBeUndefined()
+})
