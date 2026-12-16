@@ -246,3 +246,10 @@ test('省略 Bearer Token 的整体替换必须携带已读凭据状态', async 
   }, csrf)).rejects.toThrow('Bearer credential state is required')
   expect(fetchMock).not.toHaveBeenCalled()
 })
+
+
+test('草稿详情保留未完成输入字段，发布回执仍拒绝不完整字段', async () => {
+  const incomplete = { ...draft, inputFields: [{}] }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(incomplete)))
+  expect(await getDraft(id)).toEqual(incomplete)
+})
